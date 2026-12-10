@@ -38,3 +38,4 @@ plugin ABI is defined in M4. NASSP fidelity is a separate, larger project.
 - T1 obcore (scaffold+math/time/kepler): DONE, 27/27 tests green, commit 8bea11d.
 - T2 scn (scenario parser, legacy+modern vessels, golden fixtures): DONE, 8/8 tests green (`cargo test -p scn`).
 - Convention: every .rs opens with SPDX AGPL-3.0-or-later header; crates use license = { workspace = true }.
+- T3 msh (ASCII MSHX1 mirroring Mesh.cpp + crate-defined binary MSHB records, MATERIAL/GEOM/TEXTURES/ATTACH/LINE_*): DONE, 6/6 tests green (`cargo test -p msh`), workspace 41/41 green, zero warnings.
