@@ -1,0 +1,35 @@
+# orbiter-rs — Rust rewrite of Orbiter Space Flight Simulator
+
+Phased, cross-platform (Linux/Windows/macOS) rewrite of https://github.com/orbitersim/orbiter
+(~320k LOC C++ engine). MIT licensed upstream; this rewrite is MIT as well.
+
+## Ground rules
+- Pure Rust core. No Win32/MFC anywhere. Graphics via wgpu (Vulkan/Metal/D3D12/GL backends).
+- Every milestone is headless-testable first; rendering is an optional layer on top.
+- Fixtures: real files copied from upstream `orbiter-ref/` into `tests/fixtures/`.
+- Reference C++ source available at /root/workspace/orbiter-ref/Src for format archaeology.
+
+## Crate layout (cargo workspace)
+- `crates/obcore`   — math (d3 vectors/matrices), MJD time system, body state types
+- `crates/scn`     — Orbiter .scn scenario parser (BEGIN_/END_ token grammar)
+- `crates/msh`     — Orbiter .msh mesh parser (ASCII + binary, MATERIAL/MESH/ATTACH sections)
+- `crates/planetary` — Body.cfg planetary config parser, Sol system defaults, GravityModel (.gmx) loader
+- `crates/physics` — Keplerian + Newtonian (RK4) propagators, celestial body registry
+- `crates/renderer` — wgpu pipeline: mesh upload, camera, offscreen PNG snapshot for CI
+- `crates/cli`     — `orbiter-cli`: load scn, step physics, dump state, optionally render
+
+## Milestones
+- M1 (executing now): scn + msh + planetary parse real upstream fixtures; obcore math/time;
+  RK4 newtonian + kepler propagators; CLI runs `Solar system.scn` on all 3 OSes.
+- M2: wgpu renderer — real meshes shaded, surface/offscreen target, CI snapshots.
+- M3: vessel dynamics (point-mass + aero stub), thruster/attitude control, navmodes.
+- M4: stable C plugin ABI (native .so/.dll/.dylib modules), telemetry recorder.
+- M5: Lua host (mlua) for scenario scripts, MFC-free UI (egui), DSKY/AGC TCP bridge for
+  the user's external Rust AGC.
+
+## What this is NOT
+Not a load-compatible Orbiter: existing C++ vessels/NASSP will not load. A new stable
+plugin ABI is defined in M4. NASSP fidelity is a separate, larger project.
+
+## Status log
+(append per task: task id, result, test count)
