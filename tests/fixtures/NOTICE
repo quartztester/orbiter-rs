@@ -3,3 +3,14 @@ D3D9Sphere.msh) are excerpted from the Orbiter Space Flight Simulator
 (https://github.com/orbitersim/orbiter), Copyright (c) Orbiter team,
 MIT License. They are used solely as parser test fixtures and retain their
 upstream MIT terms; the AGPL applies to this repository's own source.
+
+earth_gc.atm.cfg is a byte-identical copy of upstream
+Config/GC/Earth.atm.cfg (orbiter-ref master, commit 10e3067); this snapshot
+ships atmosphere rendering configs under Config/GC/ instead of the legacy
+Config/CSphere/*.atm.cfg.
+
+body_sample.cfg is NOT an upstream file: it is a synthetic legacy Body.cfg
+(Orbiter 2016 BEGIN_BODY syntax) whose values are transcribed from upstream
+Celbody cfg constants (source lines cited in the file). It becomes golden
+only if replaced by a real 2016 Body.cfg.
+

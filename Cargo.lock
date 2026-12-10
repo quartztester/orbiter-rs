@@ -14,6 +14,13 @@ name = "obcore"
 version = "0.1.0"
 
 [[package]]
+name = "planetary"
+version = "0.1.0"
+dependencies = [
+ "obcore",
+]
+
+[[package]]
 name = "scn"
 version = "0.1.0"
 dependencies = [

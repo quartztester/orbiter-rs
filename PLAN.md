@@ -39,3 +39,4 @@ plugin ABI is defined in M4. NASSP fidelity is a separate, larger project.
 - T2 scn (scenario parser, legacy+modern vessels, golden fixtures): DONE, 8/8 tests green (`cargo test -p scn`).
 - Convention: every .rs opens with SPDX AGPL-3.0-or-later header; crates use license = { workspace = true }.
 - T3 msh (ASCII MSHX1 mirroring Mesh.cpp + crate-defined binary MSHB records, MATERIAL/GEOM/TEXTURES/ATTACH/LINE_*): DONE, 6/6 tests green (`cargo test -p msh`), workspace 41/41 green, zero warnings.
+- T4 planetary (legacy Body.cfg parser + unknown-key/nested-block preservation, Sol registry from Celbody cfg constants with path:line citations, *.atm.cfg passthrough parser): DONE, 6/6 tests green (`cargo test -p planetary`), workspace 47/47 green, zero warnings. NOTE: master snapshot has no SolarSystem.cpp/CSphere; constants cited from Src/Celbody/*/Config/*.cfg, golden atm fixture from Config/GC/Earth.atm.cfg.
