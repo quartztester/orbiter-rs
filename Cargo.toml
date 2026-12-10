@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+# Shared dependencies for all workspace crates (add as needed; obcore needs none).
+[workspace.dependencies]
