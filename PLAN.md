@@ -33,3 +33,4 @@ plugin ABI is defined in M4. NASSP fidelity is a separate, larger project.
 
 ## Status log
 (append per task: task id, result, test count)
+- T1 obcore (scaffold+math/time/kepler): DONE, 27/27 tests green, commit 8bea11d.
