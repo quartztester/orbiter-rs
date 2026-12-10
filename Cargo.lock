@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "obcore"
 version = "0.1.0"
+
+[[package]]
+name = "scn"
+version = "0.1.0"
+dependencies = [
+ "obcore",
+]

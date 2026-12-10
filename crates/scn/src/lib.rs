@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
+//! scn — tolerant parser for Orbiter `.scn` scenario files.
+//!
+//! Parses the `BEGIN_*`/`END_*` token grammar used by Orbiter scenario files,
+//! both the legacy `BEGIN_SHIPS` vessel format (name:class entries, bare `END`
+//! terminators) and the modern `BEGIN_VESSEL` format with brace-delimited
+//! STATUS/ATTITUDE/FUEL/THRUST sub-blocks.
+//!
+//! Design rules:
+//! - Line-oriented tokenizer; keywords are case-insensitive; `V3` = three
+//!   whitespace-separated f64.
+//! - Unknown content is never an error: unknown block types and unknown keys
+//!   are preserved (`extra_blocks`, `Vessel::unknown`) so nothing is lost.
+//! - Errors are raised only on structural problems: unclosed blocks, EOF in
+//!   the middle of a block, duplicate top-level blocks, stray top-level `END`.
+
+#![forbid(unsafe_code)]
+
+mod parser;
+
+pub use parser::{parse_file, parse_str};
+
+use obcore::{Mjd, Vec3};
+use std::fmt;
+
+/// Which flavour of description block a scenario used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DescKind {
+    /// `BEGIN_DESC` — plain text.
+    Plain,
+    /// `BEGIN_HYPERDESC` — embedded HTML.
+    HyperText,
+    /// `BEGIN_URLDESC` — help-system URL index.
+    UrlIndex,
+}
+
+/// Free-text description block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Description {
+    pub kind: DescKind,
+    pub text: String,
+}
+
+/// `BEGIN_ENVIRONMENT` block.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Environment {
+    pub system: Option<String>,
+    pub date: Option<Mjd>,
+    pub script: Option<String>,
+    pub help: Option<String>,
+    /// Any keys not modelled above (Context, SplashScreen, GFIX, ...), verbatim.
+    pub extras: Vec<(String, String)>,
+}
+
+/// `BEGIN_FOCUS` block.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Focus {
+    pub ship: Option<String>,
+}
+
+/// A block that scn does not model (CAMERA, HUD, MFD, ...) or an `ARRAY`
+/// section: its name, argument and raw body lines are kept verbatim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraBlock {
+    pub name: String,
+    pub arg: Option<String>,
+    pub lines: Vec<String>,
+    pub line: usize,
+}
+
+/// `BASE_STATE` sub-block: position/velocity in the base frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BaseState {
+    pub pos: Option<Vec3>,
+    pub vel: Option<Vec3>,
+}
+
+/// `STATUS` block (or legacy one-line `STATUS Landed Earth` form).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    /// Legacy one-line payload, e.g. `"Landed Earth"`.
+    pub text: Option<String>,
+    pub base_state: Option<BaseState>,
+    /// Tolerated keys (BASE_ALTITUDE, BASE_TDA, ...).
+    pub fields: Vec<(String, String)>,
+}
+
+/// `ATTITUDE` block: Euler angles (PANEL/PBR/AIM) or a `DIRECTION` vector.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Attitude {
+    pub panel: Option<f64>,
+    pub pbr: Option<f64>,
+    pub aim: Option<f64>,
+    pub direction: Option<Vec3>,
+    pub fields: Vec<(String, String)>,
+}
+
+/// `FUEL` block: propellant levels and tank configurations.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fuel {
+    pub propellant: Vec<(u32, f64)>,
+    pub tanks: Vec<(u32, f64)>,
+    pub fields: Vec<(String, String)>,
+}
+
+/// `THRUST` block.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Thrust {
+    pub level: Option<f64>,
+    pub lim: Option<f64>,
+    pub fields: Vec<(String, String)>,
+}
+
+/// One vessel (legacy `name:class` entry or modern `BEGIN_VESSEL` block).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Vessel {
+    pub name: String,
+    pub class_name: Option<String>,
+    pub config: Option<String>,
+    pub fleet: Option<String>,
+    pub module: Option<String>,
+    pub mainsail: Option<String>,
+    pub document: Option<String>,
+    pub star: bool,
+    pub surface: bool,
+    pub navmode: Option<i64>,
+    pub status: Option<Status>,
+    pub attitude: Option<Attitude>,
+    pub fuel: Option<Fuel>,
+    pub thrust: Option<Thrust>,
+    /// `ARRAY <name>` sections, generic (body lines when brace-delimited).
+    pub arrays: Vec<ExtraBlock>,
+    /// Every key scn does not model, preserved as (key, value) verbatim.
+    pub unknown: Vec<(String, String)>,
+}
+
+/// A parsed scenario file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scenario {
+    pub description: Option<Description>,
+    pub environment: Environment,
+    pub focus: Option<Focus>,
+    pub vessels: Vec<Vessel>,
+    pub extra_blocks: Vec<ExtraBlock>,
+}
+
+/// Structural parse errors. Unknown content never produces one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScnError {
+    Io { path: String, message: String },
+    Unclosed { block: String, line: usize },
+    Duplicate { block: String, line: usize },
+    StrayEnd { line: usize },
+}
+
+impl fmt::Display for ScnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ScnError::Io { path, message } => write!(f, "cannot read {path}: {message}"),
+            ScnError::Unclosed { block, line } => {
+                write!(f, "unclosed {block} block (opened at line {line})")
+            }
+            ScnError::Duplicate { block, line } => {
+                write!(f, "duplicate top-level block {block} at line {line}")
+            }
+            ScnError::StrayEnd { line } => write!(f, "unexpected END at top level (line {line})"),
+        }
+    }
+}
+
+impl std::error::Error for ScnError {}
