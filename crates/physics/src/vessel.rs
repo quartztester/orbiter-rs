@@ -15,7 +15,7 @@
 //!   (`Vessel::SetNavMode`). Here they are *snap* attitude solutions at
 //!   burn time (no attitude dynamics / control loop — simplified).
 //! - Landed vessels ride the rotating planet with ground velocity
-//!   `v = 2π·r·cos(lat)/RotT`: `Vessel.cpp:3566-3569` (`Vessel::InitLanded`,
+//!   `v = 2π*r*cos(lat)/RotT`: `Vessel.cpp:3566-3569` (`Vessel::InitLanded`,
 //!   `vground` term).
 //! - Position clamp out of the ground: `Vessel.cpp:3665-3667`
 //!   (`InitOrbiting`, "sanity check: make sure we are above ground" rescales
@@ -23,12 +23,12 @@
 //!   spring/damper ground-contact force model (`Vessel.cpp:4427+`,
 //!   `AddSurfaceForces`); [`ground_contact`] replaces that with a
 //!   simplified inelastic support (see its docs).
-//! - Propellant: constant-exhaust-velocity mass flow `ṁ = F / (Isp·g0)`,
+//! - Propellant: constant-exhaust-velocity mass flow `ṁ = F / (Isp*g0)`,
 //!   the Tsiolkovsky model; `g0 = 9.80665 m/s²`.
-//! - Thruster force/moment: each thruster is a force `dir·level·maxth0` at
+//! - Thruster force/moment: each thruster is a force `dir*level*maxth0` at
 //!   an offset; the moment about the CoM follows upstream
 //!   `Vessel::GetThrusterMoment` (`Vessel.cpp:1443-1456`, `T = crossp(F,
-//!   ref)` there — we use the textbook order `τ = r × F`, the same
+//!   ref)` there — we use the textbook order `τ = r x F`, the same
 //!   magnitude, opposite sign convention of upstream's cross argument
 //!   order; see [`VesselConfig::main_lever_arm`]).
 //! - RCS six-DOF thruster groups (pitch/yaw/bank ↔ fore/aft/left/right/
@@ -58,29 +58,29 @@ pub struct VesselConfig {
     pub isp_s: f64,
     /// Engine nozzle direction in the **body frame** (exhaust direction).
     /// Default `-Z` (aft), i.e. the reaction force pushes the vessel along
-    /// its body `+Z` (Orbiter nose axis). Thrust accel = `R_body→inertial ·
-    /// (-engine_dir) · thrust/mass`.
+    /// its body `+Z` (Orbiter nose axis). Thrust accel = `R_body→inertial *
+    /// (-engine_dir) * thrust/mass`.
     pub engine_dir: Vec3,
-    /// Principal moments of inertia `Ix, Iy, Iz` [kg·m²] (diagonal inertia
-    /// tensor, body frame). Default `mass · k²` with a radius of gyration
+    /// Principal moments of inertia `Ix, Iy, Iz` [kg*m²] (diagonal inertia
+    /// tensor, body frame). Default `mass * k²` with a radius of gyration
     /// `k = 10 m` (Shuttle-ish vehicle scale): for the default 10 t mass
-    /// that is `1e6` per axis. The task brief said "mass·r³-ish"; kg·m²
+    /// that is `1e6` per axis. The task brief said "mass*r³-ish"; kg*m²
     /// units demand a length **squared**, so the default keeps dimensions
     /// right with `k²` — same scale spirit, honest units.
     pub inertia_diag: Vec3,
     /// Engine mount offset from the CoM in the **body frame** [m]. The main
-    /// engine torque is `lever × F_reaction` (body frame); the default
+    /// engine torque is `lever x F_reaction` (body frame); the default
     /// `ZERO` gives pure force — exactly the T11 translational behaviour,
     /// so every pre-T14 test keeps its meaning. Cf. upstream thruster
     /// moment `Vessel.cpp:1443-1456`.
     pub main_lever_arm: Vec3,
     /// One RCS thruster's force [N]; torque per fully-open axis pair =
-    /// `rcs_thrust_n · rcs_arm_m` [N·m].
+    /// `rcs_thrust_n * rcs_arm_m` [N*m].
     pub rcs_thrust_n: f64,
     /// RCS thruster lever arm [m] (moment about each principal axis).
     pub rcs_arm_m: f64,
     /// RCS propellant budget [kg], drained at
-    /// `Σ|level| · rcs_thrust_n / (isp_s · g0)` (same Isp bookkeeping as
+    /// `Σ|level| * rcs_thrust_n / (isp_s * g0)` (same Isp bookkeeping as
     /// the main engine). On empty, RCS torque is exactly zero and
     /// [`VesselSim::rcs_empty`] latches.
     pub rcs_mass_kg: f64,
@@ -89,6 +89,20 @@ pub struct VesselConfig {
     pub ap_kp: f64,
     /// Autopilot derivative gain [cmd/(rad/s)].
     pub ap_kd: f64,
+    /// Ballistic drag coefficient [-] (T15). Default 2.2: a DG-class blunt
+    /// lifting body referenced to the frontal area — upstream drag is
+    /// `F = cw_cs*dynp` with `cw_cs = projected cross-section x drag factor`
+    /// (`Vessel.cpp:4333-4336`, factors `vd_* = cs*0.5*CW` from the mesh
+    /// cross-sections, `Vessel.cpp:753-756`, `CW*` ~ O(1-4)); 2.2 is the
+    /// high end of that factor range for a bluff body. Not a literal DG
+    /// config number — the 2016 DG ships no scalar Cd/A, drag comes from the
+    /// mesh cross-sections (documented justification).
+    pub cd: f64,
+    /// Ballistic reference area [m²] (T15). Default 10 m² frontal for a
+    /// ~10 t vehicle (DG reference values from upstream DG/config, else
+    /// justify numbers): together with `cd` gives ballistic coefficient
+    /// `m/(cd*A) = 454 kg/m²` for the default 10 t mass.
+    pub area_m2: f64,
 }
 
 impl Default for VesselConfig {
@@ -107,6 +121,8 @@ impl Default for VesselConfig {
             rcs_mass_kg: 1_000.0,
             ap_kp: 2.0,
             ap_kd: 8.0,
+            cd: 2.2,
+            area_m2: 10.0,
         }
     }
 }
@@ -145,7 +161,7 @@ pub enum BurnDir {
 /// RCS group members (`THGROUP_ATT_FORWARD/BACK/RIGHT/LEFT/DOWN/UP`,
 /// `Vessel::ApplyUserAttitudeControls`, `Vessel.cpp:2068-2096`) reduced to
 /// *torque* commands: each set bit fires one full-thrust thruster pair
-/// giving `rcs_thrust_n · rcs_arm_m` of torque about the named body axis
+/// giving `rcs_thrust_n * rcs_arm_m` of torque about the named body axis
 /// (+X pitch, +Y yaw, +Z roll, right-hand rule). This is a deliberate
 /// simplification of the upstream per-group 0..1 level model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -296,7 +312,7 @@ pub fn quat_from_rot(m: Mat3) -> Quat {
 /// Right-handed body→inertial rotation matrix with body **+Z along `fwd`**
 /// (Orbiter nose axis) and body **+X as close to `hint` as possible**.
 /// Roll convention documented here: prograde/retrograde use hint = h, so
-/// +X ≈ orbit-normal side; radial burns use hint = v.
+/// +X ~ orbit-normal side; radial burns use hint = v.
 pub fn look_rot(fwd: Vec3, hint: Vec3) -> Mat3 {
     let z = fwd.normalized();
     let mut x = hint - z * hint.dot(z);
@@ -343,7 +359,7 @@ pub fn attitude_for(state: BodyState, dir: BurnDir) -> Quat {
 /// (`Vessel.cpp:4427+ AddSurfaceForces`); **simplified here** to an inelastic
 /// support: the radial velocity component is cancelled, the tangential
 /// component is retained. Optional Coulomb-style friction
-/// (`friction_mu > 0`) reduces tangential speed by `mu·g·dt` per contact
+/// (`friction_mu > 0`) reduces tangential speed by `mu*g*dt` per contact
 /// step; **off by default** (`friction_mu = 0`).
 /// Returns the corrected state.
 pub fn ground_contact(
@@ -394,8 +410,10 @@ pub fn ground_contact(
 /// re-normalises. shortcut: off-diagonal inertia products and gravity-
 /// gradient torque are not modelled.
 ///
-/// shortcut: single primary gravity source (third-body perturbations,
-/// atmosphere and lift come later); fuel is consumed at the step-start mass
+/// shortcut: single primary gravity source (third-body perturbations and
+/// aerodynamic lift come later; drag for bodies with a
+/// [`planetary::BodyAtmosphere`] in [`VesselSim::atm`] is modelled — see
+/// [`VesselSim::drag_accel`]); fuel is consumed at the step-start mass
 /// (Euler) while position/velocity use RK4 — fine because the fuel term is
 /// smooth and tiny per step.
 #[derive(Clone, Debug)]
@@ -428,6 +446,10 @@ pub struct VesselSim {
     /// `Vessel::GetThrusterForce` returning zero force, `Vessel.cpp:1430-
     /// 1440`).
     pub rcs_empty: bool,
+    /// Primary body's piecewise static atmosphere (T15), looked up per body
+    /// via [`planetary::atmosphere::for_body`] on the primary's registry
+    /// name. `None` (default) = vacuum: every pre-T15 scenario is unchanged.
+    pub atm: Option<planetary::BodyAtmosphere>,
 }
 
 impl VesselSim {
@@ -451,13 +473,14 @@ impl VesselSim {
             rcs_input: RcsInput::default(),
             attitude: None,
             rcs_empty: false,
+            atm: None,
         }
     }
 
     /// Vessel attached to the surface at `(lat, lon, alt)` [rad, rad, m];
     /// `rot0` is the body rotation angle at `t = 0` (from
     /// `ephem::Ephemeris::rotation_angle`). State reproduces upstream
-    /// InitLanded: `pos = Rz(rot)·ECEF`, `vel = ω ẑ × pos`
+    /// InitLanded: `pos = Rz(rot)*ECEF`, `vel = ω ẑ x pos`
     /// (`Vessel.cpp:3566-3569`).
     pub fn landed(
         config: VesselConfig,
@@ -480,7 +503,7 @@ impl VesselSim {
     }
 
     /// Total Δv spent so far, from the Tsiolkovsky relation
-    /// `Δv = Isp·g0·ln(m0/m)` (exhaust velocity × mass-ratio log).
+    /// `Δv = Isp*g0*ln(m0/m)` (exhaust velocity x mass-ratio log).
     pub fn delta_v_used(&self) -> f64 {
         let m = self.mass().max(f64::MIN_POSITIVE);
         (self.config.isp_s * G0 * (self.config.mass / m).ln()).max(0.0)
@@ -524,7 +547,70 @@ impl VesselSim {
         let d = -s.pos;
         let r = d.length_sqr().sqrt();
         let g = d * (self.primary.mu / (r * r * r));
-        g + self.thrust_accel(t, s)
+        g + self.thrust_accel(t, s) + self.drag_accel(s)
+    }
+
+    /// Aerodynamic drag acceleration (T15, no-op without [`VesselSim::atm`]
+    /// or above the atmosphere cut-off, where density is exactly 0):
+    ///
+    /// `a = −0.5 * ρ(h) * |v_rel| * v_rel * cd * A / m`
+    ///
+    /// mirroring upstream `Vessel::UpdateAerodynamicForces_OLD`
+    /// (`Vessel.cpp:4286-4340`): `F = −v̂_air * cw_cs * dynp` with
+    /// `dynp = 0.5*ρ*v_air²` (`Vesselbase.cpp:96`); our `cw_cs` collapses to
+    /// the single ballistic `cd*A`.
+    ///
+    /// `v_rel = v − ω ẑ x r` is the air-relative velocity: the atmosphere
+    /// corotates rigidly with the body out to the cap altitude. shortcut:
+    /// same rigid-corotation velocity as the T11 ground helper
+    /// [`VesselSim::advect_surface`] (`vel = ω ẑ x pos`, upstream
+    /// `Vessel.cpp:3566-3569` `vground`) evaluated at the *current radius*
+    /// instead of the surface — cf. upstream `airvel_glob = groundvel_glob −
+    /// windvel_glob` (`Vesselbase.cpp:70`) with wind ≡ 0. Real upper
+    /// atmospheres do not rigidly corotate; upgrade when a wind/thermal model
+    /// exists.
+    fn drag_accel(&self, s: BodyState) -> Vec3 {
+        let Some(atm) = self.atm else {
+            return Vec3::ZERO;
+        };
+        let r = s.pos.norm();
+        let rho = atm.density(r - self.primary.radius);
+        if rho <= 0.0 || r == 0.0 {
+            return Vec3::ZERO; // vacuum or above the density cut-off
+        }
+        let omega = if self.primary.rot_period != 0.0 {
+            TAU / self.primary.rot_period
+        } else {
+            0.0
+        };
+        // atmosphere corotation at the current radius (see shortcut above)
+        let v_air = s.vel - Vec3::new(-omega * s.pos.y, omega * s.pos.x, 0.0);
+        let vs = v_air.norm();
+        if vs == 0.0 {
+            return Vec3::ZERO;
+        }
+        let k = 0.5 * rho * self.config.cd * self.config.area_m2 / self.mass();
+        v_air * (-k * vs)
+    }
+
+    /// Liftoff condition (T15): main-engine thrust acceleration along the
+    /// surface normal exceeds local gravity, i.e. the quasi-static contact
+    /// normal force `N = m*(g − a_thrust*r̂)` would go ≤ 0 (standard
+    /// normal-force-zero condition; centripetal term of a vehicle at rest
+    /// with the ground is neglected — documented simplification). Evaluated
+    /// with the snap burn attitude, so `BurnDir::Radial` gives exactly
+    /// `T/m > g`.
+    fn thrust_exceeds_weight(&self, t: f64) -> bool {
+        if self.fuel <= 0.0 || self.config.thrust_n <= 0.0 || self.burn.is_none() {
+            return false;
+        }
+        let r = self.state.pos.norm();
+        if r == 0.0 {
+            return false;
+        }
+        let r_hat = self.state.pos * (1.0 / r);
+        let a_r = self.thrust_accel(t, self.state).dot(r_hat);
+        a_r > self.primary.mu / (r * r)
     }
 
     /// Current body→inertial attitude (`None` state = identity).
@@ -545,7 +631,7 @@ impl VesselSim {
     }
 
     /// PD attitude command normalised to per-axis RCS levels in [-1, 1]³:
-    /// `level_i = clamp(kp·err_i − kd·ω_i)`, `err` the body-frame rotation
+    /// `level_i = clamp(kp*err_i − kd*ω_i)`, `err` the body-frame rotation
     /// vector of `q* ⊗ q_target` (minimal rotation). Zero without a target.
     fn autopilot_levels(&self) -> Vec3 {
         let Some(target) = self.attitude_target() else {
@@ -565,7 +651,7 @@ impl VesselSim {
         )
     }
 
-    /// RCS torque [N·m, body frame] at levels `l` — exactly zero when the
+    /// RCS torque [N*m, body frame] at levels `l` — exactly zero when the
     /// RCS budget is empty (upstream empty-tank thrusters produce zero
     /// force, `Vessel.cpp:1430-1440`).
     pub fn rcs_torque(&self, l: Vec3) -> Vec3 {
@@ -577,7 +663,7 @@ impl VesselSim {
     }
 
     /// Main-engine reaction torque about the CoM, body frame:
-    /// `main_lever_arm × (−engine_dir · thrust)` while burning (upstream
+    /// `main_lever_arm x (−engine_dir * thrust)` while burning (upstream
     /// thruster moment, `Vessel.cpp:1443-1456`); zero for the default
     /// zero lever arm.
     pub fn engine_torque(&self, t: f64) -> Vec3 {
@@ -594,8 +680,8 @@ impl VesselSim {
     }
 
     /// Rotational half of one step at `dt`: Euler equations for the
-    /// diagonal inertia tensor, `I ω̇ = τ − ω × (I ω)`, then
-    /// `q ← normalise(q + ½·dt·q ⊗ ω_q)` (body-frame ω; see struct docs
+    /// diagonal inertia tensor, `I ω̇ = τ − ω x (I ω)`, then
+    /// `q ← normalise(q + ½*dt*q ⊗ ω_q)` (body-frame ω; see struct docs
     /// for the symplectic caveat). The PD control loop is re-evaluated in
     /// sub-steps of at most 1 s so coarse `step(dt)` (e.g. dt=30 s) keeps
     /// the discrete loop stable. Consumes/drains RCS propellant, latches
@@ -641,7 +727,7 @@ impl VesselSim {
             )
             .normalized(),
         );
-        // RCS propellant bookkeeping: mdot = Σ|level| · F / (Isp·g0)
+        // RCS propellant bookkeeping: mdot = Σ|level| * F / (Isp*g0)
         let flow = (levels.x.abs() + levels.y.abs() + levels.z.abs()) * self.config.rcs_thrust_n
             / (self.config.isp_s * G0);
         if flow > 0.0 {
@@ -667,7 +753,7 @@ impl VesselSim {
         let (sl, cl) = (lat.sin(), lat.cos());
         let ecef = Vec3::new(r * cl * lon.cos(), r * cl * lon.sin(), r * sl);
         let pos = Mat3::rotation_z(rot) * ecef;
-        // v = ω ẑ × r  (matches Vessel.cpp:3566 vground at lat: |v|=ω r cos lat)
+        // v = ω ẑ x r  (matches Vessel.cpp:3566 vground at lat: |v|=ω r cos lat)
         let vel = Vec3::new(-omega * pos.y, omega * pos.x, 0.0);
         self.state = BodyState {
             pos,
@@ -680,8 +766,16 @@ impl VesselSim {
     pub fn step(&mut self, dt: f64) {
         match self.nav {
             NavMode::Surface => {
+                let t0 = self.t;
                 self.t += dt;
                 self.advect_surface();
+                // Liftoff release (T15): if the main engine would drive the
+                // quasi-static contact normal force N = m*(g − a_r) to ≤ 0,
+                // the ground clamp releases and the vessel continues free
+                // from the (still exact) surface state.
+                if self.thrust_exceeds_weight(t0) {
+                    self.nav = NavMode::Orbital;
+                }
             }
             NavMode::Orbital => {
                 // fixed-step RK4 over pos/vel with time-dependent accel
@@ -724,14 +818,22 @@ impl VesselSim {
                     let mdot = self.config.thrust_n / (self.config.isp_s * G0);
                     self.fuel = (self.fuel - mdot * burn_dt).max(0.0);
                 }
-                // ground support (inelastic clamp + optional friction)
-                self.state = ground_contact(
-                    self.state,
-                    self.primary.radius,
-                    dt,
-                    self.friction_mu,
-                    self.primary.mu,
-                );
+                // ground support (inelastic clamp + optional friction),
+                // released while the thrust-along-normal > weight condition
+                // holds (liftoff, T15): with N ≤ 0 the contact is
+                // unilaterally inactive, so the clamp must not cancel the
+                // outward normal velocity. While in contact the clamp keeps
+                // enforcing no-penetration + zero normal velocity (tangential
+                // retained) exactly as T11.
+                if !self.thrust_exceeds_weight(self.t) {
+                    self.state = ground_contact(
+                        self.state,
+                        self.primary.radius,
+                        dt,
+                        self.friction_mu,
+                        self.primary.mu,
+                    );
+                }
                 // rotational dynamics (T14), torques evaluated at step-start t
                 self.step_rotation(dt);
                 self.t += dt;
@@ -810,7 +912,7 @@ mod tests {
         let out = ground_contact(s, re, 1.0, 0.5, 3.986004418e14);
         assert!(
             out.vel.y < 100.0 - 4.0 && out.vel.y > 100.0 - 6.0,
-            "mu g dt ≈ 4.87 m/s"
+            "mu g dt ~ 4.87 m/s"
         );
     }
 
@@ -928,7 +1030,7 @@ mod tests {
 
     #[test]
     fn landed_surface_state_matches_ground_velocity() {
-        // equator, rot0 = 0: pos = (Re,0,0), |v| = 2π Re / sidereal day ≈ 465
+        // equator, rot0 = 0: pos = (Re,0,0), |v| = 2π Re / sidereal day ~ 465
         let cfg = VesselConfig::default();
         let sim = VesselSim::landed(cfg, earth(), 0.0, 0.0, 0.0, 0.0);
         assert!((sim.state.pos.norm() - 6.37101e6).abs() < 1e-6);

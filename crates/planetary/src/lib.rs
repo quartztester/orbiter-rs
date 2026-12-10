@@ -5,6 +5,8 @@
 //! Modules:
 //! - [`bodycfg`] — legacy `Body.cfg` parser (`BEGIN_BODY <name>` / `END_BODY`)
 //! - [`atm`]     — passthrough parser for celestial-body `*.atm.cfg` files
+//! - [`atmosphere`] — piecewise-exponential "2006 Edition" static
+//!   atmospheres (Earth/Venus/Mars/Titan) for the physics drag model
 //! - [`sol`]     — built-in Sol system (Sun + planets + major moons) and
 //!   circular-orbit helpers on top of `obcore::KeplerElements`
 //!
@@ -19,11 +21,13 @@
 #![forbid(unsafe_code)]
 
 pub mod atm;
+pub mod atmosphere;
 pub mod bodycfg;
 pub mod error;
 pub mod sol;
 
 pub use atm::{AtmEntry, AtmValue, ParsedAtm};
+pub use atmosphere::{for_body as atmosphere_for_body, AtmLayer, BodyAtmosphere};
 pub use bodycfg::{parse_file as parse_body_file, parse_str as parse_body_str, BodyDef};
 pub use error::BodyError;
 pub use sol::{circular_orbit_period, sol, Body, PlanetarySystem};
