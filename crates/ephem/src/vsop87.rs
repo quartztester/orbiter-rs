@@ -43,8 +43,17 @@ pub use crate::vsop87_data::{
     SATURN_R, URANUS_B, URANUS_L, URANUS_R, VENUS_B, VENUS_L, VENUS_R,
 };
 
-/// MJD of epoch J2000.0 (Vsop87.cpp:143 `mjd2000`).
+/// MJD of epoch J2000.0 (Vsop87.cpp:143 `mjd2000`). The shipped
+/// `Vsop87B_*.dat` coefficient files are canonical VSOP87B referenced to
+/// this epoch (their L0 lead term 1.75347045673 matches the published
+/// J2000.0 series exactly).
 pub const MJD_J2000: f64 = 51544.5;
+/// Parent arbitration 2026-12-10 vs live Horizons DE441 vectors
+/// (heliocentric Earth @ 2016-04-14 04:00 UT, examples/epoch_arb.rs):
+/// shift=0 agrees to ~1.0e2 km; shift=+0.5 d errs 1.28e6 km along-track.
+/// (A T11 probe had these two rows mislabeled; Orbiter's own
+/// Vsop87.cpp:164 uses 51544.5 and is correct.)
+pub const DATA_EPOCH_SHIFT: f64 = 0.0;
 /// Days per (Julian) millennium (Vsop87.cpp:144 `a1000`).
 pub const DAYS_PER_MILLENNIUM: f64 = 365250.0;
 /// Astronomical Unit in metres (IAU 2012 exact).
@@ -79,7 +88,7 @@ impl VsopSolution {
     /// Spherical heliocentric position at `mjd`: (longitude, latitude) rad,
     /// radius AU.
     pub fn spherical_au(&self, mjd: f64) -> (f64, f64, f64) {
-        let tau = (mjd - MJD_J2000) / DAYS_PER_MILLENNIUM;
+        let tau = (mjd - (MJD_J2000 + DATA_EPOCH_SHIFT)) / DAYS_PER_MILLENNIUM;
         (eval(self.l, tau), eval(self.b, tau), eval(self.r, tau))
     }
 

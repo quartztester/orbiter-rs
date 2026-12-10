@@ -74,6 +74,20 @@ impl Ephemeris {
         vsop87::solution(body.name).map(|s| s.heliocentric_m(mjd.0))
     }
 
+    /// Heliocentric velocity [m/s] in the ecliptic J2000 frame at `mjd`.
+    ///
+    /// Computed by central finite difference of [`Self::heliocentric`] over
+    /// ±1 s (documented choice: the truncated VSOP87B series is a smooth
+    /// polynomial in T, so differencing beats carrying derivative series —
+    /// round-off ~ eps·r/h ≈ 1e-5 m/s, truncation O(h²·|d³r/dt³|) « that).
+    /// Returns `None` wherever [`Self::heliocentric`] does (moons, unknown).
+    pub fn heliocentric_velocity(&self, name: &str, mjd: &Mjd) -> Option<Vec3> {
+        let h = 1.0 / 86400.0; // 1 s in days
+        let r0 = self.heliocentric(name, &Mjd(mjd.0 - h))?;
+        let r1 = self.heliocentric(name, &Mjd(mjd.0 + h))?;
+        Some((r1 - r0) * 0.5) // positions in m, interval 2 s -> m/s
+    }
+
     /// Sidereal rotation angle [rad, 0..2pi) of the body's prime meridian
     /// at `mjd` (see module docs for the convention). `None` for unknown
     /// bodies or zero rotation period.

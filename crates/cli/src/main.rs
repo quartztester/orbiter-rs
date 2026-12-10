@@ -54,6 +54,9 @@ fn usage() {
         "usage: orbiter-cli <command> [args]\n\
          \x20 info     <file.scn> [--dt/--steps ignored]  describe a scenario\n\
          \x20 simulate <file.scn> [--dt N] [--steps N]   RK4-propagate vessels (default dt=100 steps=360)\n\
+         \x20              [--vessel-at lat,lon]             surface-place first Landed vessel (deg)\n\
+         \x20              [--burn t0,t1,prograde|retrograde|radial]  main-engine burn on first Orbit vessel\n\
+         \x20              [--mass kg] [--thrust N] [--isp s]        vessel params for --burn\n\
          \x20 bodies                                      list the Sol body registry\n\
          \x20 render-msh <file.msh> --out out.png [--texture <dds/png>] [--width N] [--height N]\n\
          \x20                                              offscreen lit+textured render (default 128x128)\n\
@@ -169,11 +172,21 @@ struct SimOpts {
     path: String,
     dt: f64,
     steps: usize,
+    /// `--vessel-at <lat,lon>` [deg]: place the first `Landed` vessel there
+    /// and surface-track it across the run (T11 surface-frame demo).
+    vessel_at: Option<(f64, f64)>,
+    /// `--burn <t0,t1,prograde|retrograde|radial>` [s, s, dir]: main-engine
+    /// burn applied to the first `Orbit` vessel (T11 flight-model demo).
+    burn: Option<(f64, f64, physics::BurnDir)>,
+    /// Vessel parameters for `--burn` (defaults from VesselConfig).
+    mass: f64,
+    thrust: f64,
+    isp: f64,
 }
 
-/// True for legacy `STATUS Landed <body>` grammar. shortcut: no surface
-/// frame/ground contact until M3 — simulate() reports these surface-fixed
-/// instead of free-falling them through the body centre.
+/// True for legacy `STATUS Landed <body>` grammar. Landed vessels are
+/// surface-fixed to the rotating planet (T11 surface frame), never
+/// free-fallen by the point-mass integrator.
 fn is_landed(v: Option<&Vessel>) -> bool {
     v.and_then(|v| v.status.as_ref())
         .and_then(|s| s.text.as_deref())
@@ -181,13 +194,47 @@ fn is_landed(v: Option<&Vessel>) -> bool {
         .unwrap_or(false)
 }
 
-/// Hand-rolled arg parse: `<file> [--dt N] [--steps N]`.
+/// Status keyword of a vessel ("Landed"/"Orbit"/… lowercased).
+fn status_kind(v: &Vessel) -> Option<String> {
+    v.status
+        .as_ref()
+        .and_then(|s| s.text.as_deref())
+        .and_then(|t| t.split_whitespace().next())
+        .map(str::to_ascii_lowercase)
+}
+
+/// `--burn t0,t1,mode` value parse.
+fn parse_burn(v: &str) -> Option<(f64, f64, physics::BurnDir)> {
+    let mut it = v.split(',');
+    let t0 = it.next()?.trim().parse().ok()?;
+    let t1 = it.next()?.trim().parse().ok()?;
+    let dir = match it.next()?.trim().to_ascii_lowercase().as_str() {
+        "prograde" => physics::BurnDir::Prograde,
+        "retrograde" => physics::BurnDir::Retrograde,
+        "radial" => physics::BurnDir::Radial,
+        _ => return None,
+    };
+    Some((t0, t1, dir))
+}
+
+/// Hand-rolled arg parse: `<file> [--dt N] [--steps N] [--vessel-at lat,lon]
+/// [--burn t0,t1,dir] [--mass kg] [--thrust N] [--isp s]`.
 fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
     let Some(path) = args.first() else {
         eprintln!("error: simulate needs a .scn path");
         return Err(());
     };
-    let mut opts = SimOpts { path: path.clone(), dt: 100.0, steps: 360 };
+    let defaults = physics::VesselConfig::default();
+    let mut opts = SimOpts {
+        path: path.clone(),
+        dt: 100.0,
+        steps: 360,
+        vessel_at: None,
+        burn: None,
+        mass: defaults.mass,
+        thrust: defaults.thrust_n,
+        isp: defaults.isp_s,
+    };
     let mut i = 1;
     while i < args.len() {
         let (flag, val) = (args[i].as_str(), args.get(i + 1).cloned());
@@ -204,6 +251,25 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
                 Ok(steps) => opts.steps = steps,
                 Err(_) => { eprintln!("error: --steps must be an integer, got {v:?}"); return Err(()); }
             },
+            "--vessel-at" => {
+                let mut it = v.split(',');
+                match (it.next().and_then(|s| s.trim().parse().ok()), it.next().and_then(|s| s.trim().parse().ok())) {
+                    (Some(lat), Some(lon)) => opts.vessel_at = Some((lat, lon)),
+                    _ => { eprintln!("error: --vessel-at wants \"lat,lon\" degrees, got {v:?}"); return Err(()); }
+                }
+            }
+            "--burn" => match parse_burn(&v) {
+                Some(b) => opts.burn = Some(b),
+                None => { eprintln!("error: --burn wants \"t0,t1,prograde|retrograde|radial\", got {v:?}"); return Err(()); }
+            },
+            "--mass" | "--thrust" | "--isp" => match v.parse::<f64>() {
+                Ok(x) if x > 0.0 => match flag {
+                    "--mass" => opts.mass = x,
+                    "--thrust" => opts.thrust = x,
+                    _ => opts.isp = x,
+                },
+                _ => { eprintln!("error: {flag} must be a positive number, got {v:?}"); return Err(()); }
+            },
             other => { eprintln!("error: unknown option {other:?}"); return Err(()); }
         }
         i += 2;
@@ -217,7 +283,7 @@ fn cmd_simulate(args: &[String]) -> i32 {
     let system = sol();
     let start_mjd = scenario.environment.date.unwrap_or(obcore::Mjd::new(0.0));
     let clock = SimTime::new(start_mjd);
-    let states = bridge::initial_states(&scenario, &system);
+    let states = bridge::initial_states(&scenario, &system, &start_mjd);
     // Frame body for BASE_STATE vessels = body of the focus ship (see primary_body).
     let focus_body_name: Option<String> = scenario
         .focus
@@ -239,20 +305,112 @@ fn cmd_simulate(args: &[String]) -> i32 {
         });
     let focus_body = focus_body_name.as_deref();
     println!(
-        "SIMULATE {path} dt={dt}s steps={steps} (RK4, static-body gravity)",
+        "SIMULATE {path} dt={dt}s steps={steps} (RK4, primary-body gravity, T11 surface frames)",
         path = opts.path,
         dt = opts.dt,
         steps = opts.steps
     );
     println!("START MJD {:.7} ({})", start_mjd.0, start_mjd.to_iso8601());
+    // --burn target: first legacy `STATUS Orbit <body> <alt>` vessel.
+    let burn_target: Option<String> = opts.burn.as_ref().map(|_| {
+        scenario
+            .vessels
+            .iter()
+            .find(|v| status_kind(v).as_deref() == Some("orbit"))
+            .map(|v| v.name.clone())
+    }).flatten();
+    if let Some((t0, t1, dir)) = &opts.burn {
+        let Some(name) = &burn_target else {
+            eprintln!("error: --burn needs a vessel with STATUS Orbit <body> <alt>");
+            return 1;
+        };
+        let vessel = scenario.vessels.iter().find(|v| v.name == *name).unwrap();
+        let body_name = primary_body(vessel, focus_body);
+        let Some(body) = system.lookup(body_name) else {
+            eprintln!("error: burn frame body {body_name} not in registry");
+            return 1;
+        };
+        let Some((_, state)) = states.iter().find(|(n, _)| n == name) else {
+            eprintln!("error: {name} has no initial state");
+            return 1;
+        };
+        let dir_name = match dir {
+            physics::BurnDir::Prograde => "prograde",
+            physics::BurnDir::Retrograde => "retrograde",
+            // parse_burn only ever produces these three
+            _ => "radial",
+        };
+        let fuel = (opts.mass * 0.2).min(opts.mass); // shortcut: 20 % mass fraction propellant
+        let config = physics::VesselConfig {
+            mass: opts.mass,
+            fuel_mass: fuel,
+            thrust_n: opts.thrust,
+            isp_s: opts.isp,
+            ..Default::default()
+        };
+        let mut sim = physics::VesselSim::orbital(config, physics::Primary::from_body(body), *state);
+        sim.set_burn(*t0, *t1, *dir);
+        println!("VESSEL {name} (frame: {body_name})");
+        println!(
+            "  BURN : {dir_name} t=[{t0},{t1}]s thrust={:.0}N mass={:.0}kg isp={:.0}s (Isp g0 mass flow)",
+            opts.thrust, opts.mass, opts.isp
+        );
+        print_state("  start", state);
+        for _ in 0..opts.steps {
+            sim.step(opts.dt);
+        }
+        print_state("  end  ", &sim.state);
+        println!(
+            "  dv   : {:.2} m/s spent   mass: {:.1} kg (fuel left {:.1} kg)",
+            sim.delta_v_used(),
+            sim.mass(),
+            sim.fuel
+        );
+    }
+    // --vessel-at target: first legacy `STATUS Landed <body>` vessel.
+    let surface_target: Option<String> = opts.vessel_at.as_ref().map(|_| {
+        scenario
+            .vessels
+            .iter()
+            .find(|v| is_landed(Some(v)))
+            .map(|v| v.name.clone())
+    }).flatten();
+    if let Some((lat, lon)) = opts.vessel_at {
+        let Some(name) = &surface_target else {
+            eprintln!("error: --vessel-at needs a vessel with STATUS Landed <body>");
+            return 1;
+        };
+        let vessel = scenario.vessels.iter().find(|v| v.name == *name).unwrap();
+        let body_name = primary_body(vessel, focus_body);
+        let eph = ephem::Ephemeris { system: system.clone() };
+        let end_mjd = clock.advanced(opts.dt * opts.steps as f64).mjd;
+        let start = bridge::landed_surface_state(&eph, body_name, lat, lon, 0.0, &start_mjd);
+        let end = bridge::landed_surface_state(&eph, body_name, lat, lon, 0.0, &end_mjd);
+        let (Some(start), Some(end)) = (start, end) else {
+            eprintln!("error: no surface frame for body {body_name}");
+            return 1;
+        };
+        println!("VESSEL {name} (frame: {body_name}, surface demo at lat={lat} lon={lon})");
+        print_state("  start", &start);
+        print_state("  end  ", &end);
+        println!(
+            "  speed: {:.1} -> {:.1} m/s (planet-centred, rides rotation, radius {:.0} m)",
+            start.speed(),
+            end.speed(),
+            end.distance()
+        );
+    }
     for (name, state) in &states {
+        if Some(name) == burn_target.as_ref() || Some(name) == surface_target.as_ref() {
+            continue; // handled above with the T11 flight/surface model
+        }
         let vessel = scenario.vessels.iter().find(|v| v.name == *name);
         let primary = vessel.map(|v| primary_body(v, focus_body)).unwrap_or("Sun");
         let body = system.lookup(primary).unwrap_or(system.lookup("Sun").unwrap());
         println!("VESSEL {name} (frame: {primary})");
         print_state("  start", state);
         if is_landed(vessel) {
-            println!("  end  : surface-fixed (no ground contact until M3 surface frames)");
+            println!("  end  : surface-fixed (rides planetary rotation, surface frame)");
             continue;
         }
         let sources = [newton::GravitySource::from_body(body, Vec3::ZERO)];

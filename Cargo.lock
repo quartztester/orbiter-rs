@@ -107,6 +107,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 name = "cli"
 version = "0.1.0"
 dependencies = [
+ "ephem",
  "msh",
  "obcore",
  "physics",
@@ -540,6 +541,7 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 name = "physics"
 version = "0.1.0"
 dependencies = [
+ "ephem",
  "obcore",
  "planetary",
  "scn",

@@ -15,5 +15,6 @@ obcore = { path = "../obcore" }
 scn = { path = "../scn" }
 msh = { path = "../msh" }
 planetary = { path = "../planetary" }
+ephem = { path = "../ephem" }
 physics = { path = "../physics" }
 renderer = { path = "../renderer" }

@@ -2,35 +2,114 @@
 // Copyright (c) 2026 orbiter-rs contributors
 //! ScenarioBridge: turn a parsed scenario into initial vessel states.
 //!
+//! Frame convention (T11): all returned states are in the **primary-body
+//! centred, equatorial, non-rotating frame** (ẑ = body spin axis, the same
+//! frame `ephem::ground` maps into). Heliocentric ecliptic J2000 states of
+//! the *planets themselves* come from [`heliocentric_state`] (VSOP87B
+//! positions, ±1 s finite-difference velocities via `ephem`); combine with
+//! a vessel's planet-centred state through [`heliocentric_surface_state`]
+//! / `Rx(obliquity)` (see `ephem::ground` module docs).
+//!
 //! Supported vessel forms:
-//! - modern `STATUS { BASE_STATE { Pos / Vel } }`: taken verbatim as the ECI
-//!   state. shortcut: BASE_STATE is base-relative upstream; treated as
-//!   primary-body ECI until base-frame offsets exist.
-//! - legacy one-line `STATUS Landed <body>` (optionally `ALT <m>`): placed at
-//!   rest on the +X axis at `radius + ALT` of the named body.
-//!   shortcut: surface vessels unsupported beyond this static point — no body
-//!   rotation, no surface frame, position is arbitrary in longitude; upgrade
-//!   when surface frames land.
+//! - modern `STATUS { BASE_STATE { Pos / Vel } }`: taken verbatim as the
+//!   primary-body ECI state. shortcut: BASE_STATE is base-relative upstream;
+//!   treated as primary-body ECI until base-frame offsets exist.
+//! - legacy one-line `STATUS Landed <body>` (optionally `ALT <m>`, `POS
+//!   <lng> <lat>` degrees): *surface frame* — the vessel rides the rotating
+//!   planet. `pos = Rz(rot_angle)·ECEF(lat, lon, alt)`, `vel = ω ẑ × pos`
+//!   with ω = 2π/SidRotPeriod, mirroring upstream `Vessel::InitLanded`
+//!   ground velocity (`orbiter-ref/Src/Orbiter/Vessel.cpp:3566-3569`). The
+//!   old static point on the +X axis is gone. Without a `POS` key longitude
+//!   defaults to 0 (documented, still rotating).
 //! - legacy `STATUS Orbit <body> <altitude>`: circular prograde equatorial
-//!   orbit at `radius + altitude` (same static-body shortcut as [`crate::newton`]).
+//!   orbit at `radius + altitude` in the same primary-centred frame.
+//!
+//! shortcut: moons keep the static `planetary::sol()` treatment
+//! (`ephem::Ephemeris::heliocentric` is planets-only, VSOP87); moon-attached
+//! vessels stay body-centred point states until an SPK or simple
+//! circumlunar module lands and upgrades [`heliocentric_state`].
 //!
 //! Vessels with none of the above are skipped.
 
-use obcore::{BodyState, Vec3};
+use obcore::{BodyState, Mjd, Vec3};
+use ephem::{ground, Ephemeris};
 use planetary::PlanetarySystem;
 use scn::{Scenario, Vessel};
 
 /// Initial `(name, state)` for every vessel in `scenario` that yields a
-/// point-mass state under `system` (typically `planetary::sol()`).
-pub fn initial_states(scenario: &Scenario, system: &PlanetarySystem) -> Vec<(String, BodyState)> {
+/// point-mass state under `system` (typically `planetary::sol()`) at
+/// scenario date `mjd` (drives planet rotation for surface states).
+pub fn initial_states(
+    scenario: &Scenario,
+    system: &PlanetarySystem,
+    mjd: &Mjd,
+) -> Vec<(String, BodyState)> {
+    let eph = Ephemeris { system: system.clone() };
     scenario
         .vessels
         .iter()
-        .filter_map(|v| vessel_state(v, system))
+        .filter_map(|v| vessel_state(v, &eph, mjd))
         .collect()
 }
 
-fn vessel_state(v: &Vessel, system: &PlanetarySystem) -> Option<(String, BodyState)> {
+/// Heliocentric ecliptic J2000 state (pos [m], vel [m/s]) of a planet or the
+/// Sun at `mjd` — VSOP87B position, ±1 s central-difference velocity
+/// (documented in `ephem::bodies`). Moons → `None` (static handling in
+/// `planetary::sol()` until an ephemeris for them lands).
+pub fn heliocentric_state(eph: &Ephemeris, name: &str, mjd: &Mjd) -> Option<BodyState> {
+    let pos = eph.heliocentric(name, mjd)?;
+    // Sun is static at the frame origin -> zero velocity (finite difference
+    // would also give zero; keep the explicit fast path).
+    let vel = eph.heliocentric_velocity(name, mjd).unwrap_or(Vec3::ZERO);
+    Some(BodyState::new(pos, vel))
+}
+
+/// Planet-centred equatorial state of a vessel fixed to the surface at
+/// geodetic `(lat_deg, lon_deg)` [deg], `alt` [m], at `mjd`:
+/// `pos = Rz(rot_angle) · ECEF` via [`ephem::ground`], `vel = ω ẑ × pos`
+/// (upstream `Vessel.cpp:3566-3569`, `vground = 2π r cos(lat)/RotT`).
+pub fn landed_surface_state(
+    eph: &Ephemeris,
+    body: &str,
+    lat_deg: f64,
+    lon_deg: f64,
+    alt: f64,
+    mjd: &Mjd,
+) -> Option<BodyState> {
+    let b = eph.body(body)?;
+    let rot = eph.rotation_angle(body, mjd).unwrap_or(0.0);
+    let (lat, lon) = (lat_deg.to_radians(), lon_deg.to_radians());
+    let pos = ground::geodetic_to_eci(lat, lon, alt, b.radius, rot);
+    let omega = if b.rot_period != 0.0 { std::f64::consts::TAU / b.rot_period } else { 0.0 };
+    let vel = Vec3::new(-omega * pos.y, omega * pos.x, 0.0);
+    Some(BodyState::new(pos, vel))
+}
+
+/// Full heliocentric ecliptic J2000 state of a surface-attached vessel:
+/// `planet_helio_state + Rx(obliquity) · [pos; vel]` of
+/// [`landed_surface_state`] — the task formula `planet(state) +
+/// R(rot_angle)·ECEF` plus the planet velocity term (sphere equatorial
+/// frame rotated into the ecliptic by the body obliquity, see
+/// `ephem::ground` module docs).
+pub fn heliocentric_surface_state(
+    eph: &Ephemeris,
+    body: &str,
+    lat_deg: f64,
+    lon_deg: f64,
+    alt: f64,
+    mjd: &Mjd,
+) -> Option<BodyState> {
+    let b = eph.body(body)?;
+    let local = landed_surface_state(eph, body, lat_deg, lon_deg, alt, mjd)?;
+    let planet = heliocentric_state(eph, b.name, mjd)?;
+    let tilt = obcore::Mat3::rotation_x(b.obliquity);
+    Some(BodyState::new(
+        planet.pos + tilt * local.pos,
+        planet.vel + tilt * local.vel,
+    ))
+}
+
+fn vessel_state(v: &Vessel, eph: &Ephemeris, mjd: &Mjd) -> Option<(String, BodyState)> {
     let status = v.status.as_ref()?;
     if let Some(bs) = status.base_state {
         if let (Some(pos), Some(vel)) = (bs.pos, bs.vel) {
@@ -39,14 +118,15 @@ fn vessel_state(v: &Vessel, system: &PlanetarySystem) -> Option<(String, BodySta
     }
     let mut words = status.text.as_deref()?.split_whitespace();
     let (kind, body_name) = (words.next()?, words.next()?);
-    let body = system.lookup(body_name)?;
+    let body = eph.body(body_name)?;
     match kind.to_ascii_lowercase().as_str() {
         "landed" => {
+            // Surface frame (T11): rotating-planet attachment replaces the
+            // old static point at +X. Orbiter legacy `POS` = "lng lat" deg.
             let alt = extra_f64(v, "alt").unwrap_or(0.0);
-            Some((
-                v.name.clone(),
-                BodyState::new(Vec3::new(body.radius + alt, 0.0, 0.0), Vec3::ZERO),
-            ))
+            let (lat, lon) = pos_latlon(v).unwrap_or((0.0, 0.0));
+            let s = landed_surface_state(eph, body.name, lat, lon, alt, mjd)?;
+            Some((v.name.clone(), s))
         }
         "orbit" => {
             let alt: f64 = words.next()?.parse().ok()?;
@@ -56,6 +136,16 @@ fn vessel_state(v: &Vessel, system: &PlanetarySystem) -> Option<(String, BodySta
         }
         _ => None,
     }
+}
+
+/// `POS <lng> <lat>` (degrees, Orbiter legacy surface-pos grammar) from the
+/// vessel's preserved unknown keys -> `(lat_deg, lon_deg)`.
+fn pos_latlon(v: &Vessel) -> Option<(f64, f64)> {
+    let raw = v.unknown.iter().find(|(k, _)| k.eq_ignore_ascii_case("pos"))?.1.as_str();
+    let mut it = raw.split_whitespace();
+    let lon: f64 = it.next()?.parse().ok()?;
+    let lat: f64 = it.next()?.parse().ok()?;
+    Some((lat, lon))
 }
 
 /// Case-insensitive numeric lookup in vessel `unknown` keys (legacy block

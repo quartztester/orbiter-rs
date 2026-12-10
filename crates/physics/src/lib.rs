@@ -17,7 +17,10 @@
 //! Other modules:
 //! - [`clock`]  — [`clock::SimTime`] simulation clock on top of [`obcore::Mjd`]
 //! - [`bridge`] — [`bridge::initial_states`]: `scn::Scenario` +
-//!   `planetary::sol()` → initial [`obcore::BodyState`] per vessel.
+//!   `planetary::sol()` (+ `ephem` surface frames) → initial
+//!   [`obcore::BodyState`] per vessel.
+//! - [`vessel`] — T11 flight model: thrusters + Isp fuel, navmode attitude
+//!   targeting, ground contact/support, surface-attached (landed) frames.
 //!
 //! Units throughout: ECI metres, metres/second, seconds, `mu` in m^3/s^2.
 
@@ -27,6 +30,8 @@ pub mod bridge;
 pub mod clock;
 pub mod kepler;
 pub mod newton;
+pub mod vessel;
 
 pub use bridge::initial_states;
 pub use clock::SimTime;
+pub use vessel::{BurnDir, NavMode, Primary, VesselConfig, VesselSim};

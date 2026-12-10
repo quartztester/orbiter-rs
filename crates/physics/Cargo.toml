@@ -10,3 +10,4 @@ license = { workspace = true }
 obcore = { path = "../obcore" }
 scn = { path = "../scn" }
 planetary = { path = "../planetary" }
+ephem = { path = "../ephem" }

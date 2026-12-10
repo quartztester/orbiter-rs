@@ -165,3 +165,90 @@ fn info_resolves_mesh_refs() {
     assert!(stdout.contains("Cyl.msh"), "mesh ref missing in:\n{stdout}");
     assert!(stdout.contains("groups="), "mesh counts missing in:\n{stdout}");
 }
+
+// --- T11: flight-model + surface-frame simulate flags -------------------------
+
+fn speeds(stdout: &str) -> Vec<f64> {
+    stdout
+        .lines()
+        .filter(|l| l.contains("vel = ("))
+        .map(|l| {
+            let n: Vec<f64> = l
+                .split('(').nth(1).unwrap()
+                .split(')').next().unwrap()
+                .split(',').map(|p| p.trim().parse().unwrap()).collect();
+            (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+        })
+        .collect()
+}
+
+#[test]
+fn simulate_burn_prograde_raises_speed_and_burns_fuel() {
+    let scn_path = std::env::temp_dir().join("orbiter_rs_burn.scn");
+    std::fs::write(
+        &scn_path,
+        "BEGIN_ENVIRONMENT\n  System Sol\n  Date MJD 57492.0\nEND_ENVIRONMENT\n\
+         BEGIN_SHIPS\nLeo:DG-S\n  STATUS Orbit Earth 400000\nEND\nEND_SHIPS\n",
+    )
+    .unwrap();
+    // defaults: mass 10 t, thrust 10 kN, isp 300 s -> dv ~= 59 m/s over 60 s
+    let (code, stdout, stderr) = run(&[
+        "simulate", scn_path.to_str().unwrap(),
+        "--dt", "1", "--steps", "60",
+        "--burn", "0,60,prograde",
+    ]);
+    let _ = std::fs::remove_file(&scn_path);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("BURN : prograde t=[0,60]s"), "no burn line:\n{stdout}");
+    let v = speeds(&stdout);
+    assert_eq!(v.len(), 2, "want start+end vel rows:\n{stdout}");
+    assert!(
+        v[1] - v[0] > 40.0,
+        "prograde burn should raise speed ~59 m/s: start {} end {}",
+        v[0], v[1]
+    );
+    assert!(stdout.contains("dv   : "), "no dv summary:\n{stdout}");
+    let dv: f64 = stdout
+        .lines()
+        .find(|l| l.contains("dv   : "))
+        .unwrap()
+        .split_whitespace()
+        .nth(2)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((dv - 59.0).abs() < 4.0, "Tsiolkovsky dv {dv}");
+    assert!(stdout.contains("fuel left 1796"), "fuel bookkeeping:\n{stdout}");
+}
+
+#[test]
+fn simulate_burn_bad_mode_fails() {
+    let scn = fixture("solar_system.scn");
+    let (code, _stdout, stderr) = run(&[
+        "simulate", scn.to_str().unwrap(), "--burn", "0,60,sideways",
+    ]);
+    assert_ne!(code, 0, "bad burn mode must fail");
+    assert!(stderr.contains("--burn"), "expected --burn error: {stderr}");
+}
+
+#[test]
+fn simulate_vessel_at_shows_surface_rotation_speed() {
+    let scn = fixture("solar_system.scn");
+    let (code, stdout, stderr) = run(&[
+        "simulate", scn.to_str().unwrap(),
+        "--dt", "3600", "--steps", "6",
+        "--vessel-at", "0,0",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(stdout.contains("surface demo at lat=0 lon=0"), "no surface demo:\n{stdout}");
+    let speed_line = stdout
+        .lines()
+        .find(|l| l.contains("speed:"))
+        .expect("no speed line");
+    let a: Vec<f64> = speed_line
+        .split(':').nth(1).unwrap()
+        .split("->").map(|s| s.trim().split_whitespace().next().unwrap().parse().unwrap())
+        .collect();
+    assert!((440.0..490.0).contains(&a[0]), "equatorial speed {} not ~465 m/s", a[0]);
+    assert!((a[1] - a[0]).abs() < 0.01, "speed drift over 6 h: {} vs {}", a[0], a[1]);
+}

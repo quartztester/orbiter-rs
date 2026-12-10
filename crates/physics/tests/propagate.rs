@@ -146,7 +146,10 @@ fn bridge_fixture_yields_finite_states() {
         env!("CARGO_MANIFEST_DIR")
     );
     let sc = scn::parse_file(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let states = bridge::initial_states(&sc, &sol());
+    // deliberate T11 change: initial_states now takes the scenario date —
+    // landed vessels ride the rotating planet (surface frame, no longer a
+    // static +X point). Assertions below still hold: radius >= R_earth.
+    let states = bridge::initial_states(&sc, &sol(), &Mjd(57492.6690198077));
     assert!(!states.is_empty(), "no vessels produced from fixture");
     for (name, s) in &states {
         for v in [s.pos, s.vel] {

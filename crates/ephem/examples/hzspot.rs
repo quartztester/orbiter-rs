@@ -11,7 +11,7 @@ fn main() {
     let sat = e.heliocentric("Saturn", &mjd).expect("saturn");
     let au = 1.495_978_707e11;
     println!(
-        "|Earth-Saturn| = {:.4} AU (Horizons 9.6238)",
+        "|Earth-Saturn| = {:.4} AU (Horizons delta 9.36761 @04:00, live-checked 2026-12-10)",
         (sat - earth).norm() / au
     );
 }
