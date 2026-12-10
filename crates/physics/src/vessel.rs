@@ -25,6 +25,17 @@
 //!   simplified inelastic support (see its docs).
 //! - Propellant: constant-exhaust-velocity mass flow `ṁ = F / (Isp·g0)`,
 //!   the Tsiolkovsky model; `g0 = 9.80665 m/s²`.
+//! - Thruster force/moment: each thruster is a force `dir·level·maxth0` at
+//!   an offset; the moment about the CoM follows upstream
+//!   `Vessel::GetThrusterMoment` (`Vessel.cpp:1443-1456`, `T = crossp(F,
+//!   ref)` there — we use the textbook order `τ = r × F`, the same
+//!   magnitude, opposite sign convention of upstream's cross argument
+//!   order; see [`VesselConfig::main_lever_arm`]).
+//! - RCS six-DOF thruster groups (pitch/yaw/bank ↔ fore/aft/left/right/
+//!   up/down): `Vessel::ApplyUserAttitudeControls`, `Vessel.cpp:2068-2096`;
+//!   here reduced to [`RcsInput`] (6 discrete bits) plus continuous
+//!   autopilot levels — a simplification of the per-group 0..1 override
+//!   levels upstream applies at `Vessel.cpp:2075-2081`.
 
 use obcore::{BodyState, Mat3, Quat, Vec3};
 use planetary::Body;
@@ -50,16 +61,52 @@ pub struct VesselConfig {
     /// its body `+Z` (Orbiter nose axis). Thrust accel = `R_body→inertial ·
     /// (-engine_dir) · thrust/mass`.
     pub engine_dir: Vec3,
+    /// Principal moments of inertia `Ix, Iy, Iz` [kg·m²] (diagonal inertia
+    /// tensor, body frame). Default `mass · k²` with a radius of gyration
+    /// `k = 10 m` (Shuttle-ish vehicle scale): for the default 10 t mass
+    /// that is `1e6` per axis. The task brief said "mass·r³-ish"; kg·m²
+    /// units demand a length **squared**, so the default keeps dimensions
+    /// right with `k²` — same scale spirit, honest units.
+    pub inertia_diag: Vec3,
+    /// Engine mount offset from the CoM in the **body frame** [m]. The main
+    /// engine torque is `lever × F_reaction` (body frame); the default
+    /// `ZERO` gives pure force — exactly the T11 translational behaviour,
+    /// so every pre-T14 test keeps its meaning. Cf. upstream thruster
+    /// moment `Vessel.cpp:1443-1456`.
+    pub main_lever_arm: Vec3,
+    /// One RCS thruster's force [N]; torque per fully-open axis pair =
+    /// `rcs_thrust_n · rcs_arm_m` [N·m].
+    pub rcs_thrust_n: f64,
+    /// RCS thruster lever arm [m] (moment about each principal axis).
+    pub rcs_arm_m: f64,
+    /// RCS propellant budget [kg], drained at
+    /// `Σ|level| · rcs_thrust_n / (isp_s · g0)` (same Isp bookkeeping as
+    /// the main engine). On empty, RCS torque is exactly zero and
+    /// [`VesselSim::rcs_empty`] latches.
+    pub rcs_mass_kg: f64,
+    /// Autopilot proportional gain [cmd/rad] (cmd is normalised to ±1
+    /// throttle per axis).
+    pub ap_kp: f64,
+    /// Autopilot derivative gain [cmd/(rad/s)].
+    pub ap_kd: f64,
 }
 
 impl Default for VesselConfig {
     fn default() -> Self {
+        let mass = 10_000.0;
         VesselConfig {
-            mass: 10_000.0,
+            mass,
             fuel_mass: 1_000.0,
             thrust_n: 10_000.0,
             isp_s: 300.0,
             engine_dir: Vec3::new(0.0, 0.0, -1.0),
+            inertia_diag: Vec3::new(mass * 100.0, mass * 100.0, mass * 100.0),
+            main_lever_arm: Vec3::ZERO,
+            rcs_thrust_n: 4_000.0,
+            rcs_arm_m: 10.0,
+            rcs_mass_kg: 1_000.0,
+            ap_kp: 2.0,
+            ap_kd: 8.0,
         }
     }
 }
@@ -92,6 +139,93 @@ pub enum BurnDir {
     Normal,
     /// Nose against orbit normal.
     AntiNormal,
+}
+
+/// Six discrete RCS attitude keys, mirroring the upstream translational
+/// RCS group members (`THGROUP_ATT_FORWARD/BACK/RIGHT/LEFT/DOWN/UP`,
+/// `Vessel::ApplyUserAttitudeControls`, `Vessel.cpp:2068-2096`) reduced to
+/// *torque* commands: each set bit fires one full-thrust thruster pair
+/// giving `rcs_thrust_n · rcs_arm_m` of torque about the named body axis
+/// (+X pitch, +Y yaw, +Z roll, right-hand rule). This is a deliberate
+/// simplification of the upstream per-group 0..1 level model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RcsInput(pub u8);
+
+impl RcsInput {
+    pub const FORWARD: u8 = 1 << 0; // torque +X
+    pub const BACK: u8 = 1 << 1; // torque -X
+    pub const RIGHT: u8 = 1 << 2; // torque +Y
+    pub const LEFT: u8 = 1 << 3; // torque -Y
+    pub const UP: u8 = 1 << 4; // torque +Z
+    pub const DOWN: u8 = 1 << 5; // torque -Z
+
+    /// Net torque-axis selection as a signed per-axis vector
+    /// (components in {-1, 0, +1}); opposing bits cancel.
+    pub fn levels(self) -> Vec3 {
+        let bit = |b: u8| if self.0 & b != 0 { 1.0 } else { 0.0 };
+        Vec3::new(
+            bit(Self::FORWARD) - bit(Self::BACK),
+            bit(Self::RIGHT) - bit(Self::LEFT),
+            bit(Self::UP) - bit(Self::DOWN),
+        )
+    }
+
+    /// Quantise continuous autopilot levels [-1, 1]³ back to the 6-bit
+    /// key form (any nonzero level counts as the key held).
+    pub fn from_levels(l: Vec3) -> RcsInput {
+        let mut b = 0u8;
+        if l.x > 0.0 {
+            b |= Self::FORWARD;
+        } else if l.x < 0.0 {
+            b |= Self::BACK;
+        }
+        if l.y > 0.0 {
+            b |= Self::RIGHT;
+        } else if l.y < 0.0 {
+            b |= Self::LEFT;
+        }
+        if l.z > 0.0 {
+            b |= Self::UP;
+        } else if l.z < 0.0 {
+            b |= Self::DOWN;
+        }
+        RcsInput(b)
+    }
+}
+
+/// Headless attitude autopilot target. The PD controller in
+/// [`VesselSim`] converts the target into RCS levels every step; upstream
+/// this loop is manual key input into the RCS thruster groups
+/// (`Vessel.cpp:2068-2096`) — a simplification, no reaction-jet scheduling
+/// or thruster-firing deadbands beyond level clipping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AttitudeMode {
+    /// Hold a fixed body→inertial attitude.
+    Hold(Quat),
+    /// Nose (+Z) along velocity (snap reference recomputed each step).
+    Prograde,
+    /// Nose against velocity.
+    Retrograde,
+    /// Nose along radius vector (local vertical up).
+    Radial,
+    /// Surface frame: body +Z along `normal`, body +X toward `up`
+    /// (inertial directions; `look_rot(normal, up)` target).
+    Surface { normal: Vec3, up: Vec3 },
+}
+
+/// Hamilton product `(vector, scalar)`.
+pub fn quat_mul(a: Quat, b: Quat) -> Quat {
+    Quat::new(
+        a.s * b.v.x + a.v.x * b.s + a.v.y * b.v.z - a.v.z * b.v.y,
+        a.s * b.v.y - a.v.x * b.v.z + a.v.y * b.s + a.v.z * b.v.x,
+        a.s * b.v.z + a.v.x * b.v.y - a.v.y * b.v.x + a.v.z * b.s,
+        a.s * b.s - a.v.dot(b.v),
+    )
+}
+
+/// Conjugate (= inverse for unit quats).
+pub fn quat_conj(q: Quat) -> Quat {
+    Quat::new(-q.v.x, -q.v.y, -q.v.z, q.s)
 }
 
 /// Central-body parameters needed by the point-mass model.
@@ -245,6 +379,21 @@ pub fn ground_contact(
 
 /// A flying vessel: config + current mass/fuel + state + burn plan.
 ///
+/// Attitude state (T14): `state.quat` is the body→inertial attitude
+/// (`None` = identity until the first attitude write) and `omega` the body
+/// -frame angular rate [rad/s]. Rotational dynamics integrate the Euler
+/// equations for a diagonal inertia tensor,
+/// `α = I⁻¹(τ_engines + τ_rcs)`, with the kinematic equation
+/// `q̇ = ½ q ⊗ ω_q` (ω in the **body** frame — with an inertial-frame ω the
+/// product order flips to `½ ω_q ⊗ q`). Forward-Euler on ω plus quaternion
+/// plus renormalisation every step: this is *not* symplectic/energy
+/// preserving (a symplectic Lie-group/Runge-Kutta-Nyström scheme would be,
+/// cf. Goldstein *Classical Mechanics* Ch. 5 for the equations);
+/// acceptable here because RCS control is dissipative, the secular energy
+/// drift of renormalised Euler is O(dt²) per step, and every consumer
+/// re-normalises. shortcut: off-diagonal inertia products and gravity-
+/// gradient torque are not modelled.
+///
 /// shortcut: single primary gravity source (third-body perturbations,
 /// atmosphere and lift come later); fuel is consumed at the step-start mass
 /// (Euler) while position/velocity use RK4 — fine because the fuel term is
@@ -259,13 +408,26 @@ pub struct VesselSim {
     pub t: f64,
     /// Planned burn `(t0, t1, attitude)` in sim seconds.
     pub burn: Option<(f64, f64, BurnDir)>,
-    /// Current propellant mass [kg].
+    /// Current main-engine propellant mass [kg].
     pub fuel: f64,
     /// Ground-contact Coulomb friction coefficient (0 = off, default).
     pub friction_mu: f64,
     /// Surface anchor for `NavMode::Surface`:
     /// `(lat [rad], lon [rad], alt [m], rotation angle at t=0 [rad])`.
     pub anchor: Option<(f64, f64, f64, f64)>,
+    /// Body-frame angular rate [rad/s] (T14).
+    pub omega: Vec3,
+    /// Manual RCS key state; ignored while `attitude` is `Some`.
+    pub rcs_input: RcsInput,
+    /// Attitude autopilot target (None = manual RCS only).
+    pub attitude: Option<AttitudeMode>,
+    /// Remaining RCS propellant [kg].
+    pub rcs_fuel: f64,
+    /// Latches `true` once RCS propellant is exhausted (RCS torque then
+    /// exactly zero, mirroring upstream empty-tank thrusters,
+    /// `Vessel::GetThrusterForce` returning zero force, `Vessel.cpp:1430-
+    /// 1440`).
+    pub rcs_empty: bool,
 }
 
 impl VesselSim {
@@ -273,14 +435,22 @@ impl VesselSim {
     pub fn orbital(config: VesselConfig, primary: Primary, state: BodyState) -> Self {
         VesselSim {
             fuel: config.fuel_mass,
+            rcs_fuel: config.rcs_mass_kg,
             config,
             primary,
-            state,
+            state: BodyState {
+                quat: Some(state.quat.unwrap_or_default()),
+                ..state
+            },
             nav: NavMode::Orbital,
             t: 0.0,
             burn: None,
             friction_mu: 0.0,
             anchor: None,
+            omega: Vec3::ZERO,
+            rcs_input: RcsInput::default(),
+            attitude: None,
+            rcs_empty: false,
         }
     }
 
@@ -355,6 +525,131 @@ impl VesselSim {
         let r = d.length_sqr().sqrt();
         let g = d * (self.primary.mu / (r * r * r));
         g + self.thrust_accel(t, s)
+    }
+
+    /// Current body→inertial attitude (`None` state = identity).
+    pub fn att(&self) -> Quat {
+        self.state.quat.unwrap_or_default()
+    }
+
+    /// Autopilot target attitude for the current state, or None.
+    fn attitude_target(&self) -> Option<Quat> {
+        let target = match self.attitude? {
+            AttitudeMode::Hold(q) => q,
+            AttitudeMode::Prograde => attitude_for(self.state, BurnDir::Prograde),
+            AttitudeMode::Retrograde => attitude_for(self.state, BurnDir::Retrograde),
+            AttitudeMode::Radial => attitude_for(self.state, BurnDir::Radial),
+            AttitudeMode::Surface { normal, up } => quat_from_rot(look_rot(normal, up)),
+        };
+        Some(target)
+    }
+
+    /// PD attitude command normalised to per-axis RCS levels in [-1, 1]³:
+    /// `level_i = clamp(kp·err_i − kd·ω_i)`, `err` the body-frame rotation
+    /// vector of `q* ⊗ q_target` (minimal rotation). Zero without a target.
+    fn autopilot_levels(&self) -> Vec3 {
+        let Some(target) = self.attitude_target() else {
+            return Vec3::ZERO;
+        };
+        let mut qe = quat_mul(quat_conj(self.att()), target);
+        if qe.s < 0.0 {
+            // minimal-angle branch: -q rotates the same, keep s >= 0
+            qe = Quat::new(-qe.v.x, -qe.v.y, -qe.v.z, -qe.s);
+        }
+        let err = qe.v * 2.0; // small-angle rotation vector
+        let cmd = err * self.config.ap_kp - self.omega * self.config.ap_kd;
+        Vec3::new(
+            cmd.x.clamp(-1.0, 1.0),
+            cmd.y.clamp(-1.0, 1.0),
+            cmd.z.clamp(-1.0, 1.0),
+        )
+    }
+
+    /// RCS torque [N·m, body frame] at levels `l` — exactly zero when the
+    /// RCS budget is empty (upstream empty-tank thrusters produce zero
+    /// force, `Vessel.cpp:1430-1440`).
+    pub fn rcs_torque(&self, l: Vec3) -> Vec3 {
+        if self.rcs_fuel <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let t = self.config.rcs_thrust_n * self.config.rcs_arm_m;
+        Vec3::new(l.x * t, l.y * t, l.z * t)
+    }
+
+    /// Main-engine reaction torque about the CoM, body frame:
+    /// `main_lever_arm × (−engine_dir · thrust)` while burning (upstream
+    /// thruster moment, `Vessel.cpp:1443-1456`); zero for the default
+    /// zero lever arm.
+    pub fn engine_torque(&self, t: f64) -> Vec3 {
+        let arm = self.config.main_lever_arm;
+        if arm.length_sqr() == 0.0 {
+            return Vec3::ZERO;
+        }
+        let burning = matches!(self.burn, Some((t0, t1, _)) if t >= t0 && t < t1);
+        if !burning || self.fuel <= 0.0 || self.config.thrust_n <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let f_body = -self.config.engine_dir.normalized() * self.config.thrust_n;
+        arm.cross(f_body)
+    }
+
+    /// Rotational half of one step at `dt`: Euler equations for the
+    /// diagonal inertia tensor, `I ω̇ = τ − ω × (I ω)`, then
+    /// `q ← normalise(q + ½·dt·q ⊗ ω_q)` (body-frame ω; see struct docs
+    /// for the symplectic caveat). The PD control loop is re-evaluated in
+    /// sub-steps of at most 1 s so coarse `step(dt)` (e.g. dt=30 s) keeps
+    /// the discrete loop stable. Consumes/drains RCS propellant, latches
+    /// `rcs_empty` and updates `rcs_input` to the effective keys.
+    fn step_rotation(&mut self, dt_total: f64) {
+        // shortcut: fixed 1 s control sub-steps; adaptive (rate-based)
+        // step sizing comes only if a real thruster model needs it.
+        let n = (dt_total / 1.0).ceil().max(1.0) as usize;
+        let dt = dt_total / n as f64;
+        for _ in 0..n {
+            self.rotation_substep(dt);
+        }
+    }
+
+    fn rotation_substep(&mut self, dt: f64) {
+        let mut levels = if self.attitude.is_some() {
+            self.autopilot_levels()
+        } else {
+            self.rcs_input.levels()
+        };
+        if self.rcs_fuel <= 0.0 {
+            if levels.length_sqr() > 0.0 {
+                self.rcs_empty = true;
+            }
+            levels = Vec3::ZERO;
+        }
+        self.rcs_input = RcsInput::from_levels(levels);
+        let tau = self.engine_torque(self.t) + self.rcs_torque(levels);
+        let i = self.config.inertia_diag;
+        let iinv = Vec3::new(1.0 / i.x, 1.0 / i.y, 1.0 / i.z);
+        let alpha = (tau - self.omega.cross(i * self.omega)) * iinv;
+        self.omega = self.omega + alpha * dt;
+        let wq = Quat::new(self.omega.x, self.omega.y, self.omega.z, 0.0);
+        let q = self.att();
+        let qd = quat_mul(q, wq);
+        let h = 0.5 * dt;
+        self.state.quat = Some(
+            Quat::new(
+                q.v.x + qd.v.x * h,
+                q.v.y + qd.v.y * h,
+                q.v.z + qd.v.z * h,
+                q.s + qd.s * h,
+            )
+            .normalized(),
+        );
+        // RCS propellant bookkeeping: mdot = Σ|level| · F / (Isp·g0)
+        let flow = (levels.x.abs() + levels.y.abs() + levels.z.abs()) * self.config.rcs_thrust_n
+            / (self.config.isp_s * G0);
+        if flow > 0.0 {
+            self.rcs_fuel = (self.rcs_fuel - flow * dt).max(0.0);
+            if self.rcs_fuel == 0.0 {
+                self.rcs_empty = true;
+            }
+        }
     }
 
     /// Recompute the surface-attached state at the current `t`.
@@ -437,6 +732,8 @@ impl VesselSim {
                     self.friction_mu,
                     self.primary.mu,
                 );
+                // rotational dynamics (T14), torques evaluated at step-start t
+                self.step_rotation(dt);
                 self.t += dt;
             }
         }
@@ -552,6 +849,81 @@ mod tests {
             Vec3::ZERO,
             "no thrust on empty"
         );
+    }
+
+    #[test]
+    fn quat_mul_matches_matrix_product() {
+        let a = Quat::from_axis_angle(Vec3::X, 0.7);
+        let b = Quat::from_axis_angle(Vec3::new(0.2, -0.9, 0.4).normalized(), -1.1);
+        let m = quat_mul(a, b).to_mat3();
+        let e = a.to_mat3().mat_mul(b.to_mat3());
+        for v in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::new(1.0, -2.0, 0.5)] {
+            assert!(((m * v) - (e * v)).norm() < 1e-12);
+        }
+        assert!(((quat_mul(quat_conj(a), a).to_mat3() * Vec3::X) - Vec3::X).norm() < 1e-12);
+    }
+
+    #[test]
+    fn manual_rcs_torque_spins_omega_quat_and_burns_fuel() {
+        let mut sim = VesselSim::orbital(
+            VesselConfig::default(),
+            earth(),
+            BodyState::new(Vec3::new(7.0e6, 0.0, 0.0), Vec3::new(0.0, 7546.0, 0.0)),
+        );
+        sim.rcs_input = RcsInput(RcsInput::UP);
+        for _ in 0..10 {
+            sim.step(0.1);
+        }
+        // I_z = 1e6 (default), tau = 4000 N * 10 m -> alpha = 0.04 rad/s^2
+        let alpha = 4_000.0 * 10.0 / 1.0e6;
+        assert!(
+            (sim.omega.z - alpha * 1.0).abs() < 1e-12,
+            "omega {:?}",
+            sim.omega
+        );
+        assert_eq!(sim.omega.x, 0.0);
+        assert_eq!(sim.omega.y, 0.0);
+        let q = sim.state.quat.expect("attitude written");
+        assert!((q.norm() - 1.0).abs() < 1e-12);
+        // integrated yaw ~ trapezoid 0.5*alpha*t^2 (Euler is slightly high)
+        let yaw = 2.0 * q.v.z.atan2(q.s);
+        let ideal = 0.5 * alpha * 1.0;
+        assert!(
+            yaw > ideal && yaw - ideal < 0.15 * ideal,
+            "yaw {yaw} vs {ideal}"
+        );
+        // fuel: mdot = 1 level * 4000/(300 g0) for 1 s
+        let mdot = 4_000.0 / (300.0 * G0);
+        assert!((sim.rcs_fuel - (1_000.0 - mdot)).abs() < 1e-6);
+        // RCS torque is pure couple: no translational effect already
+        // asserted by the untouched T11 translational tests (lever 0, zero RCS force).
+    }
+
+    #[test]
+    fn rcs_empty_gives_exactly_zero_torque_and_latches_flag() {
+        let cfg = VesselConfig {
+            rcs_mass_kg: 1.0,
+            ..Default::default()
+        };
+        let mut sim = VesselSim::orbital(
+            cfg,
+            earth(),
+            BodyState::new(Vec3::new(7.0e6, 0.0, 0.0), Vec3::new(0.0, 7546.0, 0.0)),
+        );
+        sim.rcs_input = RcsInput(RcsInput::UP);
+        let mut empty_at = None;
+        for i in 0..400 {
+            sim.step(1.0);
+            if sim.rcs_empty && empty_at.is_none() {
+                empty_at = Some(i);
+            }
+        }
+        assert!(empty_at.is_some(), "flag never latched");
+        assert_eq!(sim.rcs_fuel, 0.0);
+        assert_eq!(sim.rcs_torque(Vec3::new(1.0, 1.0, 1.0)), Vec3::ZERO);
+        let w = sim.omega;
+        sim.step(1.0);
+        assert_eq!(sim.omega, w, "omega changed with empty tank");
     }
 
     #[test]

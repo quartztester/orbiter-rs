@@ -283,6 +283,65 @@ fn simulate_burn_bad_mode_fails() {
     assert!(stderr.contains("--burn"), "expected --burn error: {stderr}");
 }
 
+/// T14: `--attitude` PD autopilot + `--save-out` scenario persistence.
+#[test]
+fn simulate_attitude_and_save_out() {
+    let scn_path = std::env::temp_dir().join("orbiter_rs_att.scn");
+    let out_path = std::env::temp_dir().join("orbiter_rs_att_saved.scn");
+    std::fs::write(
+        &scn_path,
+        "BEGIN_ENVIRONMENT\n  System Sol\n  Date MJD 57492.0\nEND_ENVIRONMENT\n\
+         BEGIN_SHIPS\nLeo:DG-S\n  STATUS Orbit Earth 400000\nEND\nEND_SHIPS\n",
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(&out_path);
+    let (code, stdout, stderr) = run(&[
+        "simulate",
+        scn_path.to_str().unwrap(),
+        "--dt",
+        "5",
+        "--steps",
+        "240",
+        "--attitude",
+        "prograde",
+        "--save-out",
+        out_path.to_str().unwrap(),
+    ]);
+    let _ = std::fs::remove_file(&scn_path);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(
+        stdout.contains("ATTITUDE : prograde"),
+        "no attitude line:\n{stdout}"
+    );
+    // nose-velocity angle after 2 h of tracking must be under 1 deg
+    let rcs_line = stdout
+        .lines()
+        .find(|l| l.contains("nose-vel"))
+        .expect("no rcs summary line");
+    let ang: f64 = rcs_line
+        .split("nose-vel")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(ang < 1.0, "nose-vel angle after tracking: {ang} deg");
+    assert!(
+        stdout.contains("SAVED 1 vessels"),
+        "no save line:\n{stdout}"
+    );
+    // saved file must parse through the scn crate and carry a state
+    let saved = std::fs::read_to_string(&out_path).expect("saved scn exists");
+    let sc = scn::parse_str(&saved).expect("saved scn must parse");
+    assert_eq!(sc.vessels.len(), 1);
+    let st = sc.vessels[0].status.as_ref().expect("status");
+    assert_eq!(st.text.as_deref(), None); // BASE_STATE form, not legacy line
+    assert!(st.base_state.expect("base_state").pos.is_some());
+    let _ = std::fs::remove_file(&out_path);
+}
+
 #[test]
 fn simulate_vessel_at_shows_surface_rotation_speed() {
     let scn = fixture("solar_system.scn");
@@ -396,4 +455,48 @@ fn render_scene_cli_writes_pngs() {
         nonblack > 10_000,
         "cli scene too dark: {nonblack} non-black px"
     );
+}
+
+#[test]
+fn base_state_vessel_without_focus_uses_own_base() {
+    // T14 e2e found: a BASE_STATE vessel in a scenario WITHOUT BEGIN_FOCUS
+    // fell back to the Sun frame and got Sun-slingshotted to 4e21 m.
+    // BASE_STATE is base-relative upstream: the vessel's own BASE body
+    // must decide the frame. No BEGIN_FOCUS block below on purpose.
+    let scn_path = std::env::temp_dir().join("orbiter_rs_nofocus.scn");
+    std::fs::write(
+        &scn_path,
+        "BEGIN_DESC\nnofocus\nEND_DESC\nBEGIN_ENVIRONMENT\n  System Sol\n  Date MJD 57492.0\n\
+         END_ENVIRONMENT\nBEGIN_VESSEL Lone\n  CLASSNAME DG-S\n\
+         STATUS\n  {\n    BASE Earth\n    BASE_STATE\n    {\n      Pos 6771000.0 0.0 0.0\n      Vel 0.0 7673.0 0.0\n    }\n  }\n\
+         END_VESSEL\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run(&[
+        "simulate",
+        scn_path.to_str().unwrap(),
+        "--dt",
+        "10",
+        "--steps",
+        "90",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(!stdout.contains("diverged"), "stdout: {stdout}");
+    for l in stdout.lines().filter(|l| l.contains("pos = (")) {
+        let nums: Vec<f64> = l
+            .split('(')
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap()
+            .split(',')
+            .map(|s| s.trim().parse::<f64>().unwrap())
+            .collect();
+        let r = (nums[0] * nums[0] + nums[1] * nums[1] + nums[2] * nums[2]).sqrt();
+        assert!(
+            (r - 6.771e6).abs() < 1e5,
+            "BASE-frame vessel left Earth frame: |r| = {r}\n{stdout}"
+        );
+    }
 }

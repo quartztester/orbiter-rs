@@ -162,6 +162,16 @@ fn pos_latlon(v: &Vessel) -> Option<(f64, f64)> {
     Some((lat, lon))
 }
 
+/// Legacy surface parameters of a `STATUS Landed` vessel as
+/// `(lat_deg, lon_deg, alt_m)` with the bridge's own defaults (0, 0, 0) —
+/// the same values [`vessel_state`] integrates; exposed for
+/// [`crate::persist`] so a save→load cycle recovers the anchor exactly.
+pub fn landed_surface_params(v: &Vessel) -> (f64, f64, f64) {
+    let alt = extra_f64(v, "alt").unwrap_or(0.0);
+    let (lat, lon) = pos_latlon(v).unwrap_or((0.0, 0.0));
+    (lat, lon, alt)
+}
+
 /// Case-insensitive numeric lookup in vessel `unknown` keys (legacy block
 /// keys such as `ALT` end up there).
 fn extra_f64(v: &Vessel, key: &str) -> Option<f64> {

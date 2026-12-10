@@ -21,6 +21,11 @@
 //!   [`obcore::BodyState`] per vessel.
 //! - [`vessel`] — T11 flight model: thrusters + Isp fuel, navmode attitude
 //!   targeting, ground contact/support, surface-attached (landed) frames.
+//!   T14 adds rigid-body attitude (Euler + quaternion), RCS thruster model
+//!   with propellant, and a headless attitude autopilot.
+//! - [`persist`] — T14 scenario save/load: [`persist::to_scn_text`] writes
+//!   a `.scn` the `scn` crate parses back; [`persist::from_scn_text`]
+//!   rebuilds vessels through the bridge path.
 //!
 //! Units throughout: ECI metres, metres/second, seconds, `mu` in m^3/s^2.
 
@@ -30,8 +35,10 @@ pub mod bridge;
 pub mod clock;
 pub mod kepler;
 pub mod newton;
+pub mod persist;
 pub mod vessel;
 
 pub use bridge::initial_states;
 pub use clock::SimTime;
-pub use vessel::{BurnDir, NavMode, Primary, VesselConfig, VesselSim};
+pub use persist::{from_scn_text, to_scn_text};
+pub use vessel::{AttitudeMode, BurnDir, NavMode, Primary, RcsInput, VesselConfig, VesselSim};

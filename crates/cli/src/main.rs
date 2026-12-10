@@ -57,6 +57,8 @@ fn usage() {
          \x20 simulate <file.scn> [--dt N] [--steps N]   RK4-propagate vessels (default dt=100 steps=360)\n\
          \x20              [--vessel-at lat,lon]             surface-place first Landed vessel (deg)\n\
          \x20              [--burn t0,t1,prograde|retrograde|radial]  main-engine burn on first Orbit vessel\n\
+         \x20              [--attitude prograde|retrograde|hold]  RCS attitude autopilot on first Orbit vessel\n\
+         \x20              [--save-out FILE.scn]                  write final states as scenario file\n\
          \x20              [--mass kg] [--thrust N] [--isp s]        vessel params for --burn\n\
          \x20 bodies                                      list the Sol body registry\n\
          \x20 render-msh <file.msh> --out out.png [--texture <dds/png>] [--width N] [--height N]\n\
@@ -197,6 +199,12 @@ struct SimOpts {
     mass: f64,
     thrust: f64,
     isp: f64,
+    /// `--attitude prograde|retrograde|hold`: closed-loop RCS attitude
+    /// autopilot on the first `Orbit` vessel (T14).
+    attitude: Option<physics::AttitudeMode>,
+    /// `--save-out FILE.scn`: write the post-run states as a scenario file
+    /// parseable by this CLI (T14 persistence).
+    save_out: Option<String>,
 }
 
 /// True for legacy `STATUS Landed <body>` grammar. Landed vessels are
@@ -254,6 +262,8 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
         mass: defaults.mass,
         thrust: defaults.thrust_n,
         isp: defaults.isp_s,
+        attitude: None,
+        save_out: None,
     };
     let mut i = 1;
     while i < args.len() {
@@ -299,6 +309,16 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
                     return Err(());
                 }
             },
+            "--attitude" => match v.to_ascii_lowercase().as_str() {
+                "prograde" => opts.attitude = Some(physics::AttitudeMode::Prograde),
+                "retrograde" => opts.attitude = Some(physics::AttitudeMode::Retrograde),
+                "hold" => opts.attitude = Some(physics::AttitudeMode::Hold(obcore::Quat::IDENTITY)),
+                _ => {
+                    eprintln!("error: --attitude wants \"prograde|retrograde|hold\", got {v:?}");
+                    return Err(());
+                }
+            },
+            "--save-out" => opts.save_out = Some(v),
             "--mass" | "--thrust" | "--isp" => match v.parse::<f64>() {
                 Ok(x) if x > 0.0 => match flag {
                     "--mass" => opts.mass = x,
@@ -358,21 +378,23 @@ fn cmd_simulate(args: &[String]) -> i32 {
         steps = opts.steps
     );
     println!("START MJD {:.7} ({})", start_mjd.0, start_mjd.to_iso8601());
-    // --burn target: first legacy `STATUS Orbit <body> <alt>` vessel.
-    let burn_target: Option<String> = opts
-        .burn
-        .as_ref()
-        .map(|_| {
-            scenario
-                .vessels
-                .iter()
-                .find(|v| status_kind(v).as_deref() == Some("orbit"))
-                .map(|v| v.name.clone())
-        })
-        .flatten();
-    if let Some((t0, t1, dir)) = &opts.burn {
+    // --burn/--attitude target: first legacy `STATUS Orbit <body> <alt>`
+    // vessel (one sim instance so both features share the vessel).
+    let want_orbit_sim = opts.burn.is_some() || opts.attitude.is_some();
+    let burn_target: Option<String> = if want_orbit_sim {
+        scenario
+            .vessels
+            .iter()
+            .find(|v| status_kind(v).as_deref() == Some("orbit"))
+            .map(|v| v.name.clone())
+    } else {
+        None
+    };
+    // (name, frame-body, post-run sim) collected for --save-out
+    let mut save_list: Vec<(String, String, physics::VesselSim)> = Vec::new();
+    if want_orbit_sim {
         let Some(name) = &burn_target else {
-            eprintln!("error: --burn needs a vessel with STATUS Orbit <body> <alt>");
+            eprintln!("error: --burn/--attitude needs a vessel with STATUS Orbit <body> <alt>");
             return 1;
         };
         let vessel = scenario.vessels.iter().find(|v| v.name == *name).unwrap();
@@ -385,12 +407,6 @@ fn cmd_simulate(args: &[String]) -> i32 {
             eprintln!("error: {name} has no initial state");
             return 1;
         };
-        let dir_name = match dir {
-            physics::BurnDir::Prograde => "prograde",
-            physics::BurnDir::Retrograde => "retrograde",
-            // parse_burn only ever produces these three
-            _ => "radial",
-        };
         let fuel = (opts.mass * 0.2).min(opts.mass); // shortcut: 20 % mass fraction propellant
         let config = physics::VesselConfig {
             mass: opts.mass,
@@ -401,12 +417,33 @@ fn cmd_simulate(args: &[String]) -> i32 {
         };
         let mut sim =
             physics::VesselSim::orbital(config, physics::Primary::from_body(body), *state);
-        sim.set_burn(*t0, *t1, *dir);
         println!("VESSEL {name} (frame: {body_name})");
-        println!(
-            "  BURN : {dir_name} t=[{t0},{t1}]s thrust={:.0}N mass={:.0}kg isp={:.0}s (Isp g0 mass flow)",
-            opts.thrust, opts.mass, opts.isp
-        );
+        if let Some((t0, t1, dir)) = &opts.burn {
+            sim.set_burn(*t0, *t1, *dir);
+            let dir_name = match dir {
+                physics::BurnDir::Prograde => "prograde",
+                physics::BurnDir::Retrograde => "retrograde",
+                // parse_burn only ever produces these three
+                _ => "radial",
+            };
+            println!(
+                "  BURN : {dir_name} t=[{t0},{t1}]s thrust={:.0}N mass={:.0}kg isp={:.0}s (Isp g0 mass flow)",
+                opts.thrust, opts.mass, opts.isp
+            );
+        }
+        if let Some(mode) = opts.attitude {
+            sim.attitude = Some(match mode {
+                // --attitude hold: latch the entry attitude
+                physics::AttitudeMode::Hold(_) => physics::AttitudeMode::Hold(sim.att()),
+                m => m,
+            });
+            let mode_name = match sim.attitude {
+                Some(physics::AttitudeMode::Prograde) => "prograde",
+                Some(physics::AttitudeMode::Retrograde) => "retrograde",
+                _ => "hold",
+            };
+            println!("  ATTITUDE : {mode_name} (PD autopilot, RCS)");
+        }
         print_state("  start", state);
         for _ in 0..opts.steps {
             sim.step(opts.dt);
@@ -418,6 +455,20 @@ fn cmd_simulate(args: &[String]) -> i32 {
             sim.mass(),
             sim.fuel
         );
+        if opts.attitude.is_some() {
+            let nose = sim.att().to_mat3() * obcore::Vec3::Z;
+            let ang = (nose.normalized().dot(sim.state.vel.normalized()))
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees();
+            println!(
+                "  rcs  : nose-vel {ang:.3} deg  |omega| {:.4} rad/s  rcs_fuel {:.1} kg{}",
+                sim.omega.norm(),
+                sim.rcs_fuel,
+                if sim.rcs_empty { " (EMPTY)" } else { "" }
+            );
+        }
+        save_list.push((name.clone(), body_name.to_string(), sim));
     }
     // --vessel-at target: first legacy `STATUS Landed <body>` vessel.
     let surface_target: Option<String> = opts
@@ -457,7 +508,27 @@ fn cmd_simulate(args: &[String]) -> i32 {
             end.speed(),
             end.distance()
         );
+        if let Some(pb) = system.lookup(body_name) {
+            let rot0 = eph.rotation_angle(body_name, &end_mjd).unwrap_or(0.0);
+            save_list.push((
+                name.clone(),
+                body_name.to_string(),
+                physics::VesselSim::landed(
+                    physics::VesselConfig::default(),
+                    physics::Primary::from_body(pb),
+                    lat.to_radians(),
+                    lon.to_radians(),
+                    0.0,
+                    rot0,
+                ),
+            ));
+        }
     }
+    // shared frame helpers for --save-out (final-time surface states)
+    let eph_save = ephem::Ephemeris {
+        system: system.clone(),
+    };
+    let end_mjd = clock.advanced(opts.dt * opts.steps as f64).mjd;
     for (name, state) in &states {
         if Some(name) == burn_target.as_ref() || Some(name) == surface_target.as_ref() {
             continue; // handled above with the T11 flight/surface model
@@ -471,11 +542,36 @@ fn cmd_simulate(args: &[String]) -> i32 {
         print_state("  start", state);
         if is_landed(vessel) {
             println!("  end  : surface-fixed (rides planetary rotation, surface frame)");
+            if let Some(vv) = vessel {
+                let (lat_d, lon_d, alt) = physics::bridge::landed_surface_params(vv);
+                let rot0 = eph_save.rotation_angle(primary, &end_mjd).unwrap_or(0.0);
+                save_list.push((
+                    name.clone(),
+                    primary.to_string(),
+                    physics::VesselSim::landed(
+                        physics::VesselConfig::default(),
+                        physics::Primary::from_body(body),
+                        lat_d.to_radians(),
+                        lon_d.to_radians(),
+                        alt,
+                        rot0,
+                    ),
+                ));
+            }
             continue;
         }
         let sources = [newton::GravitySource::from_body(body, Vec3::ZERO)];
         let end = (0..opts.steps).fold(*state, |s, _| newton::step(s, opts.dt, &sources));
         print_state("  end  ", &end);
+        save_list.push((
+            name.clone(),
+            primary.to_string(),
+            physics::VesselSim::orbital(
+                physics::VesselConfig::default(),
+                physics::Primary::from_body(body),
+                end,
+            ),
+        ));
         // Free-fall under a point mass never escapes to nonsense; a blow-up
         // here means the propagator or input frame is wrong.
         if !end.pos.x.is_finite()
@@ -500,21 +596,46 @@ fn cmd_simulate(args: &[String]) -> i32 {
             scenario.vessels.len()
         );
     }
+    if let Some(out) = &opts.save_out {
+        let focus_name = scenario.focus.as_ref().and_then(|f| f.ship.clone());
+        let refs: Vec<(&str, &str, &physics::VesselSim)> = save_list
+            .iter()
+            .map(|(n, b, s)| (n.as_str(), b.as_str(), s))
+            .collect();
+        let text = physics::to_scn_text(&refs, end_clock.mjd, focus_name.as_deref());
+        if let Err(e) = std::fs::write(out, &text) {
+            eprintln!("error: --save-out {out}: {e}");
+            return 1;
+        }
+        println!("SAVED {} vessels -> {out}", save_list.len());
+    }
     0
 }
 
 /// Body whose centre-frame the bridge placed this vessel in. Legacy
 /// `STATUS <kind> <body>` names it directly; BASE_STATE vessels are
-/// base-relative upstream, so the scenario focus body is the frame —
-/// shortcut: Sun frame only when the focus body is unresolvable; replace
-/// with real base-attached frames + ephemerides.
+/// base-relative upstream: use the vessel's OWN `BASE <body>` field first,
+/// then the scenario focus body (kept for old scenarios without BASE),
+/// then Sun — never Sun when a real base is named.
 fn primary_body(v: &Vessel, focus_body: Option<&str>) -> &'static str {
-    if let Some(text) = v.status.as_ref().and_then(|s| s.text.as_deref()) {
-        let mut words = text.split_whitespace();
-        let _kind = words.next();
-        if let Some(body) = words.next() {
+    if let Some(status) = v.status.as_ref() {
+        if let Some(body) = status
+            .fields
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("BASE"))
+            .map(|(_, val)| val.trim())
+        {
             if let Some(b) = sol().lookup(body) {
                 return b.name;
+            }
+        }
+        if let Some(text) = status.text.as_deref() {
+            let mut words = text.split_whitespace();
+            let _kind = words.next();
+            if let Some(body) = words.next() {
+                if let Some(b) = sol().lookup(body) {
+                    return b.name;
+                }
             }
         }
     }
