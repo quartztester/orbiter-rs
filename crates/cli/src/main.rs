@@ -34,6 +34,7 @@ fn main() {
         Some("simulate") => cmd_simulate(&args[1..]),
         Some("bodies") => cmd_bodies(),
         Some("render-msh") => cmd_render_msh(&args[1..]),
+        Some("render-scene") => cmd_render_scene(&args[1..]),
         Some("help") | Some("-h") | Some("--help") => {
             usage();
             0
@@ -60,6 +61,9 @@ fn usage() {
          \x20 bodies                                      list the Sol body registry\n\
          \x20 render-msh <file.msh> --out out.png [--texture <dds/png>] [--width N] [--height N]\n\
          \x20                                              offscreen lit+textured render (default 128x128)\n\
+         \x20 render-scene <ISO8601> [--focus Body] [--distance km] --out out.png [--width N] [--height N] [--all]\n\
+         \x20                                              solar-system PNG (default Earth, 20000 km up, 512x512;\n\
+         \x20                                              --all: ecliptic top-down of all planets from 3 AU)\n\
          \x20 help                                        this text"
     );
 }
@@ -635,6 +639,9 @@ fn cmd_render_msh(args: &[String]) -> i32 {
         transform: renderer::ModelTransform::IDENTITY,
         albedo: renderer::MESH_COLOR,
         textures: Some(&textures),
+        light_dir: [0.0; 3],
+        lit: true,
+        light_override: false,
     };
     let img = r.render_items(&[item], [0.01, 0.01, 0.02, 1.0]);
     if let Err(e) = renderer::save_png(&opts.out, opts.width, opts.height, &img) {
@@ -649,6 +656,118 @@ fn cmd_render_msh(args: &[String]) -> i32 {
         opts.out,
         opts.width,
         opts.height
+    );
+    0
+}
+
+/// T13: solar-system scene render. `render-scene <ISO8601> [--focus Body]
+/// [--distance km] --out out.png [--width N --height N] [--all]`.
+/// `--distance` is altitude above the focus body surface [km] (camera to
+/// centre = radius + distance); `--all` ignores focus/distance and draws
+/// the ecliptic top-down locator view from 3 AU.
+fn cmd_render_scene(args: &[String]) -> i32 {
+    let Some(iso) = args.first() else {
+        eprintln!("error: render-scene needs an ISO8601 date, e.g. 2016-04-14T16:00Z");
+        return 1;
+    };
+    let Ok(mjd) = obcore::Mjd::parse_iso8601(iso) else {
+        eprintln!("error: bad ISO8601 {iso:?}");
+        return 1;
+    };
+    let mut focus = "Earth".to_string();
+    let mut dist_km = 20_000.0f64;
+    let mut out = String::new();
+    let (mut width, mut height) = (512u32, 512u32);
+    let mut all = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--all" => {
+                all = true;
+                i += 1;
+            }
+            flag => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: {flag} needs a value");
+                    return 1;
+                };
+                match flag {
+                    "--focus" => focus = v.clone(),
+                    "--out" => out = v.clone(),
+                    "--distance" => match v.parse() {
+                        Ok(d) if d > 0.0 => dist_km = d,
+                        _ => {
+                            eprintln!("error: --distance must be > 0 km, got {v:?}");
+                            return 1;
+                        }
+                    },
+                    "--width" | "--height" => match v.parse::<u32>() {
+                        Ok(n) if n > 0 && n <= 4096 => {
+                            if flag == "--width" {
+                                width = n
+                            } else {
+                                height = n
+                            }
+                        }
+                        _ => {
+                            eprintln!("error: {flag} must be 1..=4096, got {v:?}");
+                            return 1;
+                        }
+                    },
+                    other => {
+                        eprintln!("error: unknown option {other:?}");
+                        return 1;
+                    }
+                }
+                i += 2;
+            }
+        }
+    }
+    if out.is_empty() {
+        eprintln!("error: render-scene needs --out out.png");
+        return 1;
+    }
+    let eph = ephem::Ephemeris::new();
+    if !all && !renderer::focus_ok(&eph, &focus) {
+        eprintln!("error: --focus {focus:?} has no ephemeris position + texture map");
+        return 1;
+    }
+    let mut r = match renderer::Renderer::headless(width, height) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    println!("ADAPTER: {}", r.adapter_name());
+    let dir = std::env::var("ORBITER_ASSETS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
+    let scene = match renderer::SolarSystemScene::new(&r, &dir.join("textures/planetary")) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e} (set ORBITER_ASSETS if the asset tree lives elsewhere)");
+            return 1;
+        }
+    };
+    let view = if all {
+        renderer::overview_view(&eph, &mjd, 3.0 * renderer::AU, width, height)
+    } else {
+        let radius = eph.body(&focus).map(|b| b.radius).unwrap_or(0.0);
+        renderer::closeup_view(&eph, &mjd, &focus, radius + dist_km * 1000.0)
+    };
+    let px = scene.render(&mut r, &eph, &mjd, &view);
+    if let Err(e) = renderer::save_png(&out, width, height, &px) {
+        eprintln!("error: {e}");
+        return 1;
+    }
+    println!(
+        "RENDERED scene {} focus {} -> {} {}x{}",
+        mjd.to_iso8601(),
+        if all { "ALL(top-down 3 AU)" } else { &focus },
+        out,
+        width,
+        height
     );
     0
 }

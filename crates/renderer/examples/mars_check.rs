@@ -3,44 +3,9 @@
 //! Eyeball check #2: lat/lon UV sphere wrapped with the fetched Mars equirect
 //! map. (D3D9Sphere.msh ships WITHOUT uvs — upstream generates them in the
 //! D3D9 client — so a UV sphere must be built in code for texture checks.)
-use msh::{Mesh, MeshGroup, Vertex};
-use obcore::Vec3;
-use renderer::{load_rgba, save_png, DrawItem, ModelTransform, Renderer, TextureSet, MESH_COLOR};
-
-fn uv_sphere(stacks: usize, slices: usize) -> Mesh {
-    let mut vertices = Vec::new();
-    for i in 0..=stacks {
-        let phi = std::f64::consts::PI * (i as f64 / stacks as f64 - 0.5);
-        for j in 0..=slices {
-            let th = 2.0 * std::f64::consts::PI * j as f64 / slices as f64;
-            let (sp, cp) = (phi.sin(), phi.cos());
-            let (st, ct) = (th.sin(), th.cos());
-            let p = Vec3::new(cp * ct, cp * st, sp);
-            vertices.push(Vertex {
-                pos: p,
-                norm: p,
-                uv: (j as f32 / slices as f32, i as f32 / stacks as f32),
-            });
-        }
-    }
-    let mut indices = Vec::new();
-    let cols = slices + 1;
-    for i in 0..stacks {
-        for j in 0..slices {
-            let a = (i * cols + j) as u16;
-            indices.push([a, a + 1, a + cols as u16]);
-            indices.push([a + 1, a + cols as u16 + 1, a + cols as u16]);
-        }
-    }
-    Mesh {
-        groups: vec![MeshGroup {
-            vertices,
-            indices,
-            ..Default::default()
-        }],
-        ..Default::default()
-    }
-}
+use renderer::{
+    load_rgba, save_png, uv_sphere, DrawItem, ModelTransform, Renderer, TextureSet, MESH_COLOR,
+};
 
 fn main() {
     let tex = load_rgba(concat!(
@@ -62,6 +27,9 @@ fn main() {
             transform: ModelTransform::IDENTITY,
             albedo: MESH_COLOR,
             textures: Some(&set),
+            light_dir: [0.0; 3],
+            lit: true,
+            light_override: false,
         }],
         [0.02, 0.02, 0.06, 1.0],
     );

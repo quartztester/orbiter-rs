@@ -64,41 +64,9 @@ fn uv_quad() -> Mesh {
     }
 }
 
-/// Lat-long UV sphere, uv in 0..1 (fixture D3D9Sphere has no uv).
-fn uv_sphere(stacks: usize, slices: usize) -> Mesh {
-    let mut vertices = Vec::new();
-    for i in 0..=stacks {
-        let phi = std::f64::consts::PI * (i as f64 / stacks as f64 - 0.5);
-        for j in 0..=slices {
-            let th = 2.0 * std::f64::consts::PI * j as f64 / slices as f64;
-            let (sp, cp) = (phi.sin(), phi.cos());
-            let (st, ct) = (th.sin(), th.cos());
-            let p = Vec3::new(cp * ct, cp * st, sp);
-            vertices.push(Vertex {
-                pos: p,
-                norm: p,
-                uv: (j as f32 / slices as f32, i as f32 / stacks as f32),
-            });
-        }
-    }
-    let mut indices = Vec::new();
-    let cols = slices + 1;
-    for i in 0..stacks {
-        for j in 0..slices {
-            let a = (i * cols + j) as u16;
-            indices.push([a, a + 1, a + cols as u16]);
-            indices.push([a + 1, a + cols as u16 + 1, a + cols as u16]);
-        }
-    }
-    Mesh {
-        groups: vec![MeshGroup {
-            vertices,
-            indices,
-            ..Default::default()
-        }],
-        ..Default::default()
-    }
-}
+/// Lat-long UV sphere, uv in 0..1 — canonical builder now lives in
+/// `renderer::uv_sphere` (T13 promoted it; test just rebinds the name).
+use renderer::uv_sphere;
 
 /// Resolve the quad's declared `stripes.dds` through the real msh plumbing
 /// (group.texture -> mesh.textures name -> file under the fixtures dir).
@@ -132,6 +100,9 @@ fn dds_fixture_decodes_and_textures_quad() {
         transform: ModelTransform::IDENTITY,
         albedo: MESH_COLOR,
         textures: Some(&set),
+        light_dir: [0.0; 3],
+        lit: true,
+        light_override: false,
     }];
     let frame = r.render_items(&items, CLEAR);
     let colors = distinct_colors(&frame);
@@ -162,6 +133,9 @@ fn untextured_quad_is_single_albedo() {
         transform: ModelTransform::IDENTITY,
         albedo: MESH_COLOR,
         textures: None,
+        light_dir: [0.0; 3],
+        lit: true,
+        light_override: false,
     }];
     let frame = r.render_items(&items, CLEAR);
     let colors = distinct_colors(&frame);
@@ -194,6 +168,9 @@ fn textured_sphere_luminance_differs() {
             transform: ModelTransform::IDENTITY,
             albedo: MESH_COLOR,
             textures: None,
+            light_dir: [0.0; 3],
+            lit: true,
+            light_override: false,
         }],
         CLEAR,
     );
@@ -203,6 +180,9 @@ fn textured_sphere_luminance_differs() {
             transform: ModelTransform::IDENTITY,
             albedo: MESH_COLOR,
             textures: Some(&set),
+            light_dir: [0.0; 3],
+            lit: true,
+            light_override: false,
         }],
         CLEAR,
     );
@@ -307,6 +287,9 @@ fn legacy_path_unchanged() {
             transform: t,
             albedo: MESH_COLOR,
             textures: Some(&set),
+            light_dir: [0.0; 3],
+            lit: true,
+            light_override: false,
         }],
         CLEAR,
     );

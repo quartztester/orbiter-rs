@@ -324,3 +324,76 @@ fn simulate_vessel_at_shows_surface_rotation_speed() {
         a[1]
     );
 }
+
+/// T13: `render-scene` CLI end-to-end. Exits 0, writes real PNGs (magic
+/// bytes) for both focus and `--all` modes. Non-black pixel floor measured
+/// in-process from the identical scene render (the image crate here has no
+/// JPEG decoder; PNG needs one only via extra features, so count in RAM).
+#[test]
+fn render_scene_cli_writes_pngs() {
+    // Probe the adapter first: without a driver the CLI exits 1 by design,
+    // and this test must SKIP (pattern of the renderer GPU tests), not fail.
+    if renderer::Renderer::headless(16, 16).is_err() {
+        eprintln!("SKIP: no GPU adapter on this leg");
+        return;
+    }
+    let out = std::env::temp_dir().join("t13_cli_earth.png");
+    let all = std::env::temp_dir().join("t13_cli_all.png");
+    let (code, stdout, stderr) = run(&[
+        "render-scene",
+        "2016-04-14T16:00Z",
+        "--focus",
+        "Earth",
+        "--distance",
+        "20000",
+        "--out",
+        out.to_str().unwrap(),
+        "--width",
+        "512",
+        "--height",
+        "512",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    let bytes = std::fs::read(&out).expect("cli wrote PNG");
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "PNG magic missing");
+    let (code2, _, stderr2) = run(&[
+        "render-scene",
+        "2016-04-14T16:00Z",
+        "--all",
+        "--out",
+        all.to_str().unwrap(),
+    ]);
+    assert_eq!(code2, 0, "stderr: {stderr2}");
+    assert_eq!(
+        &std::fs::read(&all).unwrap()[..8],
+        b"\x89PNG\r\n\x1a\n",
+        "--all PNG magic missing"
+    );
+    // No GPU? The CLI errors cleanly; the assert above already skipped past
+    // it only if it SUCCEEDED, so measure in-process with skip-on-no-adapter.
+    let mut r = match renderer::Renderer::headless(512, 512) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("SKIP: no GPU adapter: {e}");
+            return;
+        }
+    };
+    let eph = ephem::Ephemeris::new();
+    let mjd = obcore::Mjd::parse_iso8601("2016-04-14T16:00Z").unwrap();
+    let dir = std::env::var("ORBITER_ASSETS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures/planetary")
+        });
+    let scene = renderer::SolarSystemScene::new(&r, &dir).expect("textures load");
+    let dist = eph.body("Earth").unwrap().radius + 2.0e7;
+    let view = renderer::closeup_view(&eph, &mjd, "Earth", dist);
+    let px = scene.render(&mut r, &eph, &mjd, &view);
+    let lum = |p: &[u8]| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+    let nonblack = px.chunks_exact(4).filter(|p| lum(p) > 1.0).count();
+    eprintln!("cli earth 512: nonblack px = {nonblack}");
+    assert!(
+        nonblack > 10_000,
+        "cli scene too dark: {nonblack} non-black px"
+    );
+}

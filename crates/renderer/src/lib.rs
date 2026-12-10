@@ -6,9 +6,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bodies;
 pub mod camera;
 pub mod texture;
 
+pub use bodies::{
+    closeup_view, focus_ok, overview_view, uv_sphere, RenderView, SolarSystemScene, AU,
+    BODY_TEXTURES,
+};
 pub use texture::{load_rgba, GpuTexture, RgbaImage, TextureSet};
 
 use camera::{perspective, Mat4};
@@ -58,23 +63,37 @@ impl From<std::io::Error> for RendererError {
     }
 }
 
-/// Per-mesh transform: model rotation (obcore Mat3) plus translation.
+/// Per-mesh transform: uniform scale, model rotation (obcore Mat3) and translation.
 #[derive(Clone, Copy, Debug)]
 pub struct ModelTransform {
     pub rotation: Mat3,
     pub translation: Vec3,
+    /// Uniform scale factor (T13: body radius in scene units). Normals are
+    /// re-normalized in the vertex shader, so uniform scale is exact.
+    pub scale: f64,
 }
 
 impl ModelTransform {
     pub const IDENTITY: ModelTransform = ModelTransform {
         rotation: Mat3::IDENTITY,
         translation: Vec3::ZERO,
+        scale: 1.0,
     };
 
     pub fn new(rotation: Mat3, translation: Vec3) -> Self {
         ModelTransform {
             rotation,
             translation,
+            scale: 1.0,
+        }
+    }
+
+    /// [`new`](Self::new) with a uniform scale (unit meshes -> world-size bodies).
+    pub fn scaled(rotation: Mat3, translation: Vec3, scale: f64) -> Self {
+        ModelTransform {
+            rotation,
+            translation,
+            scale,
         }
     }
 }
@@ -93,6 +112,13 @@ pub struct DrawItem<'a> {
     pub albedo: [f32; 4],
     /// Textures resolved for this mesh; `None` = default white everywhere.
     pub textures: Option<&'a TextureSet>,
+    /// Per-mesh light direction (unit, toward the light). Only used when
+    /// `light_override` is set; otherwise the frame-wide [`LIGHT_DIR`].
+    pub light_dir: [f32; 3],
+    /// true = lambert-shade this item; false = emissive (texture rgb as-is).
+    pub lit: bool,
+    /// true = use [`Self::light_dir`] instead of the frame light (T13 sun).
+    pub light_override: bool,
 }
 
 /// Vertex layout shared with `shader.wgsl`: pos f32x3, norm f32x3, uv f32x2.
@@ -152,6 +178,11 @@ pub struct Renderer {
     color_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     eye: Vec3,
+    target: Vec3,
+    up: Vec3,
+    near: f32,
+    far: f32,
+    fov_y: f32,
 }
 
 impl Renderer {
@@ -188,7 +219,11 @@ impl Renderer {
         let adapter_name = format!("{} [{:?}]", info.name, info.backend);
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("orbiter-renderer"),
-            required_features: adapter.features(),
+            // NOT adapter.features(): lavapipe/MoltenVK advertise experimental
+            // ray-tracing / cooperative-matrix features that device::request
+            // then rejects unless experimental is enabled (CI 2026-12-10).
+            // This renderer only samples textures: empty is complete.
+            required_features: wgpu::Features::empty(),
             required_limits: adapter.limits(),
             ..Default::default()
         }))
@@ -382,6 +417,11 @@ impl Renderer {
             color_view,
             depth_view,
             eye: Vec3::new(0.0, 0.0, DEFAULT_EYE_Z),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            near: NEAR,
+            far: FAR,
+            fov_y: FOV_Y,
         })
     }
 
@@ -393,6 +433,33 @@ impl Renderer {
     /// Move the camera; it always looks at the origin with up = +Y.
     pub fn set_camera(&mut self, eye: Vec3) {
         self.eye = eye;
+    }
+
+    /// Full camera frustum (T13): eye/target/up, near/far planes and the
+    /// vertical FOV, for scenes spanning astronomical distances (metre-scale
+    /// near..far ratios and a 3 AU top-down frame need explicit control).
+    /// Default stays origin-look-at +Y, 0.05..5000, 45°.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_camera_full(
+        &mut self,
+        eye: Vec3,
+        target: Vec3,
+        up: Vec3,
+        near: f32,
+        far: f32,
+        fov_y: f32,
+    ) {
+        self.eye = eye;
+        self.target = target;
+        self.up = up;
+        self.near = near;
+        self.far = far;
+        self.fov_y = fov_y;
+    }
+
+    /// Offscreen target size (width, height) in pixels.
+    pub fn extent(&self) -> (u32, u32) {
+        (self.width, self.height)
     }
 
     /// Upload an `msh::Mesh`: all groups merged into one vertex buffer; groups
@@ -447,6 +514,9 @@ impl Renderer {
                 transform: *transform,
                 albedo: MESH_COLOR,
                 textures: None,
+                light_dir: LIGHT_DIR,
+                lit: true,
+                light_override: false,
             })
             .collect();
         self.render_items(&textured, clear_color)
@@ -456,8 +526,13 @@ impl Renderer {
     /// group's albedo texture and the shared sampler (1x1 white when the
     /// group has no texture). One draw call per mesh group.
     pub fn render_items(&mut self, items: &[DrawItem], clear_color: [f32; 4]) -> Vec<u8> {
-        let view = camera::view_matrix(self.eye, Vec3::ZERO, Vec3::Y);
-        let proj = perspective(FOV_Y, self.width as f32 / self.height as f32, NEAR, FAR);
+        let view = camera::view_matrix(self.eye, self.target, self.up);
+        let proj = perspective(
+            self.fov_y,
+            self.width as f32 / self.height as f32,
+            self.near,
+            self.far,
+        );
         let mut u = Vec::with_capacity(40);
         view.write_cols(&mut u);
         proj.write_cols(&mut u);
@@ -505,10 +580,27 @@ impl Renderer {
                 if mesh.vertex_count == 0 {
                     continue;
                 }
-                let mut m = Vec::with_capacity(20);
-                Mat4::from_rot_trans(item.transform.rotation, item.transform.translation)
-                    .write_cols(&mut m);
+                let mut m = Vec::with_capacity(28);
+                let s = item.transform.scale as f32;
+                let mut model =
+                    Mat4::from_rot_trans(item.transform.rotation, item.transform.translation);
+                if s != 1.0 {
+                    // Uniform scale on the basis columns (translation column untouched).
+                    for row in model.r.iter_mut() {
+                        row[0] *= s;
+                        row[1] *= s;
+                        row[2] *= s;
+                    }
+                }
+                model.write_cols(&mut m);
                 m.extend_from_slice(&item.albedo);
+                let ld = if item.light_override {
+                    [item.light_dir[0], item.light_dir[1], item.light_dir[2], 1.0]
+                } else {
+                    [0.0; 4]
+                };
+                m.extend_from_slice(&ld);
+                m.extend_from_slice(&[item.lit as u8 as f32, 0.0, 0.0, 0.0]);
                 let bytes: Vec<u8> = m.iter().flat_map(|v| v.to_le_bytes()).collect();
                 let uniform = self.make_buffer("mesh uniform", &bytes, wgpu::BufferUsages::UNIFORM);
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));

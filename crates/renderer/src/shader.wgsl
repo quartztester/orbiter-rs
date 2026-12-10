@@ -11,8 +11,10 @@ struct Frame {
 };
 
 struct MeshUniform {
-    model: mat4x4<f32>, // rotation + translation, no scale
+    model: mat4x4<f32>, // uniform scale + rotation + translation
     color: vec4<f32>,   // material albedo (multiplied with texture)
+    light_dir: vec4<f32>, // per-mesh light override (T13); w = 1 overrides frame light_dir
+    lit: vec4<f32>,       // x = 1 lit (default), 0 unlit/emissive (full texture rgb); yzw unused
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -46,8 +48,14 @@ fn vs_main(v: VsIn) -> VsOut {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(in.world_norm);
-    let ndl = max(dot(n, frame.light_dir.xyz), 0.0);
-    let light = frame.ambient.rgb + vec3<f32>(ndl);
     let base = mesh.color * textureSample(albedo_tex, albedo_samp, in.uv);
+    if (mesh.lit.x < 0.5) {
+        // Unlit (sun disk, sky sphere): the texture IS the emission.
+        return vec4<f32>(base.rgb, base.a);
+    }
+    // Per-mesh light dir wins when the w flag is set (real per-body sun dir).
+    let ldir = select(frame.light_dir.xyz, mesh.light_dir.xyz, mesh.light_dir.w > 0.5);
+    let ndl = max(dot(n, ldir), 0.0);
+    let light = frame.ambient.rgb + vec3<f32>(ndl);
     return vec4<f32>(base.rgb * light, base.a);
 }
