@@ -6,6 +6,7 @@ members = ["crates/*"]
 [workspace.dependencies]
 wgpu = { version = "31", default-features = false, features = ["vulkan", "wgsl"] }
 png = "0.18"
+image = { version = "0.25", default-features = false, features = ["dds", "png", "jpeg"] }
 
 [workspace.package]
 license = "AGPL-3.0-or-later"

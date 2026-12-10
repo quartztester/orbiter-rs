@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
+//! Body-centric ephemeris facade: name -> heliocentric position and
+//! sidereal rotation angle, wired to the `planetary::sol()` registry for
+//! radii/mu/rotation periods.
+//!
+//! Positions come from the embedded truncated VSOP87B series
+//! ([`crate::vsop87`]); the Sun sits at the origin of that frame, so
+//! `heliocentric("Sun")` is the zero vector. Moons are **not** covered —
+//! VSOP87 is planets-only; `heliocentric` returns `None` for them (call
+//! sites keep their existing moon handling until T10b integration).
+//!
+//! Rotation angle convention (documented, matches the Celbody cfg data
+//! model): `angle(mjd) = SidRotOffset + 2*pi*(mjd - 51544.5)*86400 /
+//! SidRotPeriod (mod 2pi)`, i.e. `SidRotOffset` is the prime-meridian
+//! phase at epoch MJD 51544.5 (J2000), negative periods meaning retrograde
+//! spin. Offsets are transcribed from the Celbody configs (path:line below
+//! in `ROT_OFFSET`); periods are taken from `planetary::sol()` (which
+//! cites the same files). This reproduces Orbiter's phase model only up to
+//! precession/nutation and equation-of-equinoxes terms — fine for rendering
+//! and ground-frame math at the metre-to-km level over a few centuries.
+
+use crate::vsop87;
+use obcore::{Mjd, Vec3};
+use planetary::{Body, PlanetarySystem, sol};
+
+/// Sidereal rotation phase [rad] at MJD 51544.5 per body, from the Celbody
+/// configs. Sun has no SidRotOffset line (`Sun.cfg`); 0.0 is used for it.
+const ROT_OFFSET: &[(&str, f64)] = &[
+    ("Sun", 0.0),
+    ("Mercury", 0.268_707_846_9), // Vsop87/Mercury/Config/Mercury.cfg:27
+    ("Venus", 3.884_253_53),      // Vsop87/Venus/Config/Venus.cfg:22
+    ("Earth", 4.889_487_54),      // Vsop87/Earth/Config/Earth.cfg:26
+    ("Mars", 5.469_523_488),      // Vsop87/Mars/Config/Mars.cfg:26
+    ("Jupiter", 2.547_801_285),   // Vsop87/Jupiter/Config/Jupiter.cfg:23
+    ("Saturn", 3.043_083_327),    // Vsop87/Saturn/Config/Saturn.cfg:21
+    ("Uranus", 0.520_062_323_2),  // Vsop87/Uranus/Config/Uranus.cfg:17
+    ("Neptune", 0.856_605_03),    // Vsop87/Neptune/Config/Neptune.cfg:15
+];
+
+/// Ephemeris over a body registry (typically `planetary::sol()`).
+#[derive(Clone, Debug)]
+pub struct Ephemeris {
+    pub system: PlanetarySystem,
+}
+
+impl Default for Ephemeris {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Ephemeris {
+    /// Ephemeris over the built-in Sol registry.
+    pub fn new() -> Self {
+        Ephemeris { system: sol() }
+    }
+
+    /// Registry entry (radius/mu/period/obliquity passthrough).
+    pub fn body(&self, name: &str) -> Option<&Body> {
+        self.system.lookup(name)
+    }
+
+    /// Heliocentric ecliptic J2000 position [m] at `mjd`.
+    /// Sun -> zero; 8 planets -> VSOP87B; moons -> `None`.
+    pub fn heliocentric(&self, name: &str, mjd: &Mjd) -> Option<Vec3> {
+        let body = self.body(name)?;
+        if body.parent.is_none() {
+            return Some(Vec3::ZERO); // star sits at the frame origin
+        }
+        if body.parent.map_or(false, |p| !p.eq_ignore_ascii_case("Sun")) {
+            return None; // moon: no VSOP solution
+        }
+        vsop87::solution(body.name).map(|s| s.heliocentric_m(mjd.0))
+    }
+
+    /// Sidereal rotation angle [rad, 0..2pi) of the body's prime meridian
+    /// at `mjd` (see module docs for the convention). `None` for unknown
+    /// bodies or zero rotation period.
+    pub fn rotation_angle(&self, name: &str, mjd: &Mjd) -> Option<f64> {
+        let body = self.body(name)?;
+        if body.rot_period == 0.0 {
+            return None;
+        }
+        let offset = ROT_OFFSET
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(body.name))
+            .map(|(_, o)| *o)
+            .unwrap_or(0.0);
+        let turns = (mjd.0 - vsop87::MJD_J2000) * 86400.0 / body.rot_period;
+        Some((offset + std::f64::consts::TAU * turns).rem_euclid(std::f64::consts::TAU))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_wiring() {
+        let eph = Ephemeris::new();
+        assert_eq!(eph.body("Earth").unwrap().mu, 3.986004418e14);
+        assert_eq!(eph.body("Saturn").unwrap().radius, 5.8232e7);
+        assert_eq!(eph.heliocentric("Sun", &Mjd(57492.669)), Some(Vec3::ZERO));
+        assert!(eph.heliocentric("Moon", &Mjd(57492.669)).is_none());
+        assert!(eph.heliocentric("Krypton", &Mjd(57492.669)).is_none());
+    }
+}
