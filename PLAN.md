@@ -33,6 +33,16 @@ tests/fixtures/NOTICE).
 Not a load-compatible Orbiter: existing C++ vessels/NASSP will not load. A new stable
 plugin ABI is defined in M4. NASSP fidelity is a separate, larger project.
 
+## Task queue (one subagent at a time; parent verifies + commits)
+- [x] T1 obcore, T2 scn, T3 msh, T4 planetary, T5 physics, T6 cli — M1 DONE
+- [~] T7 renderer (wgpu headless/lavapipe, pixel-assert tests) — RUNNING sa-0-0e1a2bb3
+- [ ] T8 textures: DDS BC1-BC7 decode + sampler binding + per-material texturing
+- [ ] T9 assets: PD planetary map fetcher (Blue Marble/Solis/USGS) + provenance manifest
+- [ ] T10 ephemeris: VSOP87-lite body positions; kill static-body shortcut
+- [ ] T11 vessel sim: surface frames, ground contact, thrusters/attitude, navmodes
+- [ ] T12 CI: cross-compile matrix linux/win/mac (cargo check per OS) + test runner
+- [ ] M4: stable C plugin ABI; M5: Lua host + UI + AGC TCP bridge
+
 ## Status log
 (append per task: task id, result, test count)
 - T1 obcore (scaffold+math/time/kepler): DONE, 27/27 tests green, commit 8bea11d.
