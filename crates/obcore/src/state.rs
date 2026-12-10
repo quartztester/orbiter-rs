@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
 //! Body state vectors and attitude quaternion (Orbiter `Quaternion` convention:
 //! vector part (x,y,z) + scalar part `s`).
 

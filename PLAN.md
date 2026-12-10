@@ -1,7 +1,9 @@
 # orbiter-rs — Rust rewrite of Orbiter Space Flight Simulator
 
 Phased, cross-platform (Linux/Windows/macOS) rewrite of https://github.com/orbitersim/orbiter
-(~320k LOC C++ engine). MIT licensed upstream; this rewrite is MIT as well.
+(~320k LOC C++ engine). This rewrite is AGPL-3.0-or-later (see LICENSE). Upstream is MIT;
+no C++ code is copied — only the file formats and test fixtures (MIT notices retained in
+tests/fixtures/NOTICE).
 
 ## Ground rules
 - Pure Rust core. No Win32/MFC anywhere. Graphics via wgpu (Vulkan/Metal/D3D12/GL backends).
@@ -34,3 +36,4 @@ plugin ABI is defined in M4. NASSP fidelity is a separate, larger project.
 ## Status log
 (append per task: task id, result, test count)
 - T1 obcore (scaffold+math/time/kepler): DONE, 27/27 tests green, commit 8bea11d.
+- Convention: every .rs opens with SPDX AGPL-3.0-or-later header; crates use license = { workspace = true }.

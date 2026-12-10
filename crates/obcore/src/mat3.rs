@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
 //! f64 3x3 matrix, row-major, mirroring Orbiter's `Matrix` (Src/Orbiter/Vecmat.cpp).
 
 use crate::vec3::Vec3;

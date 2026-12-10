@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
 //! f64 3-vector, mirroring Orbiter's `Vector` class (Src/Orbiter/Vecmat.h).
 
 use std::ops::{Add, Mul, Neg, Sub};

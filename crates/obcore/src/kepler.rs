@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
 //! Keplerian orbital elements.
 
 use crate::vec3::Vec3;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
 //! Modified Julian Date time system, matching Orbiter conventions.
 //!
 //! MJD = JD − 2400000.5; epoch MJD 0 = 1858-11-17T00:00:00.

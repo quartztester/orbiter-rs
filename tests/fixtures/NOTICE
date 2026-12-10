@@ -1,0 +1,5 @@
+Test fixtures in this directory (solar_system.scn, earth_views.scn, Cyl.msh,
+D3D9Sphere.msh) are excerpted from the Orbiter Space Flight Simulator
+(https://github.com/orbitersim/orbiter), Copyright (c) Orbiter team,
+MIT License. They are used solely as parser test fixtures and retain their
+upstream MIT terms; the AGPL applies to this repository's own source.
