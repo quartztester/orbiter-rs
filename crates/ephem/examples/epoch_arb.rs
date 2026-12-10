@@ -21,7 +21,11 @@ fn main() {
     let mjd = Mjd::from_calendar_time(2016, 4, 14, 4.0 / 24.0);
     let v = e.heliocentric("Earth", &mjd).expect("earth");
     let crate_km = [v.x / 1e3, v.y / 1e3, v.z / 1e3];
-    let d: Vec<f64> = crate_km.iter().zip(HORIZONS_KM).map(|(a, b)| a - b).collect();
+    let d: Vec<f64> = crate_km
+        .iter()
+        .zip(HORIZONS_KM)
+        .map(|(a, b)| a - b)
+        .collect();
     let err = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     println!(
         "crate |r|={:.6} AU; |crate - Horizons| = {:.1} km (expect ~1e2 km at shift=0)",

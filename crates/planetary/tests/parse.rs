@@ -8,10 +8,7 @@
 use planetary::{atm, bodycfg, sol, BodyError};
 
 fn fixture(name: &str) -> String {
-    let path = format!(
-        "{}/../../tests/fixtures/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
@@ -51,7 +48,10 @@ fn golden_body_sample() {
 fn unknown_keys_preserved() {
     let bodies = bodycfg::parse_str(&fixture("body_sample.cfg")).expect("parse");
     let earth = bodies.iter().find(|b| b.name == "Earth").unwrap();
-    assert_eq!(earth.unknown, vec![("TerrainSpec".to_string(), "0.5 2.0".to_string())]);
+    assert_eq!(
+        earth.unknown,
+        vec![("TerrainSpec".to_string(), "0.5 2.0".to_string())]
+    );
 
     // nested blocks inside a body are preserved verbatim, order intact
     let src = "BEGIN_BODY Foo\nRadius = 1.0\nBEGIN_LAYER low\nbase = 0\nEND_LAYER\nEND_BODY\n";
@@ -64,7 +64,11 @@ fn unknown_keys_preserved() {
 fn body_error_cases() {
     assert_eq!(
         bodycfg::parse_str("BEGIN_BODY A\nRadius = xyz\nEND_BODY").unwrap_err(),
-        BodyError::BadNumber { key: "Radius".into(), line: 2, value: "xyz".into() }
+        BodyError::BadNumber {
+            key: "Radius".into(),
+            line: 2,
+            value: "xyz".into()
+        }
     );
     assert!(matches!(
         bodycfg::parse_str("BEGIN_BODY A\nRadius = 1"),
@@ -74,10 +78,19 @@ fn body_error_cases() {
         bodycfg::parse_str("BEGIN_BODY A\nEND_BODY\nBEGIN_BODY A\nEND_BODY"),
         Err(BodyError::Duplicate { .. })
     ));
-    assert!(matches!(bodycfg::parse_str("END_BODY"), Err(BodyError::StrayEnd { .. })));
-    assert!(matches!(bodycfg::parse_str("Radius = 1\n"), Err(BodyError::NestedAtTopLevel { .. })));
+    assert!(matches!(
+        bodycfg::parse_str("END_BODY"),
+        Err(BodyError::StrayEnd { .. })
+    ));
+    assert!(matches!(
+        bodycfg::parse_str("Radius = 1\n"),
+        Err(BodyError::NestedAtTopLevel { .. })
+    ));
     // parse_file round-trips the same fixture
-    let path = format!("{}/../../tests/fixtures/body_sample.cfg", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/../../tests/fixtures/body_sample.cfg",
+        env!("CARGO_MANIFEST_DIR")
+    );
     assert_eq!(bodycfg::parse_file(&path).unwrap().len(), 10);
 }
 
@@ -114,7 +127,7 @@ fn circular_orbit_period_leo() {
     let sys = sol::sol();
     let earth = sys.lookup("Earth").unwrap();
     let t = sol::circular_orbit_period(earth, 400e3); // typical LEO
-    // 400 km circular: ~92.4 min
+                                                      // 400 km circular: ~92.4 min
     assert!((t / 60.0 - 92.4).abs() < 2.0, "LEO period {t:.1} s");
     // sanity: higher orbit is slower, Kepler III (T^2 ∝ a^3)
     let t2 = sol::circular_orbit_period(earth, 35786e3); // GEO
@@ -137,7 +150,10 @@ fn atm_golden_earth() {
     assert_eq!(a.number("Srf_RPwr"), Some(3.968));
     assert_eq!(a.number("Hig_Aux5"), Some(0.370602));
     // multi-token values stay raw text, order preserved
-    assert_eq!(a.get("zcolor"), Some(&atm::AtmValue::Text("1 1 0.6".into())));
+    assert_eq!(
+        a.get("zcolor"),
+        Some(&atm::AtmValue::Text("1 1 0.6".into()))
+    );
     assert_eq!(a.entries.first().unwrap().key, "Shader");
     assert_eq!(a.entries.last().unwrap().key, "Hig_Aux5");
 
@@ -150,7 +166,10 @@ fn atm_golden_earth() {
         }
         other => panic!("expected block, got {other:?}"),
     }
-    assert!(matches!(atm::parse_str("END_ORPHAN"), Err(BodyError::StrayEnd { .. })));
+    assert!(matches!(
+        atm::parse_str("END_ORPHAN"),
+        Err(BodyError::StrayEnd { .. })
+    ));
     assert!(matches!(
         atm::parse_str("BEGIN_A\nK = 1"),
         Err(BodyError::Unclosed { .. })

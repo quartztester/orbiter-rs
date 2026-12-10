@@ -28,7 +28,10 @@ fn run(args: &[&str]) -> (i32, String, String) {
 fn info_solar_system_ok() {
     let (code, stdout, stderr) = run(&["info", &fixture("solar_system.scn").to_str().unwrap()]);
     assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(stdout.contains("GL-01S"), "vessel name missing in:\n{stdout}");
+    assert!(
+        stdout.contains("GL-01S"),
+        "vessel name missing in:\n{stdout}"
+    );
     assert!(stdout.contains("MJD 57492"), "date missing in:\n{stdout}");
 }
 
@@ -45,7 +48,10 @@ fn simulate_solar_system_ok() {
     ]);
     assert_eq!(code, 0, "stderr: {stderr}");
     assert!(stdout.contains("MJD"), "no MJD in:\n{stdout}");
-    assert!(stdout.contains("VESSEL GL-01S"), "no vessel row in:\n{stdout}");
+    assert!(
+        stdout.contains("VESSEL GL-01S"),
+        "no vessel row in:\n{stdout}"
+    );
     // Landed vessels must be surface-fixed, never free-fallen (M3 does ground).
     assert!(
         stdout.contains("surface-fixed"),
@@ -66,7 +72,14 @@ fn simulate_orbit_vessel_stays_bounded() {
          END_VESSEL\n",
     )
     .unwrap();
-    let (code, stdout, stderr) = run(&["simulate", scn_path.to_str().unwrap(), "--dt", "10", "--steps", "9"]);
+    let (code, stdout, stderr) = run(&[
+        "simulate",
+        scn_path.to_str().unwrap(),
+        "--dt",
+        "10",
+        "--steps",
+        "9",
+    ]);
     assert_eq!(code, 0, "stderr: {stderr}");
     // Parse start/end |pos| from the two state lines.
     let radii: Vec<f64> = stdout
@@ -74,14 +87,24 @@ fn simulate_orbit_vessel_stays_bounded() {
         .filter(|l| l.contains("pos = ("))
         .map(|l| {
             let nums: Vec<f64> = l
-                .split('(').nth(1).unwrap()
-                .split(')').next().unwrap()
-                .split(',').map(|p| p.trim().parse().unwrap()).collect();
+                .split('(')
+                .nth(1)
+                .unwrap()
+                .split(')')
+                .next()
+                .unwrap()
+                .split(',')
+                .map(|p| p.trim().parse().unwrap())
+                .collect();
             (nums[0] * nums[0] + nums[1] * nums[1] + nums[2] * nums[2]).sqrt()
         })
         .collect();
     assert_eq!(radii.len(), 2, "expected start+end pos rows:\n{stdout}");
-    assert!(radii[0] > 6.7e6 && radii[0] < 6.9e6, "start radius {}", radii[0]);
+    assert!(
+        radii[0] > 6.7e6 && radii[0] < 6.9e6,
+        "start radius {}",
+        radii[0]
+    );
     assert!(
         ((radii[1] / radii[0]) - 1.0).abs() < 1e-3,
         "LEO radius drifted: start {} end {}",
@@ -104,7 +127,10 @@ fn bodies_lists_earth_and_luna() {
 fn info_missing_file_fails() {
     let (code, _stdout, stderr) = run(&["info", "/nonexistent/path/absent.scn"]);
     assert_ne!(code, 0, "expected non-zero exit");
-    assert!(stderr.contains("error"), "no error line in stderr:\n{stderr}");
+    assert!(
+        stderr.contains("error"),
+        "no error line in stderr:\n{stderr}"
+    );
 }
 
 #[test]
@@ -128,6 +154,12 @@ fn render_msh_writes_textured_png() {
     ]);
     let bytes = std::fs::read(&out).unwrap_or_default();
     let _ = std::fs::remove_file(&out);
+    // No GPU/driver on this CI leg (windows/mac without native adapter):
+    // renderer returns Err(NoAdapter) -> cli exit 1 with this message. Skip.
+    if stderr.contains("no compatible GPU adapter") {
+        eprintln!("SKIP: no GPU adapter on this leg: {stderr}");
+        return;
+    }
     assert_eq!(code, 0, "exit nonzero. stderr: {stderr} stdout: {stdout}");
     assert!(stdout.contains("RENDERED"), "no result line: {stdout}");
     assert_eq!(
@@ -163,7 +195,10 @@ fn info_resolves_mesh_refs() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(code, 0, "stderr: {stderr}");
     assert!(stdout.contains("Cyl.msh"), "mesh ref missing in:\n{stdout}");
-    assert!(stdout.contains("groups="), "mesh counts missing in:\n{stdout}");
+    assert!(
+        stdout.contains("groups="),
+        "mesh counts missing in:\n{stdout}"
+    );
 }
 
 // --- T11: flight-model + surface-frame simulate flags -------------------------
@@ -174,9 +209,15 @@ fn speeds(stdout: &str) -> Vec<f64> {
         .filter(|l| l.contains("vel = ("))
         .map(|l| {
             let n: Vec<f64> = l
-                .split('(').nth(1).unwrap()
-                .split(')').next().unwrap()
-                .split(',').map(|p| p.trim().parse().unwrap()).collect();
+                .split('(')
+                .nth(1)
+                .unwrap()
+                .split(')')
+                .next()
+                .unwrap()
+                .split(',')
+                .map(|p| p.trim().parse().unwrap())
+                .collect();
             (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
         })
         .collect()
@@ -193,19 +234,28 @@ fn simulate_burn_prograde_raises_speed_and_burns_fuel() {
     .unwrap();
     // defaults: mass 10 t, thrust 10 kN, isp 300 s -> dv ~= 59 m/s over 60 s
     let (code, stdout, stderr) = run(&[
-        "simulate", scn_path.to_str().unwrap(),
-        "--dt", "1", "--steps", "60",
-        "--burn", "0,60,prograde",
+        "simulate",
+        scn_path.to_str().unwrap(),
+        "--dt",
+        "1",
+        "--steps",
+        "60",
+        "--burn",
+        "0,60,prograde",
     ]);
     let _ = std::fs::remove_file(&scn_path);
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("BURN : prograde t=[0,60]s"), "no burn line:\n{stdout}");
+    assert!(
+        stdout.contains("BURN : prograde t=[0,60]s"),
+        "no burn line:\n{stdout}"
+    );
     let v = speeds(&stdout);
     assert_eq!(v.len(), 2, "want start+end vel rows:\n{stdout}");
     assert!(
         v[1] - v[0] > 40.0,
         "prograde burn should raise speed ~59 m/s: start {} end {}",
-        v[0], v[1]
+        v[0],
+        v[1]
     );
     assert!(stdout.contains("dv   : "), "no dv summary:\n{stdout}");
     let dv: f64 = stdout
@@ -218,15 +268,17 @@ fn simulate_burn_prograde_raises_speed_and_burns_fuel() {
         .parse()
         .unwrap();
     assert!((dv - 59.0).abs() < 4.0, "Tsiolkovsky dv {dv}");
-    assert!(stdout.contains("fuel left 1796"), "fuel bookkeeping:\n{stdout}");
+    assert!(
+        stdout.contains("fuel left 1796"),
+        "fuel bookkeeping:\n{stdout}"
+    );
 }
 
 #[test]
 fn simulate_burn_bad_mode_fails() {
     let scn = fixture("solar_system.scn");
-    let (code, _stdout, stderr) = run(&[
-        "simulate", scn.to_str().unwrap(), "--burn", "0,60,sideways",
-    ]);
+    let (code, _stdout, stderr) =
+        run(&["simulate", scn.to_str().unwrap(), "--burn", "0,60,sideways"]);
     assert_ne!(code, 0, "bad burn mode must fail");
     assert!(stderr.contains("--burn"), "expected --burn error: {stderr}");
 }
@@ -235,20 +287,40 @@ fn simulate_burn_bad_mode_fails() {
 fn simulate_vessel_at_shows_surface_rotation_speed() {
     let scn = fixture("solar_system.scn");
     let (code, stdout, stderr) = run(&[
-        "simulate", scn.to_str().unwrap(),
-        "--dt", "3600", "--steps", "6",
-        "--vessel-at", "0,0",
+        "simulate",
+        scn.to_str().unwrap(),
+        "--dt",
+        "3600",
+        "--steps",
+        "6",
+        "--vessel-at",
+        "0,0",
     ]);
     assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(stdout.contains("surface demo at lat=0 lon=0"), "no surface demo:\n{stdout}");
+    assert!(
+        stdout.contains("surface demo at lat=0 lon=0"),
+        "no surface demo:\n{stdout}"
+    );
     let speed_line = stdout
         .lines()
         .find(|l| l.contains("speed:"))
         .expect("no speed line");
     let a: Vec<f64> = speed_line
-        .split(':').nth(1).unwrap()
-        .split("->").map(|s| s.trim().split_whitespace().next().unwrap().parse().unwrap())
+        .split(':')
+        .nth(1)
+        .unwrap()
+        .split("->")
+        .map(|s| s.trim().split_whitespace().next().unwrap().parse().unwrap())
         .collect();
-    assert!((440.0..490.0).contains(&a[0]), "equatorial speed {} not ~465 m/s", a[0]);
-    assert!((a[1] - a[0]).abs() < 0.01, "speed drift over 6 h: {} vs {}", a[0], a[1]);
+    assert!(
+        (440.0..490.0).contains(&a[0]),
+        "equatorial speed {} not ~465 m/s",
+        a[0]
+    );
+    assert!(
+        (a[1] - a[0]).abs() < 0.01,
+        "speed drift over 6 h: {} vs {}",
+        a[0],
+        a[1]
+    );
 }

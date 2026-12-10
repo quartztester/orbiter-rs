@@ -36,13 +36,7 @@ pub fn ecef_to_eci(r_ecef: Vec3, rot_angle: f64) -> Vec3 {
 }
 
 /// Convenience: geodetic directly to equatorial ECI.
-pub fn geodetic_to_eci(
-    lat: f64,
-    lon: f64,
-    alt: f64,
-    radius: f64,
-    rot_angle: f64,
-) -> Vec3 {
+pub fn geodetic_to_eci(lat: f64, lon: f64, alt: f64, radius: f64, rot_angle: f64) -> Vec3 {
     ecef_to_eci(geodetic_to_ecef(lat, lon, alt, radius), rot_angle)
 }
 

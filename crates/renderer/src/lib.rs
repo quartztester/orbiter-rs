@@ -155,11 +155,31 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// Headless renderer forcing the Vulkan backend (deterministic: software
-    /// lavapipe works wherever a Vulkan ICD is installed). No surface is created.
+    /// Headless renderer on the OS-native backend: Vulkan on linux (software
+    /// lavapipe works wherever a Vulkan ICD is installed), D3D12 on windows,
+    /// Metal on macOS. No surface is created.
+    /// `Err(NoAdapter)` — not a panic — when no driver exists, so callers
+    /// (and tests) can skip gracefully on CI legs without a GPU/driver.
     pub fn headless(width: u32, height: u32) -> Result<Renderer, RendererError> {
+        // Native backend per OS; linux stays pinned to vulkan so the
+        // deterministic lavapipe software path is what CI tests there.
+        let backends = if cfg!(target_os = "windows") {
+            wgpu::Backends::DX12
+        } else if cfg!(target_os = "macos") {
+            wgpu::Backends::METAL
+        } else {
+            wgpu::Backends::VULKAN
+        };
+        Self::headless_with(width, height, backends)
+    }
+
+    fn headless_with(
+        width: u32,
+        height: u32,
+        backends: wgpu::Backends,
+    ) -> Result<Renderer, RendererError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
+            backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -343,10 +363,7 @@ impl Renderer {
                 },
             );
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            GpuTexture {
-                texture: tex,
-                view,
-            }
+            GpuTexture { texture: tex, view }
         };
 
         Ok(Renderer {
@@ -438,11 +455,7 @@ impl Renderer {
     /// Textured render pass: each draw carries the model uniform plus the
     /// group's albedo texture and the shared sampler (1x1 white when the
     /// group has no texture). One draw call per mesh group.
-    pub fn render_items(
-        &mut self,
-        items: &[DrawItem],
-        clear_color: [f32; 4],
-    ) -> Vec<u8> {
+    pub fn render_items(&mut self, items: &[DrawItem], clear_color: [f32; 4]) -> Vec<u8> {
         let view = camera::view_matrix(self.eye, Vec3::ZERO, Vec3::Y);
         let proj = perspective(FOV_Y, self.width as f32 / self.height as f32, NEAR, FAR);
         let mut u = Vec::with_capacity(40);
@@ -453,9 +466,11 @@ impl Renderer {
         let frame_bytes: Vec<u8> = u.iter().flat_map(|v| v.to_le_bytes()).collect();
         self.queue.write_buffer(&self.frame_buffer, 0, &frame_bytes);
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("scene"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("scene"),
+            });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene"),
@@ -575,9 +590,11 @@ impl Renderer {
     fn read_back(&self, staging: &wgpu::Buffer) -> Result<Vec<u8>, RendererError> {
         use std::sync::mpsc::TryRecvError;
         let (tx, rx) = std::sync::mpsc::channel();
-        staging.slice(..).map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |res| {
+                let _ = tx.send(res);
+            });
         for _ in 0..1000 {
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
             match rx.try_recv() {
@@ -684,5 +701,24 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
             return v;
         }
         std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Renderer, RendererError};
+
+    /// Absent-adapter contract (CI windows/macos legs): `headless` must
+    /// surface "no adapter" as `Err(NoAdapter)`, never a panic, so GPU
+    /// tests can skip. Backends::NOOP matches no driver on any OS, which
+    /// exercises exactly that Err path even where Vulkan IS installed.
+    #[test]
+    fn headless_absent_adapter_is_err_not_panic() {
+        let r = Renderer::headless_with(16, 16, wgpu::Backends::NOOP);
+        match r {
+            Err(RendererError::NoAdapter(m)) => eprintln!("skipped as expected: {m}"),
+            Err(other) => panic!("expected NoAdapter, got {other:?}"),
+            Ok(_) => panic!("NOOP backends must not yield an adapter"),
+        }
     }
 }

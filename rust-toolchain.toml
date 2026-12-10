@@ -1,0 +1,5 @@
+# Pin the toolchain so dev boxes and all three CI legs agree (cargo check
+# must stay green locally at this version too). Bump deliberately, not by drift.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt"]

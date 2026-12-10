@@ -6,10 +6,7 @@ use msh::{MshError, Vertex};
 use obcore::Vec3;
 
 fn fixture(name: &str) -> msh::Mesh {
-    let path = format!(
-        "{}/../../tests/fixtures/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
     msh::parse_file(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
@@ -236,11 +233,26 @@ fn binary_roundtrip() {
     assert_eq!(g.zbias, 7);
     assert_eq!(g.flags, 0x04);
     assert_eq!(g.user_flags, 0x2A);
-    assert_eq!(g.vertices, vec![
-        Vertex { pos: Vec3::new(0.5, 1.5, -2.25), norm: Vec3::new(0.0, 1.0, 0.0), uv: (0.25, 0.75) },
-        Vertex { pos: Vec3::new(-0.5, 0.0, 4.0), norm: Vec3::new(0.0, 0.0, 1.0), uv: (1.0, 0.0) },
-        Vertex { pos: Vec3::ZERO, norm: Vec3::new(-1.0, 0.0, 0.0), uv: (65535.0, 0.0) },
-    ]);
+    assert_eq!(
+        g.vertices,
+        vec![
+            Vertex {
+                pos: Vec3::new(0.5, 1.5, -2.25),
+                norm: Vec3::new(0.0, 1.0, 0.0),
+                uv: (0.25, 0.75)
+            },
+            Vertex {
+                pos: Vec3::new(-0.5, 0.0, 4.0),
+                norm: Vec3::new(0.0, 0.0, 1.0),
+                uv: (1.0, 0.0)
+            },
+            Vertex {
+                pos: Vec3::ZERO,
+                norm: Vec3::new(-1.0, 0.0, 0.0),
+                uv: (65535.0, 0.0)
+            },
+        ]
+    );
     assert_eq!(g.indices, vec![[0, 1, 2], [2, 1, 65535]]);
 
     assert_eq!(m.line_groups.len(), 1);

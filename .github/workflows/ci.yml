@@ -1,0 +1,71 @@
+# T12 CI: linux/windows/macos matrix.
+# - fmt check: linux only (one canonical rustfmt).
+# - check:    all three OSes, all targets (compiles wgpu dx12/metal per-OS).
+# - test:     all three OSes. On ubuntu, install Mesa lavapipe (CPU Vulkan
+#   ICD) so the renderer's real-GPU tests actually RUN; renderer tests
+#   Err-skip gracefully where no adapter exists (see renderer lib tests).
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.job }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        job: [fmt, check, test]
+        exclude:
+          # One canonical rustfmt; fmt on other OSes would only re-check
+          # line-ending handling.
+          - os: windows-latest
+            job: fmt
+          - os: macos-latest
+            job: fmt
+    # ubuntu-latest is 26.04 (migrated 2026-10-31) where live-Vulkan tests
+    # SIGSEGV intermittently inside the loader (ciresnave/vulkane #130);
+    # 24.04 is the pair where apt lavapipe is proven to enumerate and run
+    # (vokra gpu-vulkan-parity, vulkane ci). Keep the ubuntu-latest matrix
+    # label so required-check names stay stable. Unpin when 26.04 settles.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # Toolchain comes from rust-toolchain.toml (pinned channel + rustfmt);
+      # runner rustup auto-installs it, no setup action needed.
+      - name: Install Mesa lavapipe (CPU Vulkan ICD, ubuntu test leg)
+        if: matrix.os == 'ubuntu-latest' && matrix.job == 'test'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        # runner-images ship NO Vulkan ICD by default (actions/runner-images
+        # #2998 closed as "install via apt"); lavapipe rides in
+        # mesa-vulkan-drivers on Ubuntu 22.04+.
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools libvulkan1
+          # ICD manifest name varies across mesa releases (lvp_icd*.json vs
+          # lavapipe_icd*.json); resolve it once and pin the loader to it so
+          # the leg is deterministic even if other ICDs appear later.
+          icd=$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d \( -iname '*lvp*' -o -iname '*lavapipe*' \) 2>/dev/null | head -1)
+          test -n "$icd" || { echo "::error::no lavapipe ICD found"; ls -la /usr/share/vulkan/icd.d/ || true; exit 1; }
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          echo "pinned ICD: $icd"
+          # Hard gate: if the loader can't enumerate llvmpipe, fail HERE
+          # instead of letting the GPU tests silently skip.
+          vulkaninfo --summary | tee vulkaninfo-summary.txt | grep -i llvmpipe \
+            || { echo "::error::lavapipe driver not enumerable"; exit 1; }
+      - name: fmt
+        if: matrix.job == 'fmt'
+        run: cargo fmt --check
+      - name: check
+        if: matrix.job == 'check'
+        run: cargo check --workspace --all-targets
+      - name: test
+        if: matrix.job == 'test'
+        run: cargo test --workspace --no-fail-fast

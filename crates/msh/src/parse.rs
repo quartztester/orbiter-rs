@@ -135,7 +135,10 @@ fn parse_ascii(data: &[u8]) -> Result<Mesh, MshError> {
     let ngrp;
     loop {
         let (line, ln) = a.next("GROUPS")?;
-        if word(line).get(..6).is_some_and(|p| p.eq_ignore_ascii_case("GROUPS")) {
+        if word(line)
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("GROUPS"))
+        {
             ngrp = ints(line)
                 .first()
                 .copied()
@@ -199,8 +202,11 @@ fn parse_ascii(data: &[u8]) -> Result<Mesh, MshError> {
             for _ in 0..n {
                 let (l, _) = a.next("TEXTURES")?;
                 let name = word(l);
-                mesh.textures
-                    .push(if name == "0" { None } else { Some(name.to_string()) });
+                mesh.textures.push(if name == "0" {
+                    None
+                } else {
+                    Some(name.to_string())
+                });
             }
         } else if w.eq_ignore_ascii_case("ATTACH") {
             let t: Vec<&str> = line.split_whitespace().collect();
@@ -225,7 +231,11 @@ fn parse_ascii(data: &[u8]) -> Result<Mesh, MshError> {
                 },
             });
         } else if w.eq_ignore_ascii_case("LINE_MATERIAL") {
-            line_mat = ints(line).first().copied().filter(|n| *n >= 1).map(|n| (n - 1) as usize);
+            line_mat = ints(line)
+                .first()
+                .copied()
+                .filter(|n| *n >= 1)
+                .map(|n| (n - 1) as usize);
         } else if w.eq_ignore_ascii_case("LINE_GEOM") {
             let nv = *ints(line).first().ok_or_else(|| MshError::BadValue {
                 line: ln,
@@ -258,9 +268,17 @@ fn parse_group(a: &mut Lines, staticmesh: bool) -> Result<MeshGroup, MshError> {
         let w = word(line);
         if w.eq_ignore_ascii_case("MATERIAL") {
             // upstream: value-1; 0 or absent = SPEC_INHERIT
-            g.material = ints(line).first().copied().filter(|n| *n >= 1).map(|n| (n - 1) as usize);
+            g.material = ints(line)
+                .first()
+                .copied()
+                .filter(|n| *n >= 1)
+                .map(|n| (n - 1) as usize);
         } else if w.eq_ignore_ascii_case("TEXTURE") {
-            g.texture = ints(line).first().copied().filter(|n| *n >= 1).map(|n| (n - 1) as usize);
+            g.texture = ints(line)
+                .first()
+                .copied()
+                .filter(|n| *n >= 1)
+                .map(|n| (n - 1) as usize);
         } else if w.eq_ignore_ascii_case("ZBIAS") {
             g.zbias = ints(line).first().copied().map(|n| n as u16).unwrap_or(0);
         } else if w.eq_ignore_ascii_case("TEXWRAP") {
@@ -303,7 +321,11 @@ fn parse_group(a: &mut Lines, staticmesh: bool) -> Result<MeshGroup, MshError> {
                         message: "index line needs 3 values".into(),
                     });
                 }
-                g.indices.push(if flip { [t[0], t[2], t[1]] } else { [t[0], t[1], t[2]] });
+                g.indices.push(if flip {
+                    [t[0], t[2], t[1]]
+                } else {
+                    [t[0], t[1], t[2]]
+                });
             }
             return Ok(g);
         }
@@ -390,10 +412,7 @@ fn parse_binary(data: &[u8]) -> Result<Mesh, MshError> {
         let typ = r.u32()?;
         let len = r.u32()? as usize;
         let payload = r.take(len)?;
-        let mut p = R {
-            b: payload,
-            i: 0,
-        };
+        let mut p = R { b: payload, i: 0 };
         match typ {
             t if t == u32::from_le_bytes(*b"MTRL") => {
                 let n = p.u32()?;
@@ -457,7 +476,8 @@ fn parse_binary(data: &[u8]) -> Result<Mesh, MshError> {
                 let n = p.u32()?;
                 for _ in 0..n {
                     let s = p.name()?;
-                    mesh.textures.push(if s.is_empty() { None } else { Some(s) });
+                    mesh.textures
+                        .push(if s.is_empty() { None } else { Some(s) });
                 }
             }
             t if t == u32::from_le_bytes(*b"ENDE") => break,

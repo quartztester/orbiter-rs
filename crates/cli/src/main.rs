@@ -105,7 +105,11 @@ fn cmd_info(args: &[String]) -> i32 {
     }
     println!(
         "FOCUS: {}",
-        scenario.focus.as_ref().and_then(|f| f.ship.as_deref()).unwrap_or("none")
+        scenario
+            .focus
+            .as_ref()
+            .and_then(|f| f.ship.as_deref())
+            .unwrap_or("none")
     );
     println!("VESSELS ({}):", scenario.vessels.len());
     for v in &scenario.vessels {
@@ -131,7 +135,10 @@ fn mesh_refs(raw: &str) -> Vec<String> {
     let mut refs: Vec<String> = Vec::new();
     for tok in raw.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '.'))) {
         let low = tok.to_ascii_lowercase();
-        if low.contains("meshes/") && low.ends_with(".msh") && !refs.iter().any(|r| r.eq_ignore_ascii_case(tok)) {
+        if low.contains("meshes/")
+            && low.ends_with(".msh")
+            && !refs.iter().any(|r| r.eq_ignore_ascii_case(tok))
+        {
             refs.push(tok.to_string());
         }
     }
@@ -149,7 +156,11 @@ fn print_meshes(path: &str) {
         return;
     }
     let root = ref_root();
-    println!("MESHES ({} referenced, resolved under {}):", refs.len(), root.display());
+    println!(
+        "MESHES ({} referenced, resolved under {}):",
+        refs.len(),
+        root.display()
+    );
     for m in refs {
         let p = root.join(&m);
         match msh::parse_file(&p) {
@@ -190,7 +201,12 @@ struct SimOpts {
 fn is_landed(v: Option<&Vessel>) -> bool {
     v.and_then(|v| v.status.as_ref())
         .and_then(|s| s.text.as_deref())
-        .map(|t| t.split_whitespace().next().unwrap_or("").eq_ignore_ascii_case("Landed"))
+        .map(|t| {
+            t.split_whitespace()
+                .next()
+                .unwrap_or("")
+                .eq_ignore_ascii_case("Landed")
+        })
         .unwrap_or(false)
 }
 
@@ -245,22 +261,39 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
         match flag {
             "--dt" => match v.parse() {
                 Ok(dt) if dt > 0.0 => opts.dt = dt,
-                _ => { eprintln!("error: --dt must be a positive number, got {v:?}"); return Err(()); }
+                _ => {
+                    eprintln!("error: --dt must be a positive number, got {v:?}");
+                    return Err(());
+                }
             },
             "--steps" => match v.parse() {
                 Ok(steps) => opts.steps = steps,
-                Err(_) => { eprintln!("error: --steps must be an integer, got {v:?}"); return Err(()); }
+                Err(_) => {
+                    eprintln!("error: --steps must be an integer, got {v:?}");
+                    return Err(());
+                }
             },
             "--vessel-at" => {
                 let mut it = v.split(',');
-                match (it.next().and_then(|s| s.trim().parse().ok()), it.next().and_then(|s| s.trim().parse().ok())) {
+                match (
+                    it.next().and_then(|s| s.trim().parse().ok()),
+                    it.next().and_then(|s| s.trim().parse().ok()),
+                ) {
                     (Some(lat), Some(lon)) => opts.vessel_at = Some((lat, lon)),
-                    _ => { eprintln!("error: --vessel-at wants \"lat,lon\" degrees, got {v:?}"); return Err(()); }
+                    _ => {
+                        eprintln!("error: --vessel-at wants \"lat,lon\" degrees, got {v:?}");
+                        return Err(());
+                    }
                 }
             }
             "--burn" => match parse_burn(&v) {
                 Some(b) => opts.burn = Some(b),
-                None => { eprintln!("error: --burn wants \"t0,t1,prograde|retrograde|radial\", got {v:?}"); return Err(()); }
+                None => {
+                    eprintln!(
+                        "error: --burn wants \"t0,t1,prograde|retrograde|radial\", got {v:?}"
+                    );
+                    return Err(());
+                }
             },
             "--mass" | "--thrust" | "--isp" => match v.parse::<f64>() {
                 Ok(x) if x > 0.0 => match flag {
@@ -268,9 +301,15 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
                     "--thrust" => opts.thrust = x,
                     _ => opts.isp = x,
                 },
-                _ => { eprintln!("error: {flag} must be a positive number, got {v:?}"); return Err(()); }
+                _ => {
+                    eprintln!("error: {flag} must be a positive number, got {v:?}");
+                    return Err(());
+                }
             },
-            other => { eprintln!("error: unknown option {other:?}"); return Err(()); }
+            other => {
+                eprintln!("error: unknown option {other:?}");
+                return Err(());
+            }
         }
         i += 2;
     }
@@ -278,8 +317,12 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
 }
 
 fn cmd_simulate(args: &[String]) -> i32 {
-    let Ok(opts) = parse_sim_opts(args) else { return 1 };
-    let Ok(scenario) = load(&opts.path) else { return 1 };
+    let Ok(opts) = parse_sim_opts(args) else {
+        return 1;
+    };
+    let Ok(scenario) = load(&opts.path) else {
+        return 1;
+    };
     let system = sol();
     let start_mjd = scenario.environment.date.unwrap_or(obcore::Mjd::new(0.0));
     let clock = SimTime::new(start_mjd);
@@ -312,13 +355,17 @@ fn cmd_simulate(args: &[String]) -> i32 {
     );
     println!("START MJD {:.7} ({})", start_mjd.0, start_mjd.to_iso8601());
     // --burn target: first legacy `STATUS Orbit <body> <alt>` vessel.
-    let burn_target: Option<String> = opts.burn.as_ref().map(|_| {
-        scenario
-            .vessels
-            .iter()
-            .find(|v| status_kind(v).as_deref() == Some("orbit"))
-            .map(|v| v.name.clone())
-    }).flatten();
+    let burn_target: Option<String> = opts
+        .burn
+        .as_ref()
+        .map(|_| {
+            scenario
+                .vessels
+                .iter()
+                .find(|v| status_kind(v).as_deref() == Some("orbit"))
+                .map(|v| v.name.clone())
+        })
+        .flatten();
     if let Some((t0, t1, dir)) = &opts.burn {
         let Some(name) = &burn_target else {
             eprintln!("error: --burn needs a vessel with STATUS Orbit <body> <alt>");
@@ -348,7 +395,8 @@ fn cmd_simulate(args: &[String]) -> i32 {
             isp_s: opts.isp,
             ..Default::default()
         };
-        let mut sim = physics::VesselSim::orbital(config, physics::Primary::from_body(body), *state);
+        let mut sim =
+            physics::VesselSim::orbital(config, physics::Primary::from_body(body), *state);
         sim.set_burn(*t0, *t1, *dir);
         println!("VESSEL {name} (frame: {body_name})");
         println!(
@@ -368,13 +416,17 @@ fn cmd_simulate(args: &[String]) -> i32 {
         );
     }
     // --vessel-at target: first legacy `STATUS Landed <body>` vessel.
-    let surface_target: Option<String> = opts.vessel_at.as_ref().map(|_| {
-        scenario
-            .vessels
-            .iter()
-            .find(|v| is_landed(Some(v)))
-            .map(|v| v.name.clone())
-    }).flatten();
+    let surface_target: Option<String> = opts
+        .vessel_at
+        .as_ref()
+        .map(|_| {
+            scenario
+                .vessels
+                .iter()
+                .find(|v| is_landed(Some(v)))
+                .map(|v| v.name.clone())
+        })
+        .flatten();
     if let Some((lat, lon)) = opts.vessel_at {
         let Some(name) = &surface_target else {
             eprintln!("error: --vessel-at needs a vessel with STATUS Landed <body>");
@@ -382,7 +434,9 @@ fn cmd_simulate(args: &[String]) -> i32 {
         };
         let vessel = scenario.vessels.iter().find(|v| v.name == *name).unwrap();
         let body_name = primary_body(vessel, focus_body);
-        let eph = ephem::Ephemeris { system: system.clone() };
+        let eph = ephem::Ephemeris {
+            system: system.clone(),
+        };
         let end_mjd = clock.advanced(opts.dt * opts.steps as f64).mjd;
         let start = bridge::landed_surface_state(&eph, body_name, lat, lon, 0.0, &start_mjd);
         let end = bridge::landed_surface_state(&eph, body_name, lat, lon, 0.0, &end_mjd);
@@ -406,7 +460,9 @@ fn cmd_simulate(args: &[String]) -> i32 {
         }
         let vessel = scenario.vessels.iter().find(|v| v.name == *name);
         let primary = vessel.map(|v| primary_body(v, focus_body)).unwrap_or("Sun");
-        let body = system.lookup(primary).unwrap_or(system.lookup("Sun").unwrap());
+        let body = system
+            .lookup(primary)
+            .unwrap_or(system.lookup("Sun").unwrap());
         println!("VESSEL {name} (frame: {primary})");
         print_state("  start", state);
         if is_landed(vessel) {
@@ -598,12 +654,28 @@ fn cmd_render_msh(args: &[String]) -> i32 {
 }
 
 fn cmd_bodies() -> i32 {
-    println!("{:<10} {:<10} {:>14} {:>18}  parent", "NAME", "(alias)", "RADIUS [m]", "MU [m3/s2]");
+    println!(
+        "{:<10} {:<10} {:>14} {:>18}  parent",
+        "NAME", "(alias)", "RADIUS [m]", "MU [m3/s2]"
+    );
     for b in sol().bodies {
-        let Body { name, parent, radius, mu, .. } = b;
+        let Body {
+            name,
+            parent,
+            radius,
+            mu,
+            ..
+        } = b;
         // Legacy 2016 name for the Moon is Luna (see planetary::sol citation).
-        let alias = if name.eq_ignore_ascii_case("Moon") { "Luna" } else { "" };
-        println!("{name:<10} {alias:<10} {radius:>14.0} {mu:>18.6e}  {}", parent.unwrap_or("-"));
+        let alias = if name.eq_ignore_ascii_case("Moon") {
+            "Luna"
+        } else {
+            ""
+        };
+        println!(
+            "{name:<10} {alias:<10} {radius:>14.0} {mu:>18.6e}  {}",
+            parent.unwrap_or("-")
+        );
     }
     0
 }
@@ -614,7 +686,8 @@ mod tests {
 
     #[test]
     fn mesh_token_scan_finds_paths_and_dedupes() {
-        let raw = "MESH Meshes/Cyl.msh MESH Meshes/Cyl.MSH\nMESH Meshes/Other.gl\nTEXT Meshes/NoExt\n";
+        let raw =
+            "MESH Meshes/Cyl.msh MESH Meshes/Cyl.MSH\nMESH Meshes/Other.gl\nTEXT Meshes/NoExt\n";
         assert_eq!(mesh_refs(raw), vec!["Meshes/Cyl.msh".to_string()]);
     }
 }

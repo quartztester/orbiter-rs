@@ -3,8 +3,8 @@
 //! Line-oriented tokenizer + tolerant recursive parser for Orbiter .scn files.
 
 use crate::{
-    Attitude, BaseState, DescKind, Description, Environment, ExtraBlock, Focus, Fuel, ScnError,
-    Scenario, Status, Thrust, Vessel,
+    Attitude, BaseState, DescKind, Description, Environment, ExtraBlock, Focus, Fuel, Scenario,
+    ScnError, Status, Thrust, Vessel,
 };
 use obcore::{Mjd, Vec3};
 use std::collections::HashSet;
@@ -42,7 +42,9 @@ pub fn parse_str(text: &str) -> Result<Scenario, ScnError> {
                     });
                 }
                 match name.to_lowercase().as_str() {
-                    "desc" => sc.description = Some(read_desc(&mut p, DescKind::Plain, name, tk.no)?),
+                    "desc" => {
+                        sc.description = Some(read_desc(&mut p, DescKind::Plain, name, tk.no)?)
+                    }
                     "hyperdesc" => {
                         sc.description = Some(read_desc(&mut p, DescKind::HyperText, name, tk.no)?)
                     }
@@ -128,7 +130,12 @@ struct P<'a> {
 
 impl<'a> P<'a> {
     fn skip_blank(&mut self) {
-        while self.t.get(self.i).map(|t| matches!(t.kind, Kind::Blank)).unwrap_or(false) {
+        while self
+            .t
+            .get(self.i)
+            .map(|t| matches!(t.kind, Kind::Blank))
+            .unwrap_or(false)
+        {
             self.i += 1;
         }
     }
@@ -196,7 +203,11 @@ fn brace_items<'p, 'a>(p: &'p mut P<'a>, open_line: usize) -> Result<Vec<Item<'a
 }
 
 /// Collect items until `END_<name>` or bare `END`.
-fn until_end<'p, 'a>(p: &'p mut P<'a>, name: &str, begin_line: usize) -> Result<Vec<Item<'a>>, ScnError> {
+fn until_end<'p, 'a>(
+    p: &'p mut P<'a>,
+    name: &str,
+    begin_line: usize,
+) -> Result<Vec<Item<'a>>, ScnError> {
     let mut out = Vec::new();
     loop {
         let Some(tk) = p.next() else {
@@ -379,7 +390,11 @@ fn month_num(m: &str) -> Option<u32> {
 
 /// Legacy `BEGIN_SHIPS` block: `NAME:CLASS` headers, bare `END` terminators,
 /// modern `BEGIN_VESSEL` sub-blocks tolerated in between.
-fn parse_ships(p: &mut P<'_>, block_name: &str, begin_line: usize) -> Result<Vec<Vessel>, ScnError> {
+fn parse_ships(
+    p: &mut P<'_>,
+    block_name: &str,
+    begin_line: usize,
+) -> Result<Vec<Vessel>, ScnError> {
     let mut vessels = Vec::new();
     loop {
         let hdr = loop {
@@ -418,7 +433,9 @@ fn parse_ships(p: &mut P<'_>, block_name: &str, begin_line: usize) -> Result<Vec
         let mut items = Vec::new();
         while let Some(tk) = sp.next() {
             match tk.kind {
-                Kind::Begin { name, .. } => items.push(Item::Sub(name, until_end(&mut sp, name, tk.no)?)),
+                Kind::Begin { name, .. } => {
+                    items.push(Item::Sub(name, until_end(&mut sp, name, tk.no)?))
+                }
                 Kind::Key { key, rest } => items.push(key_item(&mut sp, key, rest)?),
                 _ => {}
             }

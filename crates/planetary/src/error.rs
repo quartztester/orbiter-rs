@@ -8,13 +8,33 @@ use std::fmt;
 /// Structural parse errors for Body.cfg and *.atm.cfg files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BodyError {
-    Io { path: String, message: String },
-    Unclosed { block: String, line: usize },
-    Duplicate { block: String, line: usize },
-    StrayEnd { line: usize },
-    MissingValue { key: String, line: usize },
-    BadNumber { key: String, line: usize, value: String },
-    NestedAtTopLevel { line: usize },
+    Io {
+        path: String,
+        message: String,
+    },
+    Unclosed {
+        block: String,
+        line: usize,
+    },
+    Duplicate {
+        block: String,
+        line: usize,
+    },
+    StrayEnd {
+        line: usize,
+    },
+    MissingValue {
+        key: String,
+        line: usize,
+    },
+    BadNumber {
+        key: String,
+        line: usize,
+        value: String,
+    },
+    NestedAtTopLevel {
+        line: usize,
+    },
 }
 
 impl fmt::Display for BodyError {

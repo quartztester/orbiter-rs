@@ -31,8 +31,8 @@
 //!
 //! Vessels with none of the above are skipped.
 
-use obcore::{BodyState, Mjd, Vec3};
 use ephem::{ground, Ephemeris};
+use obcore::{BodyState, Mjd, Vec3};
 use planetary::PlanetarySystem;
 use scn::{Scenario, Vessel};
 
@@ -44,7 +44,9 @@ pub fn initial_states(
     system: &PlanetarySystem,
     mjd: &Mjd,
 ) -> Vec<(String, BodyState)> {
-    let eph = Ephemeris { system: system.clone() };
+    let eph = Ephemeris {
+        system: system.clone(),
+    };
     scenario
         .vessels
         .iter()
@@ -80,7 +82,11 @@ pub fn landed_surface_state(
     let rot = eph.rotation_angle(body, mjd).unwrap_or(0.0);
     let (lat, lon) = (lat_deg.to_radians(), lon_deg.to_radians());
     let pos = ground::geodetic_to_eci(lat, lon, alt, b.radius, rot);
-    let omega = if b.rot_period != 0.0 { std::f64::consts::TAU / b.rot_period } else { 0.0 };
+    let omega = if b.rot_period != 0.0 {
+        std::f64::consts::TAU / b.rot_period
+    } else {
+        0.0
+    };
     let vel = Vec3::new(-omega * pos.y, omega * pos.x, 0.0);
     Some(BodyState::new(pos, vel))
 }
@@ -132,7 +138,10 @@ fn vessel_state(v: &Vessel, eph: &Ephemeris, mjd: &Mjd) -> Option<(String, BodyS
             let alt: f64 = words.next()?.parse().ok()?;
             let r = body.radius + alt;
             let v_circ = (body.mu / r).sqrt();
-            Some((v.name.clone(), BodyState::new(Vec3::new(r, 0.0, 0.0), Vec3::new(0.0, v_circ, 0.0))))
+            Some((
+                v.name.clone(),
+                BodyState::new(Vec3::new(r, 0.0, 0.0), Vec3::new(0.0, v_circ, 0.0)),
+            ))
         }
         _ => None,
     }
@@ -141,7 +150,12 @@ fn vessel_state(v: &Vessel, eph: &Ephemeris, mjd: &Mjd) -> Option<(String, BodyS
 /// `POS <lng> <lat>` (degrees, Orbiter legacy surface-pos grammar) from the
 /// vessel's preserved unknown keys -> `(lat_deg, lon_deg)`.
 fn pos_latlon(v: &Vessel) -> Option<(f64, f64)> {
-    let raw = v.unknown.iter().find(|(k, _)| k.eq_ignore_ascii_case("pos"))?.1.as_str();
+    let raw = v
+        .unknown
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("pos"))?
+        .1
+        .as_str();
     let mut it = raw.split_whitespace();
     let lon: f64 = it.next()?.parse().ok()?;
     let lat: f64 = it.next()?.parse().ok()?;

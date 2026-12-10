@@ -6,10 +6,7 @@ use obcore::Mjd;
 use scn::{DescKind, ScnError};
 
 fn fixture(name: &str) -> String {
-    let path = format!(
-        "{}/../../tests/fixtures/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
@@ -38,7 +35,10 @@ fn golden_solar_system() {
     let v = &sc.vessels[0];
     assert_eq!(v.name, "GL-01S");
     assert_eq!(v.class_name.as_deref(), Some("DG-S"));
-    assert_eq!(v.status.as_ref().unwrap().text.as_deref(), Some("Landed Earth"));
+    assert_eq!(
+        v.status.as_ref().unwrap().text.as_deref(),
+        Some("Landed Earth")
+    );
     assert!(!v.star && !v.surface);
     assert!(v.navmode.is_none());
 
@@ -47,12 +47,31 @@ fn golden_solar_system() {
     assert_eq!(
         keys,
         [
-            "POS", "HEADING", "ALT", "AROT", "RCSMODE", "AFCMODE", "PRPLEVEL", "NAVFREQ", "XPDR",
-            "HOVERHOLD", "GEAR", "AAP", "PSNGR", "PANELCOL", "TANKCONFIG"
+            "POS",
+            "HEADING",
+            "ALT",
+            "AROT",
+            "RCSMODE",
+            "AFCMODE",
+            "PRPLEVEL",
+            "NAVFREQ",
+            "XPDR",
+            "HOVERHOLD",
+            "GEAR",
+            "AAP",
+            "PSNGR",
+            "PANELCOL",
+            "TANKCONFIG"
         ]
     );
-    assert_eq!(v.unknown[0], ("POS".into(), "-80.6825940 28.5969240".into()));
-    assert_eq!(v.unknown[6], ("PRPLEVEL".into(), "0:0.995000 1:1.000000 2:1.000000".into()));
+    assert_eq!(
+        v.unknown[0],
+        ("POS".into(), "-80.6825940 28.5969240".into())
+    );
+    assert_eq!(
+        v.unknown[6],
+        ("PRPLEVEL".into(), "0:0.995000 1:1.000000 2:1.000000".into())
+    );
 
     // Unmodelled top-level blocks kept raw, in order (MFD Left/Right disambiguated by arg).
     let names: Vec<(&str, Option<&str>)> = sc
@@ -117,7 +136,11 @@ fn golden_earth_views() {
 fn parse_file_matches_parse_str() {
     let text = fixture("earth_views.scn");
     let a = scn::parse_str(&text).unwrap();
-    let b = scn::parse_file(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/earth_views.scn")).unwrap();
+    let b = scn::parse_file(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/earth_views.scn"
+    ))
+    .unwrap();
     assert_eq!(a, b);
 }
 
@@ -143,9 +166,10 @@ fn unclosed_block_errors() {
     let e = scn::parse_str("END\n").unwrap_err();
     assert!(matches!(e, ScnError::StrayEnd { line: 1 }), "{e}");
     // duplicate top-level block
-    let e = scn::parse_str("BEGIN_ENVIRONMENT\nEND_ENVIRONMENT\nBEGIN_ENVIRONMENT\nEND_ENVIRONMENT")
-        .map(|_| ())
-        .unwrap_err();
+    let e =
+        scn::parse_str("BEGIN_ENVIRONMENT\nEND_ENVIRONMENT\nBEGIN_ENVIRONMENT\nEND_ENVIRONMENT")
+            .map(|_| ())
+            .unwrap_err();
     assert!(matches!(e, ScnError::Duplicate { .. }), "{e}");
 }
 
@@ -175,7 +199,10 @@ fn keywords_are_case_insensitive() {
     assert_eq!(v.class_name.as_deref(), Some("Base"));
     assert_eq!(v.navmode, Some(2));
     let st = v.status.as_ref().unwrap();
-    assert!(st.fields.iter().any(|(k, val)| k == "base_altitude" && val == "500.0"));
+    assert!(st
+        .fields
+        .iter()
+        .any(|(k, val)| k == "base_altitude" && val == "500.0"));
     let fuel = v.fuel.as_ref().unwrap();
     assert_eq!(fuel.propellant, [(0, 0.5)]);
     assert_eq!(fuel.tanks, [(1, 0.25)]);
@@ -244,12 +271,18 @@ fn direction_attitude_and_navmode_legacy_ship() {
 
 #[test]
 fn calendar_date_string() {
-    let sc = scn::parse_str(
-        "BEGIN_ENVIRONMENT\n Date 08 Feb 2016 07:10:08\nEND_ENVIRONMENT",
-    )
-    .expect("parse");
+    let sc = scn::parse_str("BEGIN_ENVIRONMENT\n Date 08 Feb 2016 07:10:08\nEND_ENVIRONMENT")
+        .expect("parse");
     let m = sc.environment.date.unwrap();
     // cross-checked against obcore's own calendar conversion
-    assert_eq!(m, Mjd::from_calendar_time(2016, 2, 8, 0.0 + (7.0 * 3600.0 + 10.0 * 60.0 + 8.0) / 86400.0));
+    assert_eq!(
+        m,
+        Mjd::from_calendar_time(
+            2016,
+            2,
+            8,
+            0.0 + (7.0 * 3600.0 + 10.0 * 60.0 + 8.0) / 86400.0
+        )
+    );
     assert_eq!(m.to_iso8601(), "2016-02-08T07:10:08Z");
 }

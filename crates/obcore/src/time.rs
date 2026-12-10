@@ -95,7 +95,9 @@ impl Mjd {
             let h: u32 = next(&mut tp, "hour")?;
             let mi: u32 = next(&mut tp, "minute")?;
             let sec: f64 = match tp.next() {
-                Some(x) => x.parse().map_err(|_| TimeError(format!("bad seconds in {t:?}")))?,
+                Some(x) => x
+                    .parse()
+                    .map_err(|_| TimeError(format!("bad seconds in {t:?}")))?,
                 None => 0.0,
             };
             if h > 23 || mi > 59 || !(0.0..=60.0).contains(&sec) {
@@ -157,7 +159,8 @@ fn next<'a, T: std::str::FromStr>(
     let tok = it
         .next()
         .ok_or_else(|| TimeError(format!("missing {what}")))?;
-    tok.parse().map_err(|_| TimeError(format!("bad {what} {tok:?}")))
+    tok.parse()
+        .map_err(|_| TimeError(format!("bad {what} {tok:?}")))
 }
 
 /// Simple parse error type (no external deps).
@@ -218,7 +221,12 @@ mod tests {
         assert_eq!(Mjd::from_calendar(1970, 1, 1), Mjd::UNIX_EPOCH);
         assert_eq!(Mjd(40587.5).to_iso8601(), "1970-01-01T12:00:00Z");
         // leap day
-        assert_eq!(Mjd::from_calendar(2016, 3, 1) - Mjd(0.0) - (Mjd::from_calendar(2016, 2, 28) - Mjd(0.0)), 2.0);
+        assert_eq!(
+            Mjd::from_calendar(2016, 3, 1)
+                - Mjd(0.0)
+                - (Mjd::from_calendar(2016, 2, 28) - Mjd(0.0)),
+            2.0
+        );
         assert_eq!(Mjd::from_calendar(2016, 2, 29), Mjd(57447.0));
     }
 
@@ -232,7 +240,10 @@ mod tests {
         assert_eq!((y, mo, d), (2016, 3, 4));
         // roundtrip within 1 microsecond
         let back = Mjd::parse_iso8601(&iso).unwrap();
-        assert!(((back - m) * 86400e6).abs() < 1.0, "roundtrip {iso}: {back:?} vs {m:?}");
+        assert!(
+            ((back - m) * 86400e6).abs() < 1.0,
+            "roundtrip {iso}: {back:?} vs {m:?}"
+        );
     }
 
     #[test]

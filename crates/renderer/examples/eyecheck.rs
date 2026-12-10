@@ -14,10 +14,7 @@ fn main() {
     let gpu = r.upload_mesh(&mesh);
     let img = r.render_scene(&[(&gpu, ModelTransform::IDENTITY)], [0.02, 0.02, 0.06, 1.0]);
     save_png(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../target/sphere_check.png"
-        ),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sphere_check.png"),
         256,
         256,
         &img,

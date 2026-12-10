@@ -74,14 +74,7 @@ fn kepler_quarter_period_matches_geometry() {
 
 #[test]
 fn state_kepler_roundtrip_elements() {
-    let kep = obcore::KeplerElements::new(
-        1.2e7,
-        0.3,
-        0.9,
-        2.1,
-        1.3,
-        0.7,
-    );
+    let kep = obcore::KeplerElements::new(1.2e7, 0.3, 0.9, 2.1, 1.3, 0.7);
     let s = kepler::propagate(kep, MU_EARTH, 0.0);
     let back = kepler::state_to_kepler(s.pos, s.vel, MU_EARTH);
     assert!(rel(back.a, kep.a) < 1e-9, "a: {} vs {}", back.a, kep.a);
@@ -93,7 +86,11 @@ fn state_kepler_roundtrip_elements() {
     let period = kep.period(MU_EARTH);
     let s1 = kepler::propagate(kep, MU_EARTH, period / 4.0);
     let s2 = kepler::propagate(back, MU_EARTH, period / 4.0);
-    assert!((s1.pos - s2.pos).norm() < 1e-3, "pos drift {} m", (s1.pos - s2.pos).norm());
+    assert!(
+        (s1.pos - s2.pos).norm() < 1e-3,
+        "pos drift {} m",
+        (s1.pos - s2.pos).norm()
+    );
     assert!((s1.vel - s2.vel).norm() < 1e-6);
 }
 

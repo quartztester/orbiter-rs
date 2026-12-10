@@ -69,7 +69,9 @@ impl ParsedAtm {
 /// Parse atm config content from a string.
 pub fn parse_str(src: &str) -> Result<ParsedAtm, BodyError> {
     let mut lines = src.lines().enumerate().peekable();
-    Ok(ParsedAtm { entries: parse_entries(&mut lines, None, 0)? })
+    Ok(ParsedAtm {
+        entries: parse_entries(&mut lines, None, 0)?,
+    })
 }
 
 /// Parse entries until the matching END_ for block `close` (None = file root).
@@ -95,27 +97,44 @@ fn parse_entries(
                 return Err(BodyError::MissingValue { key: head, line });
             }
             let inner = parse_entries(lines, Some(&bname), line)?;
-            out.push(AtmEntry { key: bname, value: AtmValue::Block(inner) });
+            out.push(AtmEntry {
+                key: bname,
+                value: AtmValue::Block(inner),
+            });
         } else if head.starts_with("END_") {
             match close {
                 Some(c) if head == format!("END_{c}").to_ascii_uppercase() => return Ok(out),
-                Some(c) => return Err(BodyError::Unclosed { block: c.to_string(), line: open_line }),
+                Some(c) => {
+                    return Err(BodyError::Unclosed {
+                        block: c.to_string(),
+                        line: open_line,
+                    })
+                }
                 None => return Err(BodyError::StrayEnd { line }),
             }
         } else {
             let value = match toks.as_slice() {
                 [k] => {
-                    out.push(AtmEntry { key: k.to_string(), value: AtmValue::Text(String::new()) });
+                    out.push(AtmEntry {
+                        key: k.to_string(),
+                        value: AtmValue::Text(String::new()),
+                    });
                     continue;
                 }
                 [_, "=", rest @ ..] | [_, rest @ ..] => AtmValue::from_tokens(rest),
                 [] => continue,
             };
-            out.push(AtmEntry { key: toks[0].to_string(), value });
+            out.push(AtmEntry {
+                key: toks[0].to_string(),
+                value,
+            });
         }
     }
     match close {
-        Some(c) => Err(BodyError::Unclosed { block: c.to_string(), line: open_line }),
+        Some(c) => Err(BodyError::Unclosed {
+            block: c.to_string(),
+            line: open_line,
+        }),
         None => Ok(out),
     }
 }

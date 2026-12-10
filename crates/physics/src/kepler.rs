@@ -57,7 +57,11 @@ pub fn state_to_kepler(pos: Vec3, vel: Vec3, mu: f64) -> KeplerElements {
     let node = Vec3::Z.cross(h);
     let node_n = node.norm();
     let equatorial = node_n < 1e-12 * h_norm;
-    let omega_asc = if equatorial { 0.0 } else { node.y.atan2(node.x).rem_euclid(TAU) };
+    let omega_asc = if equatorial {
+        0.0
+    } else {
+        node.y.atan2(node.x).rem_euclid(TAU)
+    };
 
     // In-plane reference direction: periapsis vector, or the node when the
     // orbit is circular; the X axis when both e ~ 0 and orbit is equatorial.

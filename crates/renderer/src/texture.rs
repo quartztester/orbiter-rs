@@ -27,9 +27,7 @@ pub type RgbaImage = image::RgbaImage;
 pub fn load_rgba(path: impl AsRef<Path>) -> Result<RgbaImage, RendererError> {
     let path = path.as_ref();
     image::open(path)
-        .map_err(|e| {
-            RendererError::Image(format!("{}: {e}", path.display()))
-        })
+        .map_err(|e| RendererError::Image(format!("{}: {e}", path.display())))
         .map(|img| img.to_rgba8())
 }
 
@@ -53,9 +51,11 @@ pub struct TextureSet {
 /// Texture file name in `mesh.textures` for this group, or `None` when the
 /// group and its material name no texture. See module docs for precedence.
 pub fn texture_name_for<'a>(mesh: &'a msh::Mesh, group: &msh::MeshGroup) -> Option<&'a str> {
-    let idx = group
-        .texture
-        .or_else(|| mesh.materials.get(group.material?).and_then(|m| m.texture_idx))?;
+    let idx = group.texture.or_else(|| {
+        mesh.materials
+            .get(group.material?)
+            .and_then(|m| m.texture_idx)
+    })?;
     mesh.textures.get(idx)?.as_deref()
 }
 

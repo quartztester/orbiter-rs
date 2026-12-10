@@ -22,7 +22,7 @@
 
 use crate::vsop87;
 use obcore::{Mjd, Vec3};
-use planetary::{Body, PlanetarySystem, sol};
+use planetary::{sol, Body, PlanetarySystem};
 
 /// Sidereal rotation phase [rad] at MJD 51544.5 per body, from the Celbody
 /// configs. Sun has no SidRotOffset line (`Sun.cfg`); 0.0 is used for it.
@@ -68,7 +68,10 @@ impl Ephemeris {
         if body.parent.is_none() {
             return Some(Vec3::ZERO); // star sits at the frame origin
         }
-        if body.parent.map_or(false, |p| !p.eq_ignore_ascii_case("Sun")) {
+        if body
+            .parent
+            .map_or(false, |p| !p.eq_ignore_ascii_case("Sun"))
+        {
             return None; // moon: no VSOP solution
         }
         vsop87::solution(body.name).map(|s| s.heliocentric_m(mjd.0))

@@ -23,8 +23,22 @@ pub struct KeplerElements {
 }
 
 impl KeplerElements {
-    pub const fn new(a: f64, e: f64, i: f64, omega_asc: f64, arg_peri: f64, mean_anom: f64) -> Self {
-        KeplerElements { a, e, i, omega_asc, arg_peri, mean_anom }
+    pub const fn new(
+        a: f64,
+        e: f64,
+        i: f64,
+        omega_asc: f64,
+        arg_peri: f64,
+        mean_anom: f64,
+    ) -> Self {
+        KeplerElements {
+            a,
+            e,
+            i,
+            omega_asc,
+            arg_peri,
+            mean_anom,
+        }
     }
 
     /// Mean motion n = sqrt(mu / a^3) [rad per time-unit of mu].

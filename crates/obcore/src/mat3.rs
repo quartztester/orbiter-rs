@@ -70,21 +70,9 @@ impl Mat3 {
         let t = 1.0 - c;
         let (x, y, z) = (a.x, a.y, a.z);
         Mat3::new(
-            [
-                c + x * x * t,
-                x * y * t - z * s,
-                x * z * t + y * s,
-            ],
-            [
-                y * x * t + z * s,
-                c + y * y * t,
-                y * z * t - x * s,
-            ],
-            [
-                z * x * t - y * s,
-                z * y * t + x * s,
-                c + z * z * t,
-            ],
+            [c + x * x * t, x * y * t - z * s, x * z * t + y * s],
+            [y * x * t + z * s, c + y * y * t, y * z * t - x * s],
+            [z * x * t - y * s, z * y * t + x * s, c + z * z * t],
         )
     }
 
@@ -151,10 +139,10 @@ mod tests {
     use super::*;
 
     fn max_abs_diff(a: Mat3, b: Mat3) -> f64 {
-    (0..3)
-        .flat_map(|i| (0..3).map(move |j| (a.m[i][j] - b.m[i][j]).abs()))
-        .fold(0.0, f64::max)
-}
+        (0..3)
+            .flat_map(|i| (0..3).map(move |j| (a.m[i][j] - b.m[i][j]).abs()))
+            .fold(0.0, f64::max)
+    }
 
     fn assert_m(a: Mat3, b: Mat3, eps: f64) {
         assert!(max_abs_diff(a, b) <= eps, "{a:?} vs {b:?}");
@@ -213,7 +201,10 @@ mod tests {
         assert_v(ry * Vec3::Z, Vec3::X, 1e-12);
         // full turn = identity
         assert_m(
-            Mat3::rotation_about_axis(Vec3::new(1.0, 2.0, -1.0).normalized(), std::f64::consts::TAU),
+            Mat3::rotation_about_axis(
+                Vec3::new(1.0, 2.0, -1.0).normalized(),
+                std::f64::consts::TAU,
+            ),
             Mat3::identity(),
             1e-12,
         );

@@ -15,10 +15,16 @@ pub struct Quat {
 
 impl Quat {
     /// Identity (no rotation).
-    pub const IDENTITY: Quat = Quat { v: Vec3::ZERO, s: 1.0 };
+    pub const IDENTITY: Quat = Quat {
+        v: Vec3::ZERO,
+        s: 1.0,
+    };
 
     pub const fn new(x: f64, y: f64, z: f64, s: f64) -> Self {
-        Quat { v: Vec3::new(x, y, z), s }
+        Quat {
+            v: Vec3::new(x, y, z),
+            s,
+        }
     }
 
     pub fn norm(self) -> f64 {
@@ -27,14 +33,20 @@ impl Quat {
 
     pub fn normalized(self) -> Quat {
         let n = self.norm();
-        Quat { v: self.v * (1.0 / n), s: self.s / n }
+        Quat {
+            v: self.v * (1.0 / n),
+            s: self.s / n,
+        }
     }
 
     /// Rotation by `angle` radians about `axis` (right-hand rule).
     pub fn from_axis_angle(axis: Vec3, angle: f64) -> Quat {
         let a = axis.normalized();
         let (sin_h, cos_h) = ((angle * 0.5).sin(), (angle * 0.5).cos());
-        Quat { v: a * sin_h, s: cos_h }
+        Quat {
+            v: a * sin_h,
+            s: cos_h,
+        }
     }
 
     /// Rotation matrix equivalent (Orbiter `Matrix::Set(Quaternion)`).
@@ -78,11 +90,19 @@ pub struct BodyState {
 
 impl BodyState {
     pub const fn new(pos: Vec3, vel: Vec3) -> Self {
-        BodyState { pos, vel, quat: None }
+        BodyState {
+            pos,
+            vel,
+            quat: None,
+        }
     }
 
     pub const fn with_attitude(pos: Vec3, vel: Vec3, quat: Quat) -> Self {
-        BodyState { pos, vel, quat: Some(quat) }
+        BodyState {
+            pos,
+            vel,
+            quat: Some(quat),
+        }
     }
 
     pub fn speed(self) -> f64 {
@@ -106,7 +126,11 @@ impl BodyState {
 
 impl Default for BodyState {
     fn default() -> Self {
-        BodyState { pos: Vec3::ZERO, vel: Vec3::ZERO, quat: None }
+        BodyState {
+            pos: Vec3::ZERO,
+            vel: Vec3::ZERO,
+            quat: None,
+        }
     }
 }
 
@@ -118,7 +142,7 @@ mod tests {
     fn quat_identity_rotates_nothing() {
         let v = Vec3::new(1.0, 2.0, 3.0);
         let m = Quat::IDENTITY.to_mat3();
-        assert!((( m * v) - v).norm() < 1e-15);
+        assert!(((m * v) - v).norm() < 1e-15);
     }
 
     #[test]

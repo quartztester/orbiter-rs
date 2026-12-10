@@ -10,3 +10,12 @@ msh = { path = "../msh" }
 wgpu = { workspace = true }
 png = { workspace = true }
 image = { workspace = true }
+
+# Per-OS native backends so `cargo check` compiles the d3d12/metal paths on
+# their own OS legs (workspace default stays vulkan+wgsl for linux/lavapipe).
+# wgpu 31 feature for the D3D12 backend is "dx12" (verified via cargo metadata).
+[target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }

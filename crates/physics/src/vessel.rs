@@ -106,7 +106,11 @@ pub struct Primary {
 impl Primary {
     /// From a `planetary` registry entry.
     pub fn from_body(b: &Body) -> Self {
-        Primary { mu: b.mu, radius: b.radius, rot_period: b.rot_period }
+        Primary {
+            mu: b.mu,
+            radius: b.radius,
+            rot_period: b.rot_period,
+        }
     }
 }
 
@@ -118,19 +122,39 @@ pub fn quat_from_rot(m: Mat3) -> Quat {
     let (x, y, z, s) = if tr > 0.0 {
         let s = (1.0 + tr).sqrt() * 0.5;
         let q = 0.25 / s;
-        ((a[2][1] - a[1][2]) * q, (a[0][2] - a[2][0]) * q, (a[1][0] - a[0][1]) * q, s)
+        (
+            (a[2][1] - a[1][2]) * q,
+            (a[0][2] - a[2][0]) * q,
+            (a[1][0] - a[0][1]) * q,
+            s,
+        )
     } else if a[0][0] > a[1][1] && a[0][0] > a[2][2] {
         let x = (1.0 + a[0][0] - a[1][1] - a[2][2]).sqrt() * 0.5;
         let q = 0.25 / x;
-        (x, (a[1][0] + a[0][1]) * q, (a[0][2] + a[2][0]) * q, (a[2][1] - a[1][2]) * q)
+        (
+            x,
+            (a[1][0] + a[0][1]) * q,
+            (a[0][2] + a[2][0]) * q,
+            (a[2][1] - a[1][2]) * q,
+        )
     } else if a[1][1] > a[2][2] {
         let y = (1.0 + a[1][1] - a[0][0] - a[2][2]).sqrt() * 0.5;
         let q = 0.25 / y;
-        ((a[1][0] + a[0][1]) * q, y, (a[2][1] + a[1][2]) * q, (a[0][2] - a[2][0]) * q)
+        (
+            (a[1][0] + a[0][1]) * q,
+            y,
+            (a[2][1] + a[1][2]) * q,
+            (a[0][2] - a[2][0]) * q,
+        )
     } else {
         let z = (1.0 + a[2][2] - a[0][0] - a[1][1]).sqrt() * 0.5;
         let q = 0.25 / z;
-        ((a[0][2] + a[2][0]) * q, (a[2][1] + a[1][2]) * q, z, (a[1][0] - a[0][1]) * q)
+        (
+            (a[0][2] + a[2][0]) * q,
+            (a[2][1] + a[1][2]) * q,
+            z,
+            (a[1][0] - a[0][1]) * q,
+        )
     };
     Quat::new(x, y, z, s).normalized()
 }
@@ -145,7 +169,13 @@ pub fn look_rot(fwd: Vec3, hint: Vec3) -> Mat3 {
     if x.length_sqr() < 1e-24 {
         // hint parallel to fwd: pick any perpendicular axis (smallest |comp|)
         let (ax, ay, az) = (z.x.abs(), z.y.abs(), z.z.abs());
-        let base = if ax <= ay && ax <= az { Vec3::X } else if ay <= az { Vec3::Y } else { Vec3::Z };
+        let base = if ax <= ay && ax <= az {
+            Vec3::X
+        } else if ay <= az {
+            Vec3::Y
+        } else {
+            Vec3::Z
+        };
         x = base - z * z.dot(base);
     }
     let x = x.normalized();
@@ -206,7 +236,11 @@ pub fn ground_contact(
             vel = vel * (1.0 - dv / vt);
         }
     }
-    BodyState { pos, vel, quat: state.quat }
+    BodyState {
+        pos,
+        vel,
+        quat: state.quat,
+    }
 }
 
 /// A flying vessel: config + current mass/fuel + state + burn plan.
@@ -325,8 +359,14 @@ impl VesselSim {
 
     /// Recompute the surface-attached state at the current `t`.
     fn advect_surface(&mut self) {
-        let Some((lat, lon, alt, rot0)) = self.anchor else { return };
-        let omega = if self.primary.rot_period != 0.0 { TAU / self.primary.rot_period } else { 0.0 };
+        let Some((lat, lon, alt, rot0)) = self.anchor else {
+            return;
+        };
+        let omega = if self.primary.rot_period != 0.0 {
+            TAU / self.primary.rot_period
+        } else {
+            0.0
+        };
         let rot = rot0 + omega * self.t;
         let r = self.primary.radius + alt;
         let (sl, cl) = (lat.sin(), lat.cos());
@@ -334,7 +374,11 @@ impl VesselSim {
         let pos = Mat3::rotation_z(rot) * ecef;
         // v = ω ẑ × r  (matches Vessel.cpp:3566 vground at lat: |v|=ω r cos lat)
         let vel = Vec3::new(-omega * pos.y, omega * pos.x, 0.0);
-        self.state = BodyState { pos, vel, quat: self.state.quat };
+        self.state = BodyState {
+            pos,
+            vel,
+            quat: self.state.quat,
+        };
     }
 
     /// Advance one step of `dt` seconds.
@@ -350,13 +394,25 @@ impl VesselSim {
                 let s = self.state;
                 let k1p = s.vel;
                 let k1v = self.accel(self.t, s);
-                let s2 = BodyState { pos: s.pos + k1p * h, vel: s.vel + k1v * h, quat: s.quat };
+                let s2 = BodyState {
+                    pos: s.pos + k1p * h,
+                    vel: s.vel + k1v * h,
+                    quat: s.quat,
+                };
                 let k2p = s2.vel;
                 let k2v = self.accel(self.t + h, s2);
-                let s3 = BodyState { pos: s.pos + k2p * h, vel: s.vel + k2v * h, quat: s.quat };
+                let s3 = BodyState {
+                    pos: s.pos + k2p * h,
+                    vel: s.vel + k2v * h,
+                    quat: s.quat,
+                };
                 let k3p = s3.vel;
                 let k3v = self.accel(self.t + h, s3);
-                let s4 = BodyState { pos: s.pos + k3p * dt, vel: s.vel + k3v * dt, quat: s.quat };
+                let s4 = BodyState {
+                    pos: s.pos + k3p * dt,
+                    vel: s.vel + k3v * dt,
+                    quat: s.quat,
+                };
                 let k4p = s4.vel;
                 let k4v = self.accel(self.t + dt, s4);
                 let s6 = dt / 6.0;
@@ -392,7 +448,11 @@ mod tests {
     use super::*;
 
     fn earth() -> Primary {
-        Primary { mu: 3.986004418e14, radius: 6.37101e6, rot_period: 86164.10132 }
+        Primary {
+            mu: 3.986004418e14,
+            radius: 6.37101e6,
+            rot_period: 86164.10132,
+        }
     }
 
     #[test]
@@ -403,7 +463,10 @@ mod tests {
                 let q = quat_from_rot(m);
                 let back = q.to_mat3();
                 for v in [Vec3::X, Vec3::Y, Vec3::Z] {
-                    assert!(((back * v) - (m * v)).norm() < 1e-12, "axis {axis:?} a {ang}");
+                    assert!(
+                        ((back * v) - (m * v)).norm() < 1e-12,
+                        "axis {axis:?} a {ang}"
+                    );
                 }
             }
         }
@@ -439,32 +502,56 @@ mod tests {
         let out = ground_contact(s, re, 1.0, 0.0, 3.986004418e14);
         assert!((out.pos.norm() - re).abs() < 1e-6, "clamped to radius");
         assert!(out.vel.x.abs() < 1e-9, "radial velocity cancelled");
-        assert!((out.vel.y - 100.0).abs() < 1e-9, "tangential retained (friction off)");
+        assert!(
+            (out.vel.y - 100.0).abs() < 1e-9,
+            "tangential retained (friction off)"
+        );
         // above ground = untouched
         let high = BodyState::new(Vec3::new(re + 100.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0));
         assert_eq!(ground_contact(high, re, 1.0, 0.5, 1.0).pos, high.pos);
         // friction bleeds tangential speed
         let out = ground_contact(s, re, 1.0, 0.5, 3.986004418e14);
-        assert!(out.vel.y < 100.0 - 4.0 && out.vel.y > 100.0 - 6.0, "mu g dt ≈ 4.87 m/s");
+        assert!(
+            out.vel.y < 100.0 - 4.0 && out.vel.y > 100.0 - 6.0,
+            "mu g dt ≈ 4.87 m/s"
+        );
     }
 
     #[test]
     fn tsiolkovsky_mass_flow_matches_dv() {
-        let cfg = VesselConfig { mass: 10_000.0, fuel_mass: 1_000.0, thrust_n: 10_000.0, isp_s: 300.0, ..Default::default() };
-        let mut sim = VesselSim::orbital(cfg, earth(), BodyState::new(Vec3::new(7.0e6, 0.0, 0.0), Vec3::ZERO));
+        let cfg = VesselConfig {
+            mass: 10_000.0,
+            fuel_mass: 1_000.0,
+            thrust_n: 10_000.0,
+            isp_s: 300.0,
+            ..Default::default()
+        };
+        let mut sim = VesselSim::orbital(
+            cfg,
+            earth(),
+            BodyState::new(Vec3::new(7.0e6, 0.0, 0.0), Vec3::ZERO),
+        );
         sim.set_burn(0.0, 100.0, BurnDir::Prograde);
         // 100 s at 10 kN -> mdot = 10000/(300*9.80665) = 3.396 kg/s -> 339.6 kg
         for _ in 0..100 {
             sim.step(1.0);
         }
         let mdot = 10_000.0 / (300.0 * G0);
-        assert!((sim.fuel - (1_000.0 - 100.0 * mdot)).abs() < 1e-6, "fuel {}", sim.fuel);
+        assert!(
+            (sim.fuel - (1_000.0 - 100.0 * mdot)).abs() < 1e-6,
+            "fuel {}",
+            sim.fuel
+        );
         let dv_expected = 300.0 * G0 * (10_000.0 / sim.mass()).ln();
         assert!((sim.delta_v_used() - dv_expected).abs() < 1e-9);
         // far above the ground and unbound checks irrelevant: fuel exhaustion
         let mut sim2 = sim;
         sim2.fuel = 0.0;
-        assert_eq!(sim2.thrust_accel(0.0, sim2.state), Vec3::ZERO, "no thrust on empty");
+        assert_eq!(
+            sim2.thrust_accel(0.0, sim2.state),
+            Vec3::ZERO,
+            "no thrust on empty"
+        );
     }
 
     #[test]
@@ -474,7 +561,11 @@ mod tests {
         let sim = VesselSim::landed(cfg, earth(), 0.0, 0.0, 0.0, 0.0);
         assert!((sim.state.pos.norm() - 6.37101e6).abs() < 1e-6);
         let v_eq = std::f64::consts::TAU * 6.37101e6 / 86164.10132;
-        assert!((sim.state.vel.norm() - v_eq).abs() < 1e-6, "|v| {}", sim.state.vel.norm());
+        assert!(
+            (sim.state.vel.norm() - v_eq).abs() < 1e-6,
+            "|v| {}",
+            sim.state.vel.norm()
+        );
         // one sidereal day later: radius and ground speed unchanged
         let mut sim = sim;
         for _ in 0..200 {

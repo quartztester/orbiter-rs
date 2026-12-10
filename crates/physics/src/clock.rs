@@ -29,7 +29,9 @@ impl SimTime {
 
     /// `advance` as an expression.
     pub const fn advanced(&self, secs: f64) -> SimTime {
-        SimTime { mjd: Mjd(self.mjd.0 + secs / SECONDS_PER_DAY) }
+        SimTime {
+            mjd: Mjd(self.mjd.0 + secs / SECONDS_PER_DAY),
+        }
     }
 
     /// Elapsed seconds from `earlier` to `self`.
@@ -39,7 +41,9 @@ impl SimTime {
 
     /// Whole MJD day at or before now (wrap to midnight).
     pub fn floor_day(self) -> SimTime {
-        SimTime { mjd: self.mjd.floor_day() }
+        SimTime {
+            mjd: self.mjd.floor_day(),
+        }
     }
 
     /// Seconds into the current UTC day, wrapped to `[0, 86400)`.

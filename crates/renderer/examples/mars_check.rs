@@ -5,7 +5,7 @@
 //! D3D9 client — so a UV sphere must be built in code for texture checks.)
 use msh::{Mesh, MeshGroup, Vertex};
 use obcore::Vec3;
-use renderer::{load_rgba, save_png, DrawItem, MESH_COLOR, ModelTransform, Renderer, TextureSet};
+use renderer::{load_rgba, save_png, DrawItem, ModelTransform, Renderer, TextureSet, MESH_COLOR};
 
 fn uv_sphere(stacks: usize, slices: usize) -> Mesh {
     let mut vertices = Vec::new();
@@ -66,10 +66,7 @@ fn main() {
         [0.02, 0.02, 0.06, 1.0],
     );
     save_png(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../target/mars_check.png"
-        ),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/mars_check.png"),
         256,
         256,
         &img,

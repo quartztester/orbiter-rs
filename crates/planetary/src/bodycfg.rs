@@ -69,11 +69,14 @@ impl BodyDef {
     /// Assign a recognised typed key; return false when unrecognised.
     fn set_typed(&mut self, key_upper: &str, value: &str, line: usize) -> Result<bool, BodyError> {
         let num = |k: &str| -> Result<f64, BodyError> {
-            value.trim().parse::<f64>().map_err(|_| BodyError::BadNumber {
-                key: k.to_string(),
-                line,
-                value: value.trim().to_string(),
-            })
+            value
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| BodyError::BadNumber {
+                    key: k.to_string(),
+                    line,
+                    value: value.trim().to_string(),
+                })
         };
         let ok = match key_upper {
             "RADIUS" => self.radius = Some(num("Radius")?),
@@ -97,7 +100,7 @@ impl BodyDef {
 pub fn parse_str(src: &str) -> Result<Vec<BodyDef>, BodyError> {
     enum State {
         Top,
-        Body(BodyDef, usize),                             // body, opening line
+        Body(BodyDef, usize), // body, opening line
         Nested(BodyDef, usize, String, Vec<(String, String)>, usize), // owner, owner-open line, block, entries, block-open line
     }
 
@@ -155,9 +158,7 @@ pub fn parse_str(src: &str) -> Result<Vec<BodyDef>, BodyError> {
                 }
                 State::Top => return Err(BodyError::StrayEnd { line }),
                 // END_ that matches nothing open below it
-                State::Body(..) | State::Nested(..) => {
-                    return Err(BodyError::StrayEnd { line })
-                }
+                State::Body(..) | State::Nested(..) => return Err(BodyError::StrayEnd { line }),
             };
         } else {
             // plain `Key [=] tokens…`
@@ -185,8 +186,14 @@ pub fn parse_str(src: &str) -> Result<Vec<BodyDef>, BodyError> {
 
     match state {
         State::Top => Ok(bodies),
-        State::Body(b, open) => Err(BodyError::Unclosed { block: b.name, line: open }),
-        State::Nested(_, _, b, _, open) => Err(BodyError::Unclosed { block: b, line: open }),
+        State::Body(b, open) => Err(BodyError::Unclosed {
+            block: b.name,
+            line: open,
+        }),
+        State::Nested(_, _, b, _, open) => Err(BodyError::Unclosed {
+            block: b,
+            line: open,
+        }),
     }
 }
 

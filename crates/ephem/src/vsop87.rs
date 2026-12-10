@@ -38,9 +38,9 @@ impl Term {
 }
 
 pub use crate::vsop87_data::{
-    EARTH_B, EARTH_L, EARTH_R, JUPITER_B, JUPITER_L, JUPITER_R, MARS_B, MARS_L, MARS_R,
-    MERCURY_B, MERCURY_L, MERCURY_R, NEPTUNE_B, NEPTUNE_L, NEPTUNE_R, SATURN_B, SATURN_L,
-    SATURN_R, URANUS_B, URANUS_L, URANUS_R, VENUS_B, VENUS_L, VENUS_R,
+    EARTH_B, EARTH_L, EARTH_R, JUPITER_B, JUPITER_L, JUPITER_R, MARS_B, MARS_L, MARS_R, MERCURY_B,
+    MERCURY_L, MERCURY_R, NEPTUNE_B, NEPTUNE_L, NEPTUNE_R, SATURN_B, SATURN_L, SATURN_R, URANUS_B,
+    URANUS_L, URANUS_R, VENUS_B, VENUS_L, VENUS_R,
 };
 
 /// MJD of epoch J2000.0 (Vsop87.cpp:143 `mjd2000`). The shipped
@@ -105,14 +105,46 @@ impl VsopSolution {
 pub fn solution(name: &str) -> Option<VsopSolution> {
     let n = name.to_ascii_lowercase();
     let s = match n.as_str() {
-        "mercury" => VsopSolution { l: &MERCURY_L, b: &MERCURY_B, r: &MERCURY_R },
-        "venus" => VsopSolution { l: &VENUS_L, b: &VENUS_B, r: &VENUS_R },
-        "earth" => VsopSolution { l: &EARTH_L, b: &EARTH_B, r: &EARTH_R },
-        "mars" => VsopSolution { l: &MARS_L, b: &MARS_B, r: &MARS_R },
-        "jupiter" => VsopSolution { l: &JUPITER_L, b: &JUPITER_B, r: &JUPITER_R },
-        "saturn" => VsopSolution { l: &SATURN_L, b: &SATURN_B, r: &SATURN_R },
-        "uranus" => VsopSolution { l: &URANUS_L, b: &URANUS_B, r: &URANUS_R },
-        "neptune" => VsopSolution { l: &NEPTUNE_L, b: &NEPTUNE_B, r: &NEPTUNE_R },
+        "mercury" => VsopSolution {
+            l: &MERCURY_L,
+            b: &MERCURY_B,
+            r: &MERCURY_R,
+        },
+        "venus" => VsopSolution {
+            l: &VENUS_L,
+            b: &VENUS_B,
+            r: &VENUS_R,
+        },
+        "earth" => VsopSolution {
+            l: &EARTH_L,
+            b: &EARTH_B,
+            r: &EARTH_R,
+        },
+        "mars" => VsopSolution {
+            l: &MARS_L,
+            b: &MARS_B,
+            r: &MARS_R,
+        },
+        "jupiter" => VsopSolution {
+            l: &JUPITER_L,
+            b: &JUPITER_B,
+            r: &JUPITER_R,
+        },
+        "saturn" => VsopSolution {
+            l: &SATURN_L,
+            b: &SATURN_B,
+            r: &SATURN_R,
+        },
+        "uranus" => VsopSolution {
+            l: &URANUS_L,
+            b: &URANUS_B,
+            r: &URANUS_R,
+        },
+        "neptune" => VsopSolution {
+            l: &NEPTUNE_L,
+            b: &NEPTUNE_B,
+            r: &NEPTUNE_R,
+        },
         _ => return None,
     };
     Some(s)

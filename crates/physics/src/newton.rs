@@ -59,7 +59,12 @@ pub fn step(state: BodyState, dt: f64, sources: &[GravitySource]) -> BodyState {
 
 /// Integrate `state` over `duration` s using `ceil(duration/step_dt)`
 /// uniform RK4 steps of at most `step_dt`.
-pub fn advance(state: BodyState, duration: f64, step_dt: f64, sources: &[GravitySource]) -> BodyState {
+pub fn advance(
+    state: BodyState,
+    duration: f64,
+    step_dt: f64,
+    sources: &[GravitySource],
+) -> BodyState {
     let n = (duration / step_dt).ceil() as u64;
     let dt = duration / n as f64;
     let mut s = state;

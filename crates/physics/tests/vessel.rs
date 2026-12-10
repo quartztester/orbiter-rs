@@ -10,7 +10,11 @@ const R_EARTH: f64 = 6.37101e6;
 const AU: f64 = 1.495978707e11;
 
 fn earth_primary() -> vessel::Primary {
-    vessel::Primary { mu: MU_EARTH, radius: R_EARTH, rot_period: 86164.10132 }
+    vessel::Primary {
+        mu: MU_EARTH,
+        radius: R_EARTH,
+        rot_period: 86164.10132,
+    }
 }
 
 // --- (a) circular LEO 700 km + 60 s prograde burn -> a grows by ~2a²vΔv/μ ----
@@ -46,7 +50,10 @@ fn prograde_burn_60s_raises_semi_major_axis() {
     let a_kep = kepler::state_to_kepler(s.pos, s.vel, MU_EARTH).a;
     // independent vis-viva a from the same state
     let a_vv = 1.0 / (2.0 / s.distance() - s.vel.length_sqr() / MU_EARTH);
-    assert!(((a_kep - a_vv) / a_vv).abs() < 1e-9, "a_kep {a_kep} vs a_vv {a_vv}");
+    assert!(
+        ((a_kep - a_vv) / a_vv).abs() < 1e-9,
+        "a_kep {a_kep} vs a_vv {a_vv}"
+    );
 
     // analytic first-order growth for a tangential burn on a circular orbit
     let a_exp = r0 + 2.0 * r0 * r0 * v0 * dv / MU_EARTH;
@@ -75,7 +82,10 @@ fn landed_equatorial_vessel_rides_rotation() {
     // equatorial ground speed: 2π R / 86164.10132 ≈ 464.6 m/s (registry day
     // is 86164.10132 s; task quotes 86164.0905 -> 465.1 m/s)
     let speed = s.vel.norm();
-    assert!(speed > 440.0 && speed < 490.0, "equatorial inertial speed {speed}");
+    assert!(
+        speed > 440.0 && speed < 490.0,
+        "equatorial inertial speed {speed}"
+    );
     // relative to the planet centre the speed is constant and radius too
     assert!((s.distance() - R_EARTH).abs() < 1e-6);
 
@@ -93,20 +103,34 @@ fn landed_equatorial_vessel_rides_rotation() {
     for _ in 0..360 {
         sim.step(60.0);
         max_drift = max_drift.max((sim.state.distance() - r0).abs());
-        assert!((sim.state.vel.norm() - speed).abs() < 1e-6, "ground speed drift");
+        assert!(
+            (sim.state.vel.norm() - speed).abs() < 1e-6,
+            "ground speed drift"
+        );
     }
     assert!(max_drift < 1e-3, "radius drift over 6 h: {max_drift} m");
 
     // bridge over the golden fixture: GL-01S Landed Earth at KSC lat 28.6 —
     // now a rotating surface state, not a static +X point
-    let path = format!("{}/../../tests/fixtures/solar_system.scn", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/../../tests/fixtures/solar_system.scn",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let sc = scn::parse_file(&path).unwrap();
     let states = bridge::initial_states(&sc, &eph.system, &mjd);
     let (_, gl) = states.iter().find(|(n, _)| n == "GL-01S").unwrap();
     let v_ksc = std::f64::consts::TAU * R_EARTH * 28.5969240f64.to_radians().cos() / 86164.10132;
-    assert!((gl.vel.norm() - v_ksc).abs() < 1.0, "GL-01S ground speed {} vs {v_ksc}", gl.vel.norm());
+    assert!(
+        (gl.vel.norm() - v_ksc).abs() < 1.0,
+        "GL-01S ground speed {} vs {v_ksc}",
+        gl.vel.norm()
+    );
     // old shortcut put it at (R+ALT, 0, 0); lat 28.6 deg puts z = R sin(lat)
-    assert!(gl.pos.z.abs() > 1e6, "still the static +X point: {:?}", gl.pos);
+    assert!(
+        gl.pos.z.abs() > 1e6,
+        "still the static +X point: {:?}",
+        gl.pos
+    );
 }
 
 // --- (c) dropped vessel: comes to rest AT the radius, no sink, no bounce -----
@@ -114,7 +138,8 @@ fn landed_equatorial_vessel_rides_rotation() {
 #[test]
 fn dropped_vessel_lands_and_rests_at_radius() {
     let start = BodyState::new(Vec3::new(R_EARTH + 100.0, 0.0, 0.0), Vec3::ZERO);
-    let mut sim = vessel::VesselSim::orbital(vessel::VesselConfig::default(), earth_primary(), start);
+    let mut sim =
+        vessel::VesselSim::orbital(vessel::VesselConfig::default(), earth_primary(), start);
     let dt = 0.5;
     let mut first_contact = None;
     let mut min_r = f64::MAX;
@@ -138,7 +163,11 @@ fn dropped_vessel_lands_and_rests_at_radius() {
         "bounced off the ground: peak {max_r_after_contact}"
     );
     let s = sim.state;
-    assert!((s.distance() - R_EARTH).abs() < 1e-3, "rest radius {}", s.distance());
+    assert!(
+        (s.distance() - R_EARTH).abs() < 1e-3,
+        "rest radius {}",
+        s.distance()
+    );
     assert!(s.vel.norm() < 1e-9, "still moving: {}", s.vel.norm());
 }
 
@@ -153,11 +182,17 @@ fn bridge_earth_heliocentric_matches_horizons() {
     // 1.003185088558 AU (live query 2026-12-10, legend-verified 'r' column).
     // Crate (canonical epoch) gives 1.0032002 -> +1.5e-5 AU = 2.3e3 km.
     let r_au = s.pos.norm() / AU;
-    assert!((r_au - 1.0031851).abs() < 1e-4, "r = {r_au} AU vs 1.0031851 AU");
+    assert!(
+        (r_au - 1.0031851).abs() < 1e-4,
+        "r = {r_au} AU vs 1.0031851 AU"
+    );
     // sanity on the finite-difference velocity: Earth moves at ~30 km/s
     let v = s.vel.norm();
     assert!(v > 2.8e4 && v < 3.1e4, "Earth orbital speed {v} m/s");
     // velocity is finite-diff consistent: |v| ≈ 2πa/T for near-circular Earth
     let expect = 2.0 * std::f64::consts::PI * s.pos.norm() / (365.256 * 86400.0);
-    assert!((v / expect - 1.0).abs() < 0.03, "fd velocity vs circular estimate");
+    assert!(
+        (v / expect - 1.0).abs() < 0.03,
+        "fd velocity vs circular estimate"
+    );
 }
