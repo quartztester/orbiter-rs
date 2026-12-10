@@ -4,9 +4,10 @@ members = ["crates/*"]
 
 # Shared dependencies for all workspace crates (add as needed; obcore needs none).
 [workspace.dependencies]
+wgpu = { version = "31", default-features = false, features = ["vulkan", "wgsl"] }
+png = "0.18"
 
 [workspace.package]
 license = "AGPL-3.0-or-later"
 edition = "2021"
-
 

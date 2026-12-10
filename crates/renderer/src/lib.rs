@@ -1,0 +1,559 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
+//! renderer — wgpu render layer: upload `msh::Mesh` to the GPU, shade it with
+//! a single directional light + ambient, render offscreen, read back RGBA and
+//! save PNG. Designed for headless CI (Vulkan backend; lavapipe works).
+
+#![forbid(unsafe_code)]
+
+pub mod camera;
+
+use camera::{perspective, Mat4};
+use obcore::{Mat3, Vec3};
+use std::fmt;
+
+const SHADER: &str = include_str!("shader.wgsl");
+
+/// Flat albedo every mesh is shaded with (no texture sampling yet).
+pub const MESH_COLOR: [f32; 4] = [0.80, 0.80, 0.82, 1.0];
+/// Direction toward the light (unit vector, precomputed normalize of (-0.35, 0.40, 0.85)).
+pub const LIGHT_DIR: [f32; 3] = [-0.34912827, 0.39900373, 0.84788294];
+pub const AMBIENT: [f32; 3] = [0.15, 0.15, 0.17];
+
+const FOV_Y: f32 = 45.0_f32.to_radians();
+const NEAR: f32 = 0.05;
+const FAR: f32 = 5000.0;
+const DEFAULT_EYE_Z: f64 = 2.2;
+const COPY_ALIGN: usize = 256; // wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
+
+#[derive(Debug)]
+pub enum RendererError {
+    NoAdapter(String),
+    Device(String),
+    Readback(String),
+    Io(std::io::Error),
+}
+
+impl fmt::Display for RendererError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RendererError::NoAdapter(m) => write!(f, "no compatible GPU adapter: {m}"),
+            RendererError::Device(m) => write!(f, "device request failed: {m}"),
+            RendererError::Readback(m) => write!(f, "readback failed: {m}"),
+            RendererError::Io(e) => write!(f, "io error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for RendererError {}
+
+impl From<std::io::Error> for RendererError {
+    fn from(e: std::io::Error) -> Self {
+        RendererError::Io(e)
+    }
+}
+
+/// Per-mesh transform: model rotation (obcore Mat3) plus translation.
+#[derive(Clone, Copy, Debug)]
+pub struct ModelTransform {
+    pub rotation: Mat3,
+    pub translation: Vec3,
+}
+
+impl ModelTransform {
+    pub const IDENTITY: ModelTransform = ModelTransform {
+        rotation: Mat3::IDENTITY,
+        translation: Vec3::ZERO,
+    };
+
+    pub fn new(rotation: Mat3, translation: Vec3) -> Self {
+        ModelTransform {
+            rotation,
+            translation,
+        }
+    }
+}
+
+impl Default for ModelTransform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// Vertex layout shared with `shader.wgsl`: pos f32x3, norm f32x3, uv f32x2.
+const VERTEX_STRIDE: u64 = 8 * 4;
+
+fn push_vertex(out: &mut Vec<u8>, pos: Vec3, norm: Vec3, uv: (f32, f32)) {
+    for v in [
+        pos.x as f32,
+        pos.y as f32,
+        pos.z as f32,
+        norm.x as f32,
+        norm.y as f32,
+        norm.z as f32,
+        uv.0,
+        uv.1,
+    ] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// A mesh uploaded to the GPU: one merged vertex buffer + one merged index
+/// buffer (groups without indices get auto-generated sequential ones).
+pub struct GpuMesh {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    vertex_count: u32,
+    index_count: u32,
+}
+
+impl GpuMesh {
+    pub fn vertex_count(&self) -> u32 {
+        self.vertex_count
+    }
+    pub fn index_count(&self) -> u32 {
+        self.index_count
+    }
+}
+
+/// Offscreen renderer: fixed color (RGBA8) + depth target, one lit-shading
+/// pipeline. The camera looks down -Z at the origin; see [`Renderer::set_camera`].
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    width: u32,
+    height: u32,
+    adapter_name: String,
+    pipeline: wgpu::RenderPipeline,
+    mesh_bgl: wgpu::BindGroupLayout,
+    frame_buffer: wgpu::Buffer,
+    frame_bind_group: wgpu::BindGroup,
+    color_texture: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    eye: Vec3,
+}
+
+impl Renderer {
+    /// Headless renderer forcing the Vulkan backend (deterministic: software
+    /// lavapipe works wherever a Vulkan ICD is installed). No surface is created.
+    pub fn headless(width: u32, height: u32) -> Result<Renderer, RendererError> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .map_err(|e| RendererError::NoAdapter(e.to_string()))?;
+        let info = adapter.get_info();
+        let adapter_name = format!("{} [{:?}]", info.name, info.backend);
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("orbiter-renderer"),
+            required_features: adapter.features(),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .map_err(|e| RendererError::Device(e.to_string()))?;
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("orbiter-lit"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+
+        let frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("frame"),
+            entries: &[uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT)],
+        });
+        let mesh_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mesh"),
+            entries: &[uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT)],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("orbiter"),
+            bind_group_layouts: &[Some(&frame_bgl), Some(&mesh_bgl)],
+            immediate_size: 0,
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("orbiter"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: VERTEX_STRIDE,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 12,
+                            shader_location: 1,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 24,
+                            shader_location: 2,
+                        },
+                    ],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None, // msh winding is not guaranteed
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let color_texture = make_texture(
+            &device,
+            "color",
+            width,
+            height,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC,
+        );
+        let depth_texture = make_texture(
+            &device,
+            "depth",
+            width,
+            height,
+            wgpu::TextureFormat::Depth32Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame"),
+            size: 160, // view(64) + proj(64) + light_dir(16) + ambient(16)
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame"),
+            layout: &frame_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_buffer.as_entire_binding(),
+            }],
+        });
+
+        Ok(Renderer {
+            device,
+            queue,
+            width,
+            height,
+            adapter_name,
+            pipeline,
+            mesh_bgl,
+            frame_buffer,
+            frame_bind_group,
+            color_texture,
+            color_view,
+            depth_view,
+            eye: Vec3::new(0.0, 0.0, DEFAULT_EYE_Z),
+        })
+    }
+
+    /// Name/backend of the adapter actually chosen (report from tests).
+    pub fn adapter_name(&self) -> &str {
+        &self.adapter_name
+    }
+
+    /// Move the camera; it always looks at the origin with up = +Y.
+    pub fn set_camera(&mut self, eye: Vec3) {
+        self.eye = eye;
+    }
+
+    /// Upload an `msh::Mesh`: all groups merged into one vertex buffer; groups
+    /// without indices get sequential ones. Returns the GPU-side mesh.
+    pub fn upload_mesh(&self, mesh: &msh::Mesh) -> GpuMesh {
+        let mut verts = Vec::new();
+        let mut idx: Vec<u32> = Vec::new();
+        let mut base = 0u32;
+        for g in &mesh.groups {
+            for v in &g.vertices {
+                push_vertex(&mut verts, v.pos, v.norm, v.uv);
+            }
+            let n = g.vertices.len() as u32;
+            if g.indices.is_empty() {
+                idx.extend((0..n).map(|i| base + i));
+            } else {
+                idx.extend(g.indices.iter().flat_map(|t| t.map(|i| base + i as u32)));
+            }
+            base += n;
+        }
+
+        let vertex_buffer = self.make_buffer("vertices", &verts, wgpu::BufferUsages::VERTEX);
+        let idx_bytes: Vec<u8> = idx.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let index_buffer = self.make_buffer(
+            "indices",
+            &idx_bytes,
+            wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        );
+        GpuMesh {
+            vertex_buffer,
+            index_buffer,
+            vertex_count: (verts.len() as u64 / VERTEX_STRIDE) as u32,
+            index_count: idx.len() as u32,
+        }
+    }
+
+    /// Render the items offscreen and return RGBA8 pixels (row-major, top-left
+    /// origin) of size `width * height * 4`.
+    pub fn render_scene(
+        &mut self,
+        items: &[(&GpuMesh, ModelTransform)],
+        clear_color: [f32; 4],
+    ) -> Vec<u8> {
+        let view = camera::view_matrix(self.eye, Vec3::ZERO, Vec3::Y);
+        let proj = perspective(FOV_Y, self.width as f32 / self.height as f32, NEAR, FAR);
+        let mut u = Vec::with_capacity(40);
+        view.write_cols(&mut u);
+        proj.write_cols(&mut u);
+        u.extend_from_slice(&[LIGHT_DIR[0], LIGHT_DIR[1], LIGHT_DIR[2], 0.0]);
+        u.extend_from_slice(&[AMBIENT[0], AMBIENT[1], AMBIENT[2], 1.0]);
+        let frame_bytes: Vec<u8> = u.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.queue.write_buffer(&self.frame_buffer, 0, &frame_bytes);
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("scene"),
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: clear_color[0] as f64,
+                            g: clear_color[1] as f64,
+                            b: clear_color[2] as f64,
+                            a: clear_color[3] as f64,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            for (mesh, t) in items {
+                if mesh.vertex_count == 0 {
+                    continue;
+                }
+                let mut m = Vec::with_capacity(20);
+                Mat4::from_rot_trans(t.rotation, t.translation).write_cols(&mut m);
+                m.extend_from_slice(&MESH_COLOR);
+                let bytes: Vec<u8> = m.iter().flat_map(|v| v.to_le_bytes()).collect();
+                let uniform = self.make_buffer("mesh uniform", &bytes, wgpu::BufferUsages::UNIFORM);
+                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("mesh"),
+                    layout: &self.mesh_bgl,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    }],
+                });
+                pass.set_bind_group(1, &bind, &[]);
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                if mesh.index_count > 0 {
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                } else {
+                    pass.draw(0..mesh.vertex_count, 0..1);
+                }
+            }
+        }
+
+        let bpr = ((self.width as usize * 4) + COPY_ALIGN - 1) / COPY_ALIGN * COPY_ALIGN;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staging"),
+            size: (bpr * self.height as usize) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.color_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bpr as u32),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        let padded = self.read_back(&staging).expect("GPU readback");
+        let stride = self.width as usize * 4;
+        let mut out = vec![0u8; stride * self.height as usize];
+        for y in 0..self.height as usize {
+            out[y * stride..(y + 1) * stride].copy_from_slice(&padded[y * bpr..y * bpr + stride]);
+        }
+        out
+    }
+
+    fn read_back(&self, staging: &wgpu::Buffer) -> Result<Vec<u8>, RendererError> {
+        use std::sync::mpsc::TryRecvError;
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        for _ in 0..1000 {
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            match rx.try_recv() {
+                Ok(Ok(())) => break,
+                Ok(Err(e)) => return Err(RendererError::Readback(e.to_string())),
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => {
+                    return Err(RendererError::Readback("map callback lost".into()))
+                }
+            }
+        }
+        let mapped = staging
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| RendererError::Readback(e.to_string()))?;
+        let out = mapped.to_vec();
+        drop(mapped);
+        staging.unmap();
+        Ok(out)
+    }
+
+    fn make_buffer(&self, label: &str, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: data.len().max(4) as u64,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buf, 0, data);
+        buf
+    }
+}
+
+fn uniform_entry(visible: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: visible,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn make_texture(
+    device: &wgpu::Device,
+    label: &str,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// Write RGBA8 pixels as a PNG file (via the tiny pure-Rust `png` crate).
+pub fn save_png(
+    path: impl AsRef<std::path::Path>,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), RendererError> {
+    let file = std::fs::File::create(path)?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .map_err(|e| RendererError::Io(std::io::Error::other(e)))?
+        .write_image_data(rgba)
+        .map_err(|e| RendererError::Io(std::io::Error::other(e)))?;
+    Ok(())
+}
+
+/// Minimal executor for wgpu's native futures (they resolve inline on the
+/// Vulkan backend; no external event loop exists headless).
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake};
+    struct Spin;
+    impl Wake for Spin {
+        fn wake(self: Arc<Self>) {}
+    }
+    let waker = Arc::new(Spin).into();
+    let mut cx = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(v) = future.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::yield_now();
+    }
+}
