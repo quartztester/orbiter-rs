@@ -16,3 +16,4 @@ scn = { path = "../scn" }
 msh = { path = "../msh" }
 planetary = { path = "../planetary" }
 physics = { path = "../physics" }
+renderer = { path = "../renderer" }

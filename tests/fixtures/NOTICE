@@ -9,6 +9,9 @@ Config/GC/Earth.atm.cfg (orbiter-ref master, commit 10e3067); this snapshot
 ships atmosphere rendering configs under Config/GC/ instead of the legacy
 Config/CSphere/*.atm.cfg.
 
+stripes.dds is a byte-identical copy of upstream Textures/generic/stripes.dds
+(64x64 DXT1/BC1, 2176 bytes), used as the renderer texture fixture.
+
 body_sample.cfg is NOT an upstream file: it is a synthetic legacy Body.cfg
 (Orbiter 2016 BEGIN_BODY syntax) whose values are transcribed from upstream
 Celbody cfg constants (source lines cited in the file). It becomes golden

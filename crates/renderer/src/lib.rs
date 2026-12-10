@@ -7,6 +7,9 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+pub mod texture;
+
+pub use texture::{load_rgba, GpuTexture, RgbaImage, TextureSet};
 
 use camera::{perspective, Mat4};
 use obcore::{Mat3, Vec3};
@@ -32,6 +35,7 @@ pub enum RendererError {
     Device(String),
     Readback(String),
     Io(std::io::Error),
+    Image(String),
 }
 
 impl fmt::Display for RendererError {
@@ -41,6 +45,7 @@ impl fmt::Display for RendererError {
             RendererError::Device(m) => write!(f, "device request failed: {m}"),
             RendererError::Readback(m) => write!(f, "readback failed: {m}"),
             RendererError::Io(e) => write!(f, "io error: {e}"),
+            RendererError::Image(m) => write!(f, "image decode failed: {m}"),
         }
     }
 }
@@ -80,6 +85,16 @@ impl Default for ModelTransform {
     }
 }
 
+/// One textured scene item for [`Renderer::render_items`].
+pub struct DrawItem<'a> {
+    pub mesh: &'a GpuMesh,
+    pub transform: ModelTransform,
+    /// Material albedo, multiplied with the sampled texture rgb (task T8).
+    pub albedo: [f32; 4],
+    /// Textures resolved for this mesh; `None` = default white everywhere.
+    pub textures: Option<&'a TextureSet>,
+}
+
 /// Vertex layout shared with `shader.wgsl`: pos f32x3, norm f32x3, uv f32x2.
 const VERTEX_STRIDE: u64 = 8 * 4;
 
@@ -105,6 +120,9 @@ pub struct GpuMesh {
     index_buffer: wgpu::Buffer,
     vertex_count: u32,
     index_count: u32,
+    /// `(index_start, index_count)` per source `Mesh::groups` entry, so each
+    /// group can be drawn with its own texture.
+    group_ranges: Vec<(u32, u32)>,
 }
 
 impl GpuMesh {
@@ -126,6 +144,8 @@ pub struct Renderer {
     adapter_name: String,
     pipeline: wgpu::RenderPipeline,
     mesh_bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    default_texture: GpuTexture,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
     color_texture: wgpu::Texture,
@@ -165,7 +185,34 @@ impl Renderer {
         });
         let mesh_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mesh"),
-            entries: &[uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT)],
+            entries: &[
+                uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("albedo"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("orbiter"),
@@ -266,6 +313,42 @@ impl Renderer {
             }],
         });
 
+        let default_texture = {
+            let white = [255u8, 255, 255, 255];
+            let tex = make_texture(
+                &device,
+                "white",
+                1,
+                1,
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            );
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &white,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: None,
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            GpuTexture {
+                texture: tex,
+                view,
+            }
+        };
+
         Ok(Renderer {
             device,
             queue,
@@ -274,6 +357,8 @@ impl Renderer {
             adapter_name,
             pipeline,
             mesh_bgl,
+            sampler,
+            default_texture,
             frame_buffer,
             frame_bind_group,
             color_texture,
@@ -298,8 +383,10 @@ impl Renderer {
     pub fn upload_mesh(&self, mesh: &msh::Mesh) -> GpuMesh {
         let mut verts = Vec::new();
         let mut idx: Vec<u32> = Vec::new();
+        let mut group_ranges = Vec::with_capacity(mesh.groups.len());
         let mut base = 0u32;
         for g in &mesh.groups {
+            let start = idx.len() as u32;
             for v in &g.vertices {
                 push_vertex(&mut verts, v.pos, v.norm, v.uv);
             }
@@ -309,6 +396,7 @@ impl Renderer {
             } else {
                 idx.extend(g.indices.iter().flat_map(|t| t.map(|i| base + i as u32)));
             }
+            group_ranges.push((start, idx.len() as u32 - start));
             base += n;
         }
 
@@ -324,14 +412,35 @@ impl Renderer {
             index_buffer,
             vertex_count: (verts.len() as u64 / VERTEX_STRIDE) as u32,
             index_count: idx.len() as u32,
+            group_ranges,
         }
     }
 
     /// Render the items offscreen and return RGBA8 pixels (row-major, top-left
-    /// origin) of size `width * height * 4`.
+    /// origin) of size `width * height * 4`. Flat albedo, default white texture.
     pub fn render_scene(
         &mut self,
         items: &[(&GpuMesh, ModelTransform)],
+        clear_color: [f32; 4],
+    ) -> Vec<u8> {
+        let textured: Vec<DrawItem> = items
+            .iter()
+            .map(|(mesh, transform)| DrawItem {
+                mesh,
+                transform: *transform,
+                albedo: MESH_COLOR,
+                textures: None,
+            })
+            .collect();
+        self.render_items(&textured, clear_color)
+    }
+
+    /// Textured render pass: each draw carries the model uniform plus the
+    /// group's albedo texture and the shared sampler (1x1 white when the
+    /// group has no texture). One draw call per mesh group.
+    pub fn render_items(
+        &mut self,
+        items: &[DrawItem],
         clear_color: [f32; 4],
     ) -> Vec<u8> {
         let view = camera::view_matrix(self.eye, Vec3::ZERO, Vec3::Y);
@@ -376,30 +485,50 @@ impl Renderer {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            for (mesh, t) in items {
+            for item in items {
+                let mesh = item.mesh;
                 if mesh.vertex_count == 0 {
                     continue;
                 }
                 let mut m = Vec::with_capacity(20);
-                Mat4::from_rot_trans(t.rotation, t.translation).write_cols(&mut m);
-                m.extend_from_slice(&MESH_COLOR);
+                Mat4::from_rot_trans(item.transform.rotation, item.transform.translation)
+                    .write_cols(&mut m);
+                m.extend_from_slice(&item.albedo);
                 let bytes: Vec<u8> = m.iter().flat_map(|v| v.to_le_bytes()).collect();
                 let uniform = self.make_buffer("mesh uniform", &bytes, wgpu::BufferUsages::UNIFORM);
-                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("mesh"),
-                    layout: &self.mesh_bgl,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform.as_entire_binding(),
-                    }],
-                });
-                pass.set_bind_group(1, &bind, &[]);
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                if mesh.index_count > 0 {
-                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-                } else {
-                    pass.draw(0..mesh.vertex_count, 0..1);
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                for (gi, &(start, len)) in mesh.group_ranges.iter().enumerate() {
+                    if len == 0 {
+                        continue;
+                    }
+                    let tex = match item.textures {
+                        Some(ts) => match ts.group_texture.get(gi).copied().flatten() {
+                            Some(i) => &ts.textures[i],
+                            None => &self.default_texture,
+                        },
+                        None => &self.default_texture,
+                    };
+                    let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("mesh"),
+                        layout: &self.mesh_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: uniform.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(&tex.view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                            },
+                        ],
+                    });
+                    pass.set_bind_group(1, &bind, &[]);
+                    pass.draw_indexed(start..start + len, 0, 0..1);
                 }
             }
         }

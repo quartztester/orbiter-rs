@@ -115,6 +115,38 @@ fn help_exits_zero() {
 }
 
 #[test]
+fn render_msh_writes_textured_png() {
+    let out = std::env::temp_dir().join("orbiter_cli_render_msh.png");
+    let _ = std::fs::remove_file(&out);
+    let (code, stdout, stderr) = run(&[
+        "render-msh",
+        &fixture("D3D9Sphere.msh").to_str().unwrap(),
+        "--texture",
+        &fixture("stripes.dds").to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    let bytes = std::fs::read(&out).unwrap_or_default();
+    let _ = std::fs::remove_file(&out);
+    assert_eq!(code, 0, "exit nonzero. stderr: {stderr} stdout: {stdout}");
+    assert!(stdout.contains("RENDERED"), "no result line: {stdout}");
+    assert_eq!(
+        &bytes[..8.min(bytes.len())],
+        b"\x89PNG\r\n\x1a\n",
+        "bad png magic ({} bytes)",
+        bytes.len()
+    );
+}
+
+#[test]
+fn render_msh_requires_out() {
+    let (code, _stdout, stderr) =
+        run(&["render-msh", &fixture("D3D9Sphere.msh").to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("--out"), "expected --out error: {stderr}");
+}
+
+#[test]
 fn info_resolves_mesh_refs() {
     let root = std::env::var("ORBITER_REF")
         .map(PathBuf::from)

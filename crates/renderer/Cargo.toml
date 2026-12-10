@@ -9,3 +9,4 @@ obcore = { path = "../obcore" }
 msh = { path = "../msh" }
 wgpu = { workspace = true }
 png = { workspace = true }
+image = { workspace = true }

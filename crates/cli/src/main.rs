@@ -8,6 +8,8 @@
 //! - `simulate <file.scn> [--dt N] [--steps N]` — bridge initial states,
 //!   RK4-step them, print start/end state per vessel + final MJD.
 //! - `bodies` — list the built-in Sol registry.
+//! - `render-msh <file.msh> --out out.png [--texture f.dds] [--width N --height N]`
+//!   — offscreen lit+textured PNG of one mesh (T8).
 //! - `help`   — usage.
 
 use obcore::{BodyState, Vec3};
@@ -31,6 +33,7 @@ fn main() {
         Some("info") => cmd_info(&args[1..]),
         Some("simulate") => cmd_simulate(&args[1..]),
         Some("bodies") => cmd_bodies(),
+        Some("render-msh") => cmd_render_msh(&args[1..]),
         Some("help") | Some("-h") | Some("--help") => {
             usage();
             0
@@ -52,6 +55,8 @@ fn usage() {
          \x20 info     <file.scn> [--dt/--steps ignored]  describe a scenario\n\
          \x20 simulate <file.scn> [--dt N] [--steps N]   RK4-propagate vessels (default dt=100 steps=360)\n\
          \x20 bodies                                      list the Sol body registry\n\
+         \x20 render-msh <file.msh> --out out.png [--texture <dds/png>] [--width N] [--height N]\n\
+         \x20                                              offscreen lit+textured render (default 128x128)\n\
          \x20 help                                        this text"
     );
 }
@@ -308,6 +313,130 @@ fn print_state(label: &str, s: &BodyState) {
         "{label}: pos = ({:.1}, {:.1}, {:.1}) m   vel = ({:.3}, {:.3}, {:.3}) m/s",
         s.pos.x, s.pos.y, s.pos.z, s.vel.x, s.vel.y, s.vel.z
     );
+}
+
+/// Hand-rolled parse for `render-msh`: `<file> --out X [--texture T]
+/// [--width N] [--height N]`.
+struct RenderOpts {
+    path: String,
+    out: String,
+    texture: Option<String>,
+    width: u32,
+    height: u32,
+}
+
+fn parse_render_opts(args: &[String]) -> Result<RenderOpts, ()> {
+    let Some(path) = args.first() else {
+        eprintln!("error: render-msh needs a .msh path");
+        return Err(());
+    };
+    let mut opts = RenderOpts {
+        path: path.clone(),
+        out: String::new(),
+        texture: None,
+        width: 128,
+        height: 128,
+    };
+    let mut i = 1;
+    while i < args.len() {
+        let (flag, val) = (args[i].as_str(), args.get(i + 1).cloned());
+        let Some(v) = val else {
+            eprintln!("error: {flag} needs a value");
+            return Err(());
+        };
+        match flag {
+            "--out" => opts.out = v,
+            "--texture" => opts.texture = Some(v),
+            "--width" | "--height" => match v.parse::<u32>() {
+                Ok(n) if n > 0 && n <= 4096 => {
+                    if flag == "--width" {
+                        opts.width = n
+                    } else {
+                        opts.height = n
+                    }
+                }
+                _ => {
+                    eprintln!("error: {flag} must be 1..=4096, got {v:?}");
+                    return Err(());
+                }
+            },
+            other => {
+                eprintln!("error: unknown option {other:?}");
+                return Err(());
+            }
+        }
+        i += 2;
+    }
+    if opts.out.is_empty() {
+        eprintln!("error: render-msh needs --out out.png");
+        return Err(());
+    }
+    Ok(opts)
+}
+
+fn cmd_render_msh(args: &[String]) -> i32 {
+    let Ok(opts) = parse_render_opts(args) else {
+        return 1;
+    };
+    let mesh = match msh::parse_file(&opts.path) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let mut r = match renderer::Renderer::headless(opts.width, opts.height) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    println!("ADAPTER: {}", r.adapter_name());
+    let gpu = r.upload_mesh(&mesh);
+    // --texture overrides every group; otherwise the mesh's own TEXTURES
+    // table is resolved under <ORBITER_REF>/Textures (missing -> white).
+    let textures = match &opts.texture {
+        Some(t) => match renderer::load_rgba(t) {
+            Ok(img) => {
+                let mut set = renderer::TextureSet {
+                    textures: Vec::new(),
+                    group_texture: vec![None; mesh.groups.len()],
+                };
+                set.textures.push(r.upload_image(&img));
+                for g in &mut set.group_texture {
+                    *g = Some(0);
+                }
+                set
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 1;
+            }
+        },
+        None => r.load_mesh_textured(&mesh, ref_root().join("Textures")),
+    };
+    let item = renderer::DrawItem {
+        mesh: &gpu,
+        transform: renderer::ModelTransform::IDENTITY,
+        albedo: renderer::MESH_COLOR,
+        textures: Some(&textures),
+    };
+    let img = r.render_items(&[item], [0.01, 0.01, 0.02, 1.0]);
+    if let Err(e) = renderer::save_png(&opts.out, opts.width, opts.height, &img) {
+        eprintln!("error: {e}");
+        return 1;
+    }
+    println!(
+        "RENDERED {} ({} groups, {} textures) -> {} {}x{}",
+        opts.path,
+        mesh.groups.len(),
+        textures.textures.len(),
+        opts.out,
+        opts.width,
+        opts.height
+    );
+    0
 }
 
 fn cmd_bodies() -> i32 {
