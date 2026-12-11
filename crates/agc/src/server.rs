@@ -92,6 +92,12 @@ impl AgcServer {
             match self.listener.accept() {
                 Ok((stream, addr)) => {
                     eprintln!("[agc] client connected {}", addr);
+                    // Windows hands accepted sockets the listener's
+                    // non-blocking mode (POSIX does not); sessions must be
+                    // blocking or every read_line returns WouldBlock.
+                    if stream.set_nonblocking(false).is_err() {
+                        continue;
+                    }
                     let end = session(
                         &mut sim,
                         stream,
