@@ -546,11 +546,20 @@ fn render_scenario_cli_and_unknown_class_warning() {
         "512",
     ]);
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    // Wheel resolves ONLY when the upstream asset tree is present (CI has no
+    // ref copy -> every class lands in the unresolved list). Gate the local
+    // negation on the same root the binary scans; the always-true assertion
+    // (code-loaded meshes stay unresolved) holds in every environment.
+    let ref_root = std::path::PathBuf::from(
+        std::env::var("ORBITER_REF").unwrap_or_else(|_| "/root/workspace/orbiter-ref".into()),
+    );
+    let wheel_resolvable = ref_root.join("Config/Vessels/Wheel.cfg").exists()
+        && ref_root.join("Meshes/Wheel.msh").exists();
     assert!(
         stderr.contains("unresolved CLASSNAME(s)")
             && stderr.contains("DeltaGlider")
             && stderr.contains("ShuttleA")
-            && !stderr.replace("ShuttleA", "").contains("Wheel"),
+            && (!wheel_resolvable || !stderr.replace("ShuttleA", "").contains("Wheel")),
         "unresolved-class warning missing in stderr:\n{stderr}"
     );
     assert!(
