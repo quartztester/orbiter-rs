@@ -23,6 +23,11 @@
 use obcore::Vec3;
 use renderer::{save_png, Renderer, SolarSystemScene};
 
+/// Debug/vision artifacts must not hardcode /tmp (absent on Windows runners).
+fn artifact(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(name)
+}
+
 fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures")
@@ -151,13 +156,7 @@ fn t24_textured_vessel_headlines() {
     let items = renderer::scenario_items(&scene, &models, &eph, &mjd, &sc, &view, H, Some(30.0));
     renderer::apply_view(&mut r, &view);
     let img = r.render_items(&items, [0.0, 0.0, 0.0, 1.0]);
-    save_png(
-        std::path::Path::new("/tmp/t24_iss_earthcam.png"),
-        W,
-        H,
-        &img,
-    )
-    .expect("save");
+    save_png(&artifact("t24_iss_earthcam.png"), W, H, &img).expect("save");
     let sel = silhouette(&img_a, &img);
     let after = distinct_q(&img, &sel, 3);
     let after_q4 = distinct_q(&img, &sel, 4);
@@ -186,13 +185,7 @@ fn t24_textured_vessel_headlines() {
         transparent: false,
     };
     let img_old = r.render_items(&[old_item], [0.0, 0.0, 0.0, 1.0]);
-    save_png(
-        std::path::Path::new("/tmp/t24_iss_flat_baseline.png"),
-        W,
-        H,
-        &img_old,
-    )
-    .expect("save baseline");
+    save_png(&artifact("t24_iss_flat_baseline.png"), W, H, &img_old).expect("save baseline");
     let sel_old = silhouette(&img_a, &img_old);
     let before = distinct_q(&img_old, &sel_old, 3);
     let before_q4 = distinct_q(&img_old, &sel_old, 4);
@@ -262,13 +255,7 @@ fn t24_textured_vessel_headlines() {
         45f64.to_radians() as f32,
     );
     let img = r.render_items(&items, [0.0, 0.0, 0.0, 1.0]);
-    save_png(
-        std::path::Path::new("/tmp/t24_vessel_closeup.png"),
-        CW,
-        CH,
-        &img,
-    )
-    .expect("save");
+    save_png(&artifact("t24_vessel_closeup.png"), CW, CH, &img).expect("save");
     // silhouette vs the black clear colour
     let black = vec![0u8; (CW as usize * CH as usize) * 4];
     let sel = silhouette(&black, &img);

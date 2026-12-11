@@ -33,12 +33,15 @@ const CLEAR_EPOCH: &str = "2016-04-14T16:00Z";
 /// Fixture rendered BEFORE the T24 pipeline change (examples/t24_baseline.rs,
 /// flags n/a): per-adapter sha256 of the 1280x720 RGBA byte stream.
 const PRE_T24_SHA256: &[(&str, &str)] = &[
+    // Exact adapter names only: byte-identity does NOT hold across mesa/WARP
+    // builds, so substring keys silently asserted cross-machine equality
+    // (CI llvmpipe != local llvmpipe, rings_clouds failure on 8f70e7b).
     (
-        "nvidia",
+        "nvidia geforce gtx 1060 3gb [vulkan]",
         "a6f749cb32fc7440d22bf14681673ed6b46824e375b082a4f56073ee2340ce45",
     ),
     (
-        "llvmpipe",
+        "llvmpipe (llvm 15.0.6, 256 bits) [vulkan]",
         "f834f2859b1eba3651abc900d3839f6202cd09640eea5d67fd922ecc107cdf90",
     ),
 ];
@@ -62,6 +65,13 @@ fn assets_dir() -> std::path::PathBuf {
         .unwrap_or_else(|_| {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures/planetary")
         })
+}
+
+/// Debug/vision artifacts must not hardcode /tmp (absent on Windows runners).
+fn artifact(name: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(name);
+    eprintln!("artifact: {}", p.display());
+    p
 }
 
 fn headless_or_skip(w: u32, h: u32) -> Option<Renderer> {
@@ -307,7 +317,7 @@ fn rings_and_clouds() {
     apply_view(&mut r, &view);
     let img_on = r.render_items(&on_items, [0.0, 0.0, 0.0, 1.0]);
     drop(on_items);
-    renderer::save_png("/tmp/t24_system.png", W, H, &img_on).expect("save");
+    renderer::save_png(&artifact("t24_system.png"), W, H, &img_on).expect("save");
     let count_lit = |img: &[u8]| -> usize {
         let mut n = 0;
         for y in 0..H {
@@ -354,7 +364,7 @@ fn rings_and_clouds() {
     apply_view(&mut r, &view);
     let img_on = r.render_items(&items, [0.0, 0.0, 0.0, 1.0]);
     drop(items);
-    renderer::save_png("/tmp/t24_earth.png", W, H, &img_on).expect("save");
+    renderer::save_png(&artifact("t24_earth.png"), W, H, &img_on).expect("save");
     let earth_center = project(eph.heliocentric("Earth", &mjd).unwrap(), &view, W, H);
     let cloud_px = |img: &[u8]| -> usize {
         img.chunks_exact(4)
@@ -424,10 +434,10 @@ fn rings_and_clouds() {
     apply_view(&mut r, &view);
     let b = r.render_items(&items, [0.0, 0.0, 0.0, 1.0]);
     assert_eq!(a, b, "opaque path not deterministic across renders");
-    std::fs::write("/tmp/t24_opaque_regression.rgba", &a).expect("write debug artifact");
+    std::fs::write(artifact("t24_opaque_regression.rgba"), &a).expect("write debug artifact");
     let hex = sha256(&a);
     let adapter = r.adapter_name().to_lowercase();
-    let known = PRE_T24_SHA256.iter().find(|(key, _)| adapter.contains(key));
+    let known = PRE_T24_SHA256.iter().find(|(key, _)| adapter == *key);
     match known {
         Some((_, want)) => assert_eq!(
             hex, *want,
