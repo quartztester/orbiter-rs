@@ -170,6 +170,26 @@ pub fn key_action(key: &PhysicalKey) -> Option<KeyAction> {
     })
 }
 
+/// Join sims whose scenario records carry DOCKINFO into rigid pairs (T30).
+/// Shared by the windowed init path; kept free-standing so the app's
+/// integration tests can prove docking survives into F9 saves (the CLI had
+/// this wiring from T30; the app silently lacked it and lost docks on save).
+pub fn wire_docks(sims: &mut [(String, physics::VesselSim)], scenario: &scn::Scenario) {
+    for pair in physics::bridge::dock_links(scenario) {
+        let child = sims.iter().position(|(n, _)| *n == pair.vessel);
+        let parent = sims.iter().position(|(n, _)| *n == pair.partner);
+        if let (Some(c), Some(p)) = (child, parent) {
+            if c == p {
+                continue;
+            }
+            let psim = sims[p].1.clone();
+            sims[c]
+                .1
+                .dock_to(&psim, &pair.partner, &pair.own_port, &pair.partner_port);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // egui paint pass (workspace wgpu 31; see module docs for why hand-rolled)
 // ---------------------------------------------------------------------------
@@ -1173,7 +1193,7 @@ impl ApplicationHandler for App {
             let mut hud = Hud::new(summary);
             // Bridge-seed one flight sim per simulatable vessel (T20b HUD).
             let focus_body = physics::bridge::focus_body(&scenario);
-            let sims: Vec<(String, physics::VesselSim)> =
+            let mut sims: Vec<(String, physics::VesselSim)> =
                 physics::bridge::initial_states(&scenario, &eph.system, &mjd)
                     .into_iter()
                     .filter_map(|(vname, st)| {
@@ -1188,6 +1208,10 @@ impl ApplicationHandler for App {
                         Some((vname, sim))
                     })
                     .collect();
+            // T30 wiring for the app path: scenario DOCKINFO joins vessels
+            // into a rigid pair (previously only the CLI docked — the app's
+            // "docked" pair drifted apart and F9 saves lost the dock).
+            wire_docks(&mut sims, &scenario);
             if let CameraTarget::Vessel(n) = &target {
                 hud.focused = Some(n.clone());
             }

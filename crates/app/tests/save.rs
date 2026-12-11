@@ -200,3 +200,29 @@ fn save_default_dir_is_scenario_dir() {
     assert!(saved.to_string_lossy().contains("myworld_saved_"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// T30-app-gap regression: the windowed init wires DOCKINFO through
+/// `wire_docks` before the first step. Prove the full chain headless:
+/// wire -> is_docked -> F9 save text carries DOCKINFO -> reload re-docks.
+/// Before this wiring the app's "docked" pair drifted apart and every
+/// F9 save silently lost the dock (found by interactive Xvfb acceptance).
+#[test]
+fn wire_docks_survives_into_f9_save() {
+    let (scenario, path, mjd, mut sims) = build_iss_sims();
+    app::app::wire_docks(&mut sims, &scenario);
+    assert!(
+        sims.iter().any(|(_, s)| s.is_docked()),
+        "fixture pair must dock after wiring"
+    );
+    let dir = temp_scratch("dock");
+    let saved = save_scenario(&scenario, &path, &sims, mjd, None, Some(&dir)).expect("save ok");
+    let text = std::fs::read_to_string(&saved).expect("read saved");
+    assert!(text.contains("DOCKINFO"), "F9 save must persist the dock");
+    let reload = dir.join("reload.scn");
+    std::fs::copy(&saved, &reload).expect("copy");
+    let scn2 = scn::parse_file(&reload).expect("reload parses");
+    assert!(
+        scn2.vessels.iter().any(|v| v.dock_info.is_some()),
+        "reloaded scn must carry dock_info"
+    );
+}
