@@ -116,3 +116,74 @@ fn hud_lines_are_exact_for_upstream_iss_fixture() {
     h.speed_km_s = None;
     assert_eq!(h.lines()[2], "alt - km | vel - km/s | warp 64x");
 }
+
+/// T25: exact orbit HUD line + MFD v0 block strings, built from the bridge
+/// ISS state through `physics::orbital::kepler_elements` (pure data, no
+/// window, no GPU).
+#[test]
+fn orbit_line_and_mfd_block_are_exact() {
+    let sc = scn::parse_file(fixture("upstream_iss.scn")).expect("fixture parses");
+    let eph = ephem::Ephemeris::new();
+    let s = hud::summarize("iss", &sc, &eph);
+    let focus = s.focus.clone().expect("ISS fixture declares a focus ship");
+    let mjd = sc.environment.date.unwrap_or(obcore::Mjd::new(51545.0));
+    let states = physics::bridge::initial_states(&sc, &eph.system, &mjd);
+    let (name, st) = states.iter().find(|(n, _)| *n == focus).unwrap();
+    let vessel = sc.vessels.iter().find(|v| v.name == *name).unwrap();
+    let base = physics::bridge::primary_body(vessel, physics::bridge::focus_body(&sc).as_deref());
+    let body = eph.body(base).expect("base body in registry");
+    let o = physics::orbital::kepler_elements(st.pos, st.vel, body.mu, body.radius)
+        .expect("ISS is bound");
+    // LEO sanity of the elements themselves
+    assert!(
+        o.periapsis_alt > 3.0e5 && o.apoapsis_alt < 7.0e5 && o.eccentricity < 0.05,
+        "ISS LEO elements: {o:?}"
+    );
+
+    let mut h = Hud::new(s);
+    h.orbit = Some(o);
+    h.focused = Some(focus.clone());
+    h.flight = Some(hud::FlightReadout {
+        alt_m: 0.0,
+        vel_ms: 0.0,
+        throttle_pct: 0.0,
+        mode: "PROGRADE".into(),
+        warp_dt: 1.0,
+        mjd: 51545.0,
+    });
+    h.warp = 4.0;
+    let want = format!(
+        "apo {:.0} km / per {:.0} km  e {:.3}",
+        o.apoapsis_alt / 1.0e3,
+        o.periapsis_alt / 1.0e3,
+        o.eccentricity
+    );
+    let lines = h.lines();
+    assert!(
+        lines.iter().any(|l| *l == want),
+        "orbit line {want:?} missing: {lines:?}"
+    );
+    let m = h.mfd_lines();
+    assert_eq!(m[0], format!("MFD  focus {focus}  |  PROGRADE  |  warp 4x"));
+    assert_eq!(
+        m[1],
+        format!(
+            "a {:.0} km | e {:.4} | T {:.0} s",
+            o.semi_major_axis / 1.0e3,
+            o.eccentricity,
+            o.period
+        )
+    );
+    assert_eq!(
+        m.last().unwrap(),
+        &format!("eps {:.3e} J/kg", o.specific_energy)
+    );
+    assert_eq!(m.len(), 6, "MFD block = header + 4 element lines + eps");
+
+    // No orbit -> placeholder line, header still names focus/mode/warp.
+    let mut h2 = Hud::new(hud::summarize("x", &sc, &eph));
+    h2.focused = Some("Mir".into());
+    let m2 = h2.mfd_lines();
+    assert_eq!(m2[0], "MFD  focus Mir  |  -  |  warp 1x");
+    assert_eq!(m2.last().unwrap(), "orbit: -");
+}

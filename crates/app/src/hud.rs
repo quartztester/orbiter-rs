@@ -46,6 +46,11 @@ pub struct Hud {
     pub warp: f64,
     /// Focus-vessel flight telemetry from `VesselSim` (T20; None = no sim).
     pub flight: Option<FlightReadout>,
+    /// T25 orbit readout: classical elements of the focus vessel's state
+    /// around its primary (`physics::orbital::kepler_elements`, mu/radius
+    /// from `VesselSim::primary` — bridge-seeded from the planetary
+    /// registry). None = no vessel / unbound state.
+    pub orbit: Option<physics::orbital::OrbitalElements>,
 }
 
 /// Keybinding help line painted verbatim (T20 on-screen mapping; vessel
@@ -83,6 +88,7 @@ impl Hud {
             speed_km_s: None,
             warp: 1.0,
             flight: None,
+            orbit: None,
         }
     }
 
@@ -122,7 +128,54 @@ impl Hud {
                 f.throttle_pct, f.mode, f.warp_dt, f.mjd
             ));
         }
+        // T25: orbit apses + eccentricity (appended after the T20 lines so
+        // the pinned lines[0..3] exact-match tests keep their indices).
+        if let Some(o) = &self.orbit {
+            v.push(format!(
+                "apo {:.0} km / per {:.0} km  e {:.3}",
+                o.apoapsis_alt / 1.0e3,
+                o.periapsis_alt / 1.0e3,
+                o.eccentricity
+            ));
+        }
         v.push(KEY_HELP.to_string());
+        v
+    }
+
+    /// T25 MFD v0 text block (bottom-left panel): full element set +
+    /// attitude mode + warp. Pure strings, painted verbatim by app.rs.
+    pub fn mfd_lines(&self) -> Vec<String> {
+        let mode = self.flight.as_ref().map(|f| f.mode.as_str()).unwrap_or("-");
+        let mut v = vec![format!(
+            "MFD  focus {}  |  {}  |  warp {:.0}x",
+            self.focused.as_deref().unwrap_or("-"),
+            mode,
+            self.warp
+        )];
+        match &self.orbit {
+            Some(o) => {
+                v.push(format!(
+                    "a {:.0} km | e {:.4} | T {:.0} s",
+                    o.semi_major_axis / 1.0e3,
+                    o.eccentricity,
+                    o.period
+                ));
+                v.push(format!(
+                    "i {:.2}° | raan {:.2}° | argp {:.2}°",
+                    o.inclination.to_degrees(),
+                    o.raan.to_degrees(),
+                    o.arg_periapsis.to_degrees()
+                ));
+                v.push(format!("nu {:.2}°", o.true_anomaly.to_degrees()));
+                v.push(format!(
+                    "apo {:.0} km | per {:.0} km",
+                    o.apoapsis_alt / 1.0e3,
+                    o.periapsis_alt / 1.0e3
+                ));
+                v.push(format!("eps {:.3e} J/kg", o.specific_energy));
+            }
+            None => v.push("orbit: -".to_string()),
+        }
         v
     }
 }

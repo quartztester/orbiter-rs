@@ -416,18 +416,26 @@ fn rings_and_clouds() {
     drop(r);
 
     // ---- (d) opaque regression vs pre-T24 fixture ------------------------
+    // Env-independent by construction: the recorded bytes exist only for the
+    // VENDORED fixtures. ORBITER_REF swaps the ISS mesh (ProjectAlpha_ISS)
+    // and ORBITER_ASSETS swaps planetary textures — both change the RGBA
+    // stream, so this block ignores both vars (gate failed under ORBITER_REF
+    // export; 2026-12-11 ruling).
+    let vendored_roots = vec![fixture("x").parent().unwrap().to_path_buf()];
+    let vendored_textures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/textures/planetary");
     let mut r = match headless_or_skip(W, H) {
         Some(r) => r,
         None => return,
     };
     let eph = ephem::Ephemeris::new();
-    let mut scene = SolarSystemScene::new(&r, &assets_dir()).expect("textures load");
+    let mut scene = SolarSystemScene::new(&r, &vendored_textures).expect("textures load");
     scene.show_rings = false;
     scene.show_clouds = false;
     let sc = scn::parse_file(fixture("upstream_iss.scn")).expect("fixture parses");
     let mjd = sc.environment.date.unwrap_or(mjd);
     let vessels = sc.vessels;
-    let models = renderer::VesselModels::new(&r, &asset_roots(), &vessels);
+    let models = renderer::VesselModels::new(&r, &vendored_roots, &vessels);
     let (view, items) = iss_earth_scene(&scene, &models, &eph, &mjd);
     apply_view(&mut r, &view);
     let a = r.render_items(&items, [0.0, 0.0, 0.0, 1.0]);

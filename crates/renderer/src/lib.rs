@@ -8,14 +8,15 @@
 
 pub mod bodies;
 pub mod camera;
+pub mod procedural;
 pub mod rings;
 pub mod scenario;
 pub mod surface;
 pub mod texture;
 
 pub use bodies::{
-    apply_view, closeup_view, focus_ok, overview_view, uv_sphere, RenderView, SolarSystemScene, AU,
-    BODY_TEXTURES,
+    apply_view, closeup_view, disc_mesh, focus_ok, overview_view, uv_sphere, RenderView,
+    SolarSystemScene, AU, BODY_TEXTURES,
 };
 pub use rings::{ring_mesh, ring_texture, RING_TEX_WIDTH, SATURN_RING_MAX_R, SATURN_RING_MIN_R};
 pub use scenario::{

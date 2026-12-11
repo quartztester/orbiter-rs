@@ -840,6 +840,18 @@ impl App {
             .map(|(_, s)| s);
         scene.hud.alt_km = sim.map(|s| (s.state.distance() - s.primary.radius) / 1.0e3);
         scene.hud.speed_km_s = sim.map(|s| s.state.speed() / 1.0e3);
+        // T25 orbit readout: mu/radius come off the sim's Primary (the
+        // bridge seeded it from the planetary registry — no extra sol()
+        // lookup needed). Unbound/radial states keep the last None (line
+        // and MFD block just show "-").
+        scene.hud.orbit = sim.and_then(|s| {
+            physics::orbital::kepler_elements(
+                s.state.pos,
+                s.state.vel,
+                s.primary.mu,
+                s.primary.radius,
+            )
+        });
         let target_pos = camera::resolve_target_pos(
             &scene.eph,
             &scene.mjd,
@@ -887,6 +899,7 @@ impl App {
         {
             let raw = egui_state.take_egui_input(&window);
             let lines = scene.hud.lines();
+            let mfd = scene.hud.mfd_lines();
             let mut out = self.egui_ctx.run_ui(raw, |ui| {
                 egui::Panel::top("orbiter-hud").show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -896,11 +909,27 @@ impl App {
                         }
                     });
                 });
+                // T25 MFD v0: ~360x200 element block, bottom-left, always
+                // on together with the HUD (no flag). Same EguiPainter /
+                // capture_with_overlay path, so --capture proves it.
+                egui::Area::new(egui::Id::unique("orbiter-mfd"))
+                    .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(10.0, -10.0))
+                    .default_size([360.0, 200.0])
+                    .show(ui, |ui| {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            for line in &mfd {
+                                ui.label(line);
+                            }
+                        });
+                    });
             });
-            painter.set_textures(renderer.device(), renderer.queue(), &mut out.textures_delta);
             // Font atlas arrives as a delta on the first frame only — both
-            // painters must receive every delta (delta drained by the first
-            // set_textures, so the capture painter gets its own copy).
+            // painters must receive every delta. The capture painter copy
+            // MUST run BEFORE set_textures: set_textures DRAINS the delta
+            // map (epaint 0.38 drop assert), so a post-drain copy loop sees
+            // an empty map and the --capture HUD paints white placeholder
+            // quads (T25 pixel gate; separate from the default_fonts tofu
+            // fix in the workspace Cargo.toml).
             if let Some(cp) = self.capture_painter.as_mut() {
                 for (id, deltas) in out.textures_delta.set.iter() {
                     for d in deltas {
@@ -925,6 +954,7 @@ impl App {
                     }
                 }
             }
+            painter.set_textures(renderer.device(), renderer.queue(), &mut out.textures_delta);
             let primitives = self.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
             if let Some(mut pass) = renderer::Renderer::surface_overlay_pass(&mut frame) {
                 hud_stats = painter.draw(

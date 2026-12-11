@@ -282,6 +282,25 @@ fn liftoff_to_orbit_end_to_end() {
     } else {
         0.0
     };
+    // T25 cross-check on the REAL final T15 state: the orbital:: readout
+    // (used by the HUD/MFD) must agree with state_to_kepler and land
+    // inside this test's own gates (peri > 150 km, apo > 200 km).
+    let oe = physics::orbital::kepler_elements(sim.state.pos, sim.state.vel, EARTH_MU, EARTH_R)
+        .expect("T15 orbit is bound");
+    assert!(
+        (oe.semi_major_axis - k.a).abs() / k.a < 1e-9,
+        "orbital a vs state_to_kepler"
+    );
+    assert!(
+        (oe.eccentricity - k.e).abs() < 1e-12,
+        "orbital e vs state_to_kepler"
+    );
+    assert!((oe.periapsis_alt - peri).abs() < 1e-6 * EARTH_R);
+    assert!((oe.apoapsis_alt - apo).abs() < 1e-6 * EARTH_R);
+    assert!(
+        oe.periapsis_alt > 150e3 && oe.apoapsis_alt > 200e3,
+        "orbital alt gates"
+    );
     // measured numbers (fail-print for the report if gates move)
     println!(
         "RESULT t_end={t_end:.0}s dv={:.0} m/s burn_secs={dv_burn_secs:.0} peri={peri:.0} apo={apo:.0} min_alt={min_alt:.1} maxq={max_q:.0} Pa @ {max_q_alt:.0} m (rho {max_q_rho:.3})",

@@ -232,6 +232,7 @@ fn scenario_earth_and_system_stages() {
     .expect("save");
 
     let mut blobs = 0usize;
+    let mut worst_ratio = 0f32;
     for name in [
         "Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune",
     ] {
@@ -258,6 +259,35 @@ fn scenario_earth_and_system_stages() {
         // but the dot + its AA rim clears 15 lum in a 13x13 window.
         let thresh = 15.0f32;
         let mut cnt = 0usize;
+        // T25 blob anisotropy measure: bounding box of bright pixels in a
+        // WIDE (13 px radius) square window, ratio = max(side)/min(side).
+        // Sphere locator dots under the 167-deg fisheye overview were
+        // radially stretched (measured worst bbox 27x20, ratio 1.35, before
+        // the billboard pass); billboarded discs must read near-circular
+        // (< 1.3). Ratio uses a LOWER threshold (8 vs the 15 blob gate):
+        // the 4-px discs' AA rim sits below 15 and truncating it asymmetrically
+        // (e.g. 4x3) is pixel quantisation, not anisotropy. Background in
+        // the overview is exactly black (sky dome off), so 8 stays pure.
+        const BW: i32 = 13;
+        const RTHRESH: f32 = 8.0;
+        let (mut bx0, mut bx1, mut by0, mut by1) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+        for y in (cy0 - BW)..=(cy0 + BW) {
+            for x in (cx0 - BW)..=(cx0 + BW) {
+                if x < 0 || y < 0 || x >= SW as i32 || y >= SH as i32 {
+                    continue;
+                }
+                let i = ((y as u32 * SW + x as u32) * 4) as usize;
+                if lum(&img[i..i + 4]) >= RTHRESH {
+                    bx0 = bx0.min(x);
+                    bx1 = bx1.max(x);
+                    by0 = by0.min(y);
+                    by1 = by1.max(y);
+                }
+            }
+        }
+        let (bw, bh) = ((bx1 - bx0 + 1) as f32, (by1 - by0 + 1) as f32);
+        let ratio = bw.max(bh) / bw.min(bh);
+        worst_ratio = worst_ratio.max(ratio);
         for y in (cy0 - w)..=(cy0 + w) {
             for x in (cx0 - w)..=(cx0 + w) {
                 if (x - cx0).pow(2) + (y - cy0).pow(2) > w * w {
@@ -272,10 +302,20 @@ fn scenario_earth_and_system_stages() {
                 }
             }
         }
-        eprintln!("{name}: pred=({px:.0},{py:.0}) win_max={win_max:.1} blob_px={cnt}");
+        eprintln!(
+            "{name}: pred=({px:.0},{py:.0}) win_max={win_max:.1} blob_px={cnt} bbox={bw:.0}x{bh:.0} ratio={ratio:.2}"
+        );
         assert!(win_max > 15.0, "{name}: no visible dot (max {win_max})");
         assert!(cnt >= 5, "{name}: blob of {cnt} px < 5");
         blobs += 1;
     }
+    eprintln!("system dots: worst blob w/h ratio {worst_ratio:.2}");
+    // T25 billboard dots: screen-space discs — the floored-sphere fisheye
+    // radial stretch measured 1.35 worst (Neptune corner, 27x20 px bbox)
+    // and must now stay near-circular.
+    assert!(
+        worst_ratio < 1.3,
+        "blob anisotropy {worst_ratio:.2} >= 1.3 — billboard dots broken"
+    );
     assert_eq!(blobs, 8);
 }

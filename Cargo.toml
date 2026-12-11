@@ -27,7 +27,7 @@ image = { version = "0.25", default-features = false, features = ["dds", "png", 
 # M5 UI (winit+egui) for the app crate. egui-wgpu stays out: it pins wgpu 30
 # (workspace is 31) so it cannot share the renderer device — see crates/app.
 winit = "0.30.13"
-egui = "0.38.0"
+egui = { version = "0.38.0", features = ["default_fonts"] } # default = [] in 0.38: no bundled TTFs without default_fonts -> all-glyphs-tofu HUD
 egui-winit = { version = "0.38.0", default-features = false, features = ["clipboard"] }
 
 [workspace.package]

@@ -92,6 +92,67 @@ pub fn uv_sphere(stacks: usize, slices: usize) -> msh::Mesh {
     }
 }
 
+/// T25: 24-segment unit disc (triangle fan) in the local XY plane, for the
+/// billboarded min-dot locators. Positions FLAT — that is the whole point:
+/// a camera-facing disc projects to a screen circle at any off-axis angle,
+/// killing the fisheye radial stretch a floored *sphere* picks up (measured
+/// 27x20 px blob at Neptune, worst w/h ratio 1.35 in the 167° overview).
+/// Normals are a hemisphere cap (`nz = sqrt(1 − r²)`, rim normals radial),
+/// NOT the flat view forward: with a flat normal the per-body sun dir is
+/// nearly perpendicular to the disc in the top-down overview and every dot
+/// would drop to ambient-only — the T13/T16 brightness gates (win_max > 15)
+/// need the sphere dot's sun-side crescent. Hemisphere normals reproduce
+/// the front hemisphere's Lambert shading exactly while positions stay flat.
+/// UV is circular 0..1 (disc centre at 0.5, 0.5).
+pub fn disc_mesh() -> msh::Mesh {
+    const SEGS: usize = 24;
+    let mut vertices = vec![msh::Vertex {
+        pos: Vec3::ZERO,
+        norm: Vec3::Z,
+        uv: (0.5, 0.5),
+    }];
+    for j in 0..=SEGS {
+        let th = std::f64::consts::TAU * j as f64 / SEGS as f64;
+        let (s, c) = (th.sin(), th.cos());
+        vertices.push(msh::Vertex {
+            pos: Vec3::new(c, s, 0.0),
+            norm: Vec3::new(c, s, 0.0), // hemisphere rim: nz = sqrt(1 - r²) = 0
+            uv: (0.5 + 0.5 * c as f32, 0.5 + 0.5 * s as f32),
+        });
+    }
+    let indices: Vec<[u16; 3]> = (0..SEGS as u16).map(|j| [0, j + 1, j + 2]).collect();
+    msh::Mesh {
+        groups: vec![msh::MeshGroup {
+            vertices,
+            indices,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+/// Right-handed camera-facing basis with body +Z along `fwd` and +Y as close
+/// to `up` as possible (disc-billboard rotation; mirrors physics::vessel's
+/// look_rot but lives in the renderer — no physics dependency).
+fn billboard_rot(fwd: Vec3, up: Vec3) -> Mat3 {
+    let z = fwd.normalized();
+    let mut x = up.cross(z);
+    if x.length_sqr() < 1e-24 {
+        // up parallel to fwd: any perpendicular axis works for a disc
+        let base = if z.x.abs() <= z.y.abs() && z.x.abs() <= z.z.abs() {
+            Vec3::X
+        } else if z.y.abs() <= z.z.abs() {
+            Vec3::Y
+        } else {
+            Vec3::Z
+        };
+        x = base - z * z.dot(base);
+    }
+    let x = x.normalized();
+    let y = z.cross(x);
+    Mat3::new([x.x, y.x, z.x], [x.y, y.y, z.y], [x.z, y.z, z.z])
+}
+
 /// Name -> albedo map under `assets/textures/planetary/` (CC-BY, Solar
 /// System Scope — attribution in assets/CREDITS.md, keep it shipped). All 11
 /// planetary maps + sun + starfield load via [`load_rgba`] once each, the
@@ -145,6 +206,8 @@ pub struct RenderView {
 /// plus the T24 Saturn ring annulus + procedural ring texture.
 pub struct SolarSystemScene {
     sphere: GpuMesh,
+    /// T25: camera-facing disc for min-dot locators (see [`disc_mesh`]).
+    disc: GpuMesh,
     /// T24: Saturn ring annulus in Saturn-radius units (scaled per draw).
     ring: GpuMesh,
     ring_set: TextureSet,
@@ -177,6 +240,7 @@ impl SolarSystemScene {
     /// it; build the shared sphere mesh. `asset_dir` = assets/textures/planetary.
     pub fn new(renderer: &Renderer, asset_dir: &std::path::Path) -> Result<Self, RendererError> {
         let sphere = renderer.upload_mesh(&uv_sphere(SPHERE_STACKS, SPHERE_SLICES));
+        let disc = renderer.upload_mesh(&disc_mesh());
         let mut sets = Vec::with_capacity(BODY_TEXTURES.len());
         let mut names = Vec::with_capacity(BODY_TEXTURES.len());
         for (name, file) in BODY_TEXTURES {
@@ -204,6 +268,7 @@ impl SolarSystemScene {
         };
         Ok(SolarSystemScene {
             sphere,
+            disc,
             ring,
             ring_set,
             sets,
@@ -275,6 +340,7 @@ impl SolarSystemScene {
             let is_sun = body.parent.is_none();
             let mut radius = body.radius;
             let true_radius = body.radius; // T24: shells never get the dot floor
+            let mut floored = false;
             if let Some(px) = view.min_dot_px {
                 // Dot floor for PLANETS only — never the sun: at 3 AU the
                 // inner planets sit 20-60 px from the (true-scale, 0.2 px)
@@ -285,14 +351,18 @@ impl SolarSystemScene {
                     // divides by z_view, and off-axis planets sit at depth ~
                     // height while Euclidean dist is ~10x that — using dist
                     // inflated the floored dots ~10x (the T16 cigar).
-                    // shortcut: at >80 deg off-axis the floored dots still
-                    // read ~5x the px floor with mild radial stretch (fisheye
-                    // locator view, positions verified <1 deg); fix with a
-                    // screen-space billboard pass when this view ships.
+                    // T25: floored planets draw as camera-facing discs
+                    // (billboard_rot), which project to a screen CIRCLE at
+                    // any off-axis angle — the old floored *sphere* still
+                    // read ~5x the px floor with radial (fisheye) stretch,
+                    // worst measured w/h 1.35 at Neptune.
                     let fwd = (view.target - view.eye).normalized();
                     let depth = (pos - view.eye).dot(fwd).max(1e-9);
                     let dot = depth * px * tan_half * 2.0 / height;
-                    radius = radius.max(dot);
+                    if dot > radius {
+                        radius = dot;
+                        floored = true;
+                    }
                 }
             }
             // Spin: obliquity about +X, then prime-meridian phase about the
@@ -303,9 +373,18 @@ impl SolarSystemScene {
                 .unwrap_or(Mat3::IDENTITY);
             // REAL sun: per-body light dir, normalize(sun - body) in f64.
             let ldir = (Vec3::ZERO - pos).normalized();
+            // T25: floored locators draw the billboarded disc (normal =
+            // view forward via the hemisphere-cap basis); true-size bodies
+            // keep the spinning textured sphere. Lighting/emissive flags
+            // are unchanged either way.
+            let (mesh, draw_rot) = if floored {
+                (&self.disc, billboard_rot(view.target - view.eye, view.up))
+            } else {
+                (&self.sphere, rot)
+            };
             items.push(DrawItem {
-                mesh: &self.sphere,
-                transform: ModelTransform::scaled(rot, pos * s, radius * s),
+                mesh,
+                transform: ModelTransform::scaled(draw_rot, pos * s, radius * s),
                 albedo: WHITE,
                 textures: Some(ts),
                 light_dir: [ldir.x as f32, ldir.y as f32, ldir.z as f32],
