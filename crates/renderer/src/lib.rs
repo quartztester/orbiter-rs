@@ -197,6 +197,10 @@ pub struct Renderer {
     pub(crate) fov_y: f32,
     /// T20 (additive): `Some` only for [`Renderer::with_surface`].
     pub(crate) surface: Option<surface::SurfaceState>,
+    /// T22 (additive): scene pipeline for the Rgba8Unorm offscreen capture
+    /// target; `Some` only when the primary pipeline targets a different
+    /// (swapchain) format, i.e. surface renderers.
+    pub(crate) offscreen_pipeline: Option<wgpu::RenderPipeline>,
 }
 
 impl Renderer {
@@ -252,6 +256,7 @@ impl Renderer {
             height,
             adapter_name,
             pipeline: core.pipeline,
+            offscreen_pipeline: core.offscreen_pipeline,
             mesh_bgl: core.mesh_bgl,
             sampler: core.sampler,
             default_texture: core.default_texture,
@@ -404,7 +409,10 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipeline);
+            // The offscreen target is Rgba8Unorm on every renderer; on a
+            // surface renderer `pipeline` targets the swapchain format, so
+            // offscreen draws use the dedicated pipeline (same shader).
+            pass.set_pipeline(self.offscreen_pipeline.as_ref().unwrap_or(&self.pipeline));
             self.encode_items(&mut pass, items);
         }
 
@@ -603,6 +611,9 @@ pub(crate) fn request_device(
 /// format; the headless format stays `Rgba8Unorm` and its pixels are unchanged.
 pub(crate) struct Core {
     pub(crate) pipeline: wgpu::RenderPipeline,
+    /// T22: second pipeline (Rgba8Unorm) only when `pipeline` targets a
+    /// different swapchain format; see [`Renderer::offscreen_pipeline`].
+    pub(crate) offscreen_pipeline: Option<wgpu::RenderPipeline>,
     pub(crate) mesh_bgl: wgpu::BindGroupLayout,
     pub(crate) sampler: wgpu::Sampler,
     pub(crate) default_texture: GpuTexture,
@@ -661,62 +672,72 @@ pub(crate) fn make_core(
         immediate_size: 0,
     });
 
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("orbiter"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: VERTEX_STRIDE,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &[
-                    wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32x3,
-                        offset: 0,
-                        shader_location: 0,
-                    },
-                    wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32x3,
-                        offset: 12,
-                        shader_location: 1,
-                    },
-                    wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32x2,
-                        offset: 24,
-                        shader_location: 2,
-                    },
-                ],
-            })],
-        },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            front_face: wgpu::FrontFace::Ccw,
-            cull_mode: None, // msh winding is not guaranteed
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: color_format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
+    // One descriptor, both color formats (T22): surface renderers need a
+    // second pipeline matching the Rgba8Unorm offscreen capture target.
+    let build_pipeline = |fmt: wgpu::TextureFormat| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("orbiter"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: VERTEX_STRIDE,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 12,
+                            shader_location: 1,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 24,
+                            shader_location: 2,
+                        },
+                    ],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None, // msh winding is not guaranteed
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: fmt,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let pipeline = build_pipeline(color_format);
+    let offscreen_pipeline = if color_format == wgpu::TextureFormat::Rgba8Unorm {
+        None
+    } else {
+        Some(build_pipeline(wgpu::TextureFormat::Rgba8Unorm))
+    };
 
     let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("frame"),
@@ -768,6 +789,7 @@ pub(crate) fn make_core(
     let _ = (&shader, &layout);
     Core {
         pipeline,
+        offscreen_pipeline,
         mesh_bgl,
         sampler,
         default_texture,

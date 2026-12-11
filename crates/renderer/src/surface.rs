@@ -157,6 +157,7 @@ impl Renderer {
             height: config.height,
             adapter_name,
             pipeline: core.pipeline.clone(), // headless-format pipeline unused here
+            offscreen_pipeline: core.offscreen_pipeline,
             mesh_bgl: core.mesh_bgl,
             sampler: core.sampler,
             default_texture: core.default_texture,
@@ -346,6 +347,114 @@ impl Renderer {
         // wgpu 31: present lives on the Queue and takes the texture by value.
         self.queue.present(frame.surface_texture);
         Ok(())
+    }
+
+    /// T22 capture: like [`Renderer::surface_capture`] (same offscreen
+    /// COPY_SRC target, same camera/items), but additionally runs `overlay`
+    /// as a second Load-op pass on the offscreen color before read-back —
+    /// that is how `--capture` lands the egui HUD in the PNG: the presented
+    /// swapchain image carries no COPY_SRC usage (WebGPU rule), so the
+    /// frame is re-encoded offscreen with the HUD re-painted through a
+    /// painter built for the offscreen's Rgba8Unorm format. Scene pixels
+    /// match `surface_capture` exactly; the overlay is the only delta.
+    pub fn capture_with_overlay(
+        &mut self,
+        items: &[DrawItem],
+        clear_color: [f32; 4],
+        overlay: impl FnOnce(&mut wgpu::RenderPass, &wgpu::Device, &wgpu::Queue),
+    ) -> Vec<u8> {
+        self.write_frame_uniform();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("capture"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene-capture"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: clear_color[0] as f64,
+                            g: clear_color[1] as f64,
+                            b: clear_color[2] as f64,
+                            a: clear_color[3] as f64,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(self.offscreen_pipeline.as_ref().unwrap_or(&self.pipeline));
+            self.encode_items(&mut pass, items);
+        }
+        {
+            // Same Load-op overlay contract as surface_overlay_pass, just
+            // on the offscreen target (no depth: HUD is untested quads).
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("overlay-capture"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            overlay(&mut pass, &self.device, &self.queue);
+        }
+        let bpr = ((self.width as usize * 4) + crate::COPY_ALIGN - 1) / crate::COPY_ALIGN
+            * crate::COPY_ALIGN;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("capture-staging"),
+            size: (bpr * self.height as usize) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.color_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bpr as u32),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(std::iter::once(encoder.finish()));
+        let padded = self.read_back(&staging).expect("GPU readback");
+        let stride = self.width as usize * 4;
+        let mut out = vec![0u8; stride * self.height as usize];
+        for y in 0..self.height as usize {
+            out[y * stride..(y + 1) * stride].copy_from_slice(&padded[y * bpr..y * bpr + stride]);
+        }
+        out
     }
 
     /// T20 capture: render `items` with the current camera into the

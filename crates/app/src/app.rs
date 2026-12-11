@@ -31,7 +31,8 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 /// Parsed command line:
-/// `orbiter-app [scn] [--vessel NAME] [--width N] [--height N] [--shot OUT.png]`.
+/// `orbiter-app [scn] [--vessel NAME] [--width N] [--height N] [--shot OUT.png]
+/// [--frames N] [--capture OUT.png]`.
 #[derive(Clone, Debug)]
 pub struct Args {
     pub scenario: std::path::PathBuf,
@@ -40,6 +41,11 @@ pub struct Args {
     pub height: u32,
     /// T20b: render one headless frame to this PNG and exit (no window).
     pub shot: Option<std::path::PathBuf>,
+    /// T22: exit (exit 0) after this many real window frames.
+    pub frames: Option<u32>,
+    /// T22: on the last frame, read back the surface frame incl. the egui
+    /// HUD to this PNG (windowed path only; pairs with `--frames`).
+    pub capture: Option<std::path::PathBuf>,
 }
 
 fn repo_fixture(name: &str) -> std::path::PathBuf {
@@ -56,6 +62,8 @@ impl Default for Args {
             width: 1280,
             height: 720,
             shot: None,
+            frames: None,
+            capture: None,
         }
     }
 }
@@ -74,6 +82,14 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
         match flag {
             "--vessel" => a.vessel = Some(next("--vessel")?),
             "--shot" => a.shot = Some(std::path::PathBuf::from(next("--shot")?)),
+            "--capture" => a.capture = Some(std::path::PathBuf::from(next("--capture")?)),
+            "--frames" => {
+                a.frames = Some(
+                    next("--frames")?
+                        .parse()
+                        .map_err(|_| "--frames: bad number")?,
+                )
+            }
             "--width" => {
                 a.width = next("--width")?
                     .parse()
@@ -95,6 +111,10 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
     }
     if a.width == 0 || a.height == 0 {
         return Err("width/height must be > 0".into());
+    }
+    // --capture alone: capture on the first drawn frame.
+    if a.capture.is_some() && a.frames.is_none() {
+        a.frames = Some(1);
     }
     Ok(a)
 }
@@ -344,7 +364,7 @@ impl EguiPainter {
         let white = Self::upload_rgba(
             device,
             queue,
-            &uniform_bgl,
+            &tex_bgl,
             &sampler,
             [1, 1],
             &[255, 255, 255, 255],
@@ -444,13 +464,16 @@ impl EguiPainter {
 
     /// Apply egui's texture delta (whole-texture sets only for the HUD: the
     /// font atlas arrives as one full ColorImage on the first frame).
+    /// Takes `&mut`: epaint 0.38 asserts on drop if deltas were never
+    /// removed from the delta map, so we drain as we apply (egui-wgpu does
+    /// the same).
     fn set_textures(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        delta: &egui::TexturesDelta,
+        delta: &mut egui::TexturesDelta,
     ) {
-        for (id, deltas) in &delta.set {
+        for (id, deltas) in delta.set.drain() {
             for d in deltas {
                 if d.pos.is_some() {
                     continue; // shortcut: HUD never partial-updates; upgrade if it does
@@ -459,7 +482,7 @@ impl EguiPainter {
                 let [w, h] = img.resolution();
                 let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
                 self.textures.insert(
-                    *id,
+                    id,
                     Self::upload_rgba(
                         device,
                         queue,
@@ -471,11 +494,13 @@ impl EguiPainter {
                 );
             }
         }
-        for id in &delta.free {
-            self.textures.remove(id);
+        for id in delta.free.drain() {
+            self.textures.remove(&id);
         }
     }
 
+    /// Paint the tessellated primitives; returns (draw calls, triangles)
+    /// so the T22 capture path can prove HUD presence numerically.
     fn draw(
         &mut self,
         pass: &mut wgpu::RenderPass,
@@ -484,9 +509,10 @@ impl EguiPainter {
         primitives: &[egui::ClippedPrimitive],
         size_px: [u32; 2],
         pixels_per_point: f32,
-    ) {
+    ) -> (usize, usize) {
+        let mut stats = (0usize, 0usize);
         if primitives.is_empty() || size_px[0] == 0 || size_px[1] == 0 {
-            return;
+            return stats;
         }
         let u: [f32; 4] = [size_px[0] as f32, size_px[1] as f32, 0.0, 0.0];
         let bytes: Vec<u8> = u.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -548,7 +574,10 @@ impl EguiPainter {
             pass.set_vertex_buffer(0, vbuf.slice(..));
             pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
+            stats.0 += 1;
+            stats.1 += mesh.indices.len() / 3;
         }
+        stats
     }
 }
 
@@ -636,6 +665,12 @@ pub struct App {
     egui_state: Option<egui_winit::State>,
     egui_ctx: egui::Context,
     painter: Option<EguiPainter>,
+    /// T22: egui pipeline built for the OFFSCREEN capture format
+    /// (Rgba8Unorm), used only to re-paint the HUD into `--capture` PNGs.
+    capture_painter: Option<EguiPainter>,
+    /// T22: frames drawn / per-frame wall ms (for `--frames`/timing report).
+    frame_no: u64,
+    frame_ms: Vec<f64>,
     last: Option<Instant>,
     exit: bool,
 }
@@ -649,6 +684,9 @@ impl App {
             egui_state: None,
             egui_ctx: egui::Context::default(),
             painter: None,
+            capture_painter: None,
+            frame_no: 0,
+            frame_ms: Vec::new(),
             last: None,
             exit: false,
         }
@@ -824,14 +862,11 @@ impl App {
 
         let renderer = &mut scene.renderer;
         renderer.resize_surface(w, h);
-        renderer.set_camera_full(
-            view.eye,
-            view.target,
-            view.up,
-            view.near,
-            view.far,
-            view.fov_y,
-        );
+        // T22 fix: the solar-system items live in scaled space (1/distance);
+        // the camera must go through apply_view (same as `shot`/headless),
+        // not raw-metre set_camera_full — the latter framed empty space and
+        // the window scene rendered black behind the HUD.
+        renderer::apply_view(renderer, &view);
         let Some(mut frame) = (match renderer.begin_surface_frame() {
             Ok(f) => f,
             Err(e) => {
@@ -844,14 +879,15 @@ impl App {
             return;
         };
         renderer.draw_items_on_surface(&mut frame, &items, [0.0, 0.0, 0.0, 1.0]);
-        drop(items);
 
         // egui HUD: raw input -> one pass -> tessellate -> overlay pass.
+        let mut hud_stats = (0usize, 0usize);
+        let mut hud_frame: Option<(Vec<egui::ClippedPrimitive>, f32)> = None;
         if let (Some(egui_state), Some(painter)) = (self.egui_state.as_mut(), self.painter.as_mut())
         {
             let raw = egui_state.take_egui_input(&window);
             let lines = scene.hud.lines();
-            let out = self.egui_ctx.run_ui(raw, |ui| {
+            let mut out = self.egui_ctx.run_ui(raw, |ui| {
                 egui::Panel::top("orbiter-hud").show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for line in &lines {
@@ -861,10 +897,37 @@ impl App {
                     });
                 });
             });
-            painter.set_textures(renderer.device(), renderer.queue(), &out.textures_delta);
+            painter.set_textures(renderer.device(), renderer.queue(), &mut out.textures_delta);
+            // Font atlas arrives as a delta on the first frame only — both
+            // painters must receive every delta (delta drained by the first
+            // set_textures, so the capture painter gets its own copy).
+            if let Some(cp) = self.capture_painter.as_mut() {
+                for (id, deltas) in out.textures_delta.set.iter() {
+                    for d in deltas {
+                        if d.pos.is_some() {
+                            continue;
+                        }
+                        let egui::ImageData::Color(img) = &d.image;
+                        let [w, h] = img.resolution();
+                        let rgba: Vec<u8> =
+                            img.pixels().iter().flat_map(|c| c.to_array()).collect();
+                        cp.textures.insert(
+                            *id,
+                            EguiPainter::upload_rgba(
+                                renderer.device(),
+                                renderer.queue(),
+                                &cp.tex_bgl,
+                                &cp.sampler,
+                                [w as u32, h as u32],
+                                &rgba,
+                            ),
+                        );
+                    }
+                }
+            }
             let primitives = self.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
             if let Some(mut pass) = renderer::Renderer::surface_overlay_pass(&mut frame) {
-                painter.draw(
+                hud_stats = painter.draw(
                     &mut pass,
                     renderer.device(),
                     renderer.queue(),
@@ -875,10 +938,56 @@ impl App {
                 drop(pass);
             }
             egui_state.handle_platform_output(&window, out.platform_output);
+            hud_frame = Some((primitives, out.pixels_per_point));
         }
 
         if let Err(e) = renderer.end_surface_frame(frame) {
             eprintln!("error: {e}");
+            self.exit = true;
+        }
+
+        // T22: count frames + wall ms/frame; on frame N, write the HUD'd
+        // capture, report, exit 0 (`--frames`/`--capture`, Xvfb smoke).
+        self.frame_ms.push(dt * 1.0e3);
+        self.frame_no += 1;
+        if self.args.frames.is_some_and(|n| self.frame_no >= n as u64) {
+            if let (Some(path), Some(cp)) =
+                (self.args.capture.clone(), self.capture_painter.as_mut())
+            {
+                if let Some((prims, ppd)) = hud_frame.as_ref() {
+                    let (cw, ch) = scene.renderer.extent();
+                    let px = scene.renderer.capture_with_overlay(
+                        &items,
+                        [0.0, 0.0, 0.0, 1.0],
+                        |pass, d, q| {
+                            cp.draw(pass, d, q, prims, [cw, ch], *ppd);
+                        },
+                    );
+                    match renderer::save_png(&path, cw, ch, &px) {
+                        Ok(()) => println!(
+                            "CAPTURE {} {}x{} (hud: {} draw calls, {} tris)",
+                            path.display(),
+                            cw,
+                            ch,
+                            hud_stats.0,
+                            hud_stats.1
+                        ),
+                        Err(e) => eprintln!("error: capture: {e}"),
+                    }
+                }
+            }
+            let last = &self.frame_ms[self.frame_ms.len().saturating_sub(30)..];
+            let avg = last.iter().sum::<f64>() / last.len().max(1) as f64;
+            println!(
+                "frames: {} | avg {:.2} ms/frame (last {})",
+                self.frame_no,
+                avg,
+                last.len()
+            );
+            println!(
+                "hud: {} draw calls, {} triangles (frame {})",
+                hud_stats.0, hud_stats.1, self.frame_no
+            );
             self.exit = true;
         }
         window.request_redraw();
@@ -968,10 +1077,21 @@ impl ApplicationHandler for App {
                 None,
             );
             let painter = EguiPainter::new(renderer.device(), renderer.queue(), format);
+            // T22: capture re-paints the HUD onto the offscreen target, whose
+            // format is Rgba8Unorm (lib.rs `make_texture("color", …)`) — an
+            // egui pipeline must match the render target format exactly.
+            let capture_painter = self.args.capture.as_ref().map(|_| {
+                EguiPainter::new(
+                    renderer.device(),
+                    renderer.queue(),
+                    wgpu::TextureFormat::Rgba8Unorm,
+                )
+            });
 
             self.window = Some(window);
             self.egui_state = Some(egui_state);
             self.painter = Some(painter);
+            self.capture_painter = capture_painter;
             self.scene = Some(Scene {
                 renderer,
                 eph,

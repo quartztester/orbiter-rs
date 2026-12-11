@@ -187,6 +187,36 @@ fn shot_flag_parses() {
     assert_eq!((b.width, b.height), (1280, 720), "default shot frame");
 }
 
+/// T22: `--frames N` / `--capture PATH` parse into Args; defaults are None;
+/// `--capture` alone implies `--frames 1`; bad numbers are usage errors.
+#[test]
+fn frames_and_capture_flags_parse() {
+    let a = app::app::parse_args(&[
+        "s.scn".into(),
+        "--frames".into(),
+        "90".into(),
+        "--capture".into(),
+        "/tmp/t.png".into(),
+    ])
+    .expect("parses");
+    assert_eq!(a.frames, Some(90));
+    assert_eq!(a.capture, Some(std::path::PathBuf::from("/tmp/t.png")));
+    assert_eq!(a.shot, None, "capture is not shot");
+    let d = app::app::parse_args(&["s.scn".into()]).expect("defaults");
+    assert_eq!(d.frames, None);
+    assert_eq!(d.capture, None);
+    let c = app::app::parse_args(&["--capture".into(), "c.png".into()]).expect("capture alone");
+    assert_eq!(c.frames, Some(1), "capture alone captures frame 1");
+    assert!(
+        app::app::parse_args(&["--frames".into(), "x".into()]).is_err(),
+        "bad number"
+    );
+    assert!(
+        app::app::parse_args(&["--frames".into()]).is_err(),
+        "missing value"
+    );
+}
+
 /// (e) integration: run the real bin with the ISS fixture + `--shot` with
 /// DISPLAY/WAYLAND_DISPLAY removed (proves the flag needs no display).
 /// Assert exit 0, file >= 100 KB, IHDR dims 1280x720 read straight from the
