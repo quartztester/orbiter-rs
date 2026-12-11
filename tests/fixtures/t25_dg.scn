@@ -1,0 +1,26 @@
+; T25 synthetic scenario: a Scramjet DeltaGlider (class DG-S, whose geometry
+; is code-loaded upstream and vendored into the renderer crate) in LEO over
+; Earth, expressed in the modern BASE/BASE_STATE grammar (physics::persist
+; roundtrip form). Not an upstream file.
+BEGIN_ENVIRONMENT
+  System Sol
+  Date MJD 60000.0000000000
+END_ENVIRONMENT
+
+BEGIN_FOCUS
+  Ship DG1
+END_FOCUS
+
+BEGIN_VESSEL DG1
+  CLASSNAME DG-S
+  STATUS
+  {
+    BASE Earth
+    BASE_STATE
+    {
+      Pos  6.6780000000000001e+06 0.0000000000000000e+00 0.0000000000000000e+00
+      Vel  0.0000000000000000e+00 7.6500000000000004e+03 0.0000000000000000e+00
+    }
+  }
+  AROT 110.00 -10.00 80.00
+END_VESSEL

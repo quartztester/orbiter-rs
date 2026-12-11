@@ -1,0 +1,17 @@
+# Vendored upstream vessel meshes
+
+Byte-identical copies (md5 verified) from the Orbiter Space Flight Simulator
+reference tree (https://github.com/orbitersim/orbiter), Copyright (c) Orbiter
+team, MIT License. They are embedded into the renderer via `include_bytes!`
+(see `crates/renderer/src/procedural.rs`) because these vessel classes load
+their meshes from *code* (`AddMesh(oapiLoadMeshGlobal(...))`) with no
+`Meshname` in their class `.cfg`, and CI has no copy of the reference tree.
+
+| file               | upstream source                                   | cited at |
+|--------------------|---------------------------------------------------|----------|
+| deltaglider_ns.msh | Src/Vessel/DeltaGlider/Meshes/deltaglider_ns.msh  | DeltaGlider.cpp:1219 |
+| deltaglider.msh    | Src/Vessel/DeltaGlider/Meshes/deltaglider.msh     | DeltaGlider.cpp:1219 (scramjet branch) |
+| ShuttleA.msh       | Src/Vessel/ShuttleA/Meshes/ShuttleA.msh           | ShuttleA.cpp:1231 |
+
+The AGPL applies to this repository's own source; these assets retain their
+upstream MIT terms.

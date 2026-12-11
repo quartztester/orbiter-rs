@@ -102,8 +102,11 @@ pub fn locator_scale(dist_m: f64, radius_m: f64, height_px: u32, fov_y: f64, min
 /// shader-override grammar (`CONFIG_VERSION`/`MESH`/`MATERIAL n`/`SPECULAR`)
 /// — those override materials per class in the real renderer, not resolve
 /// meshes — and meshes loaded from vessel *code* instead of configs (e.g.
-/// `nasa_mmu`, `Atlantis`, `DeltaGlider`): those classes register with no
-/// mesh and land in the unresolved/fallback path, same as before T24.
+/// `nasa_mmu`, `Atlantis`): those classes register with no mesh and land in
+/// the procedural-registry ([`procedural_mesh_for_class`]) or
+/// unresolved/fallback path. Since T25 the code-loaded `DeltaGlider`,
+/// `DeltaGliders`, `DG-S` and `ShuttleA` resolve via that registry (their
+/// upstream mesh files are vendored into the renderer crate).
 /// Multi-part vessels (several AddMesh calls with code-side TRANSFORM
 /// offsets) are likewise code-driven and absent from every scanned .cfg we
 /// read, so flat sibling parts with TRANSFORM offsets are not modelled.
@@ -365,6 +368,23 @@ fn parse_class_cfg(text: &str, file_stem: &str) -> Option<(String, Option<String
 }
 
 // ---------------------------------------------------------------------------
+// Procedural registry (T25)
+// ---------------------------------------------------------------------------
+
+/// Classes whose upstream code loads the mesh via
+/// `AddMesh(oapiLoadMeshGlobal(...))` with no `Meshname` in the class `.cfg`
+/// (so the [`ClassAssets`] scan can never resolve them) and whose upstream
+/// mesh files are vendored byte-identically into this crate
+/// ([`crate::procedural`]). Checked after the config scan fails, before the
+/// unresolved/fallback-sphere path. Upgrade path: when a class gains a real
+/// `Meshname` in its `.cfg` (or the GC mesh grammar lands), delete its row —
+/// the generic T24 scan then resolves it and this registry stays for
+/// genuinely code-driven geometry only.
+fn procedural_mesh_for_class(class: &str) -> Option<msh::Mesh> {
+    crate::procedural::mesh_for_class(class)
+}
+
+// ---------------------------------------------------------------------------
 // Uploaded vessel models
 // ---------------------------------------------------------------------------
 
@@ -407,10 +427,13 @@ impl VesselModels {
             if known {
                 continue;
             }
+            // T24 config scan first; T25 procedural registry as the fallback
+            // for code-loaded classes with vendored upstream mesh bytes.
             let parsed = assets
                 .class_mesh_name(&class)
                 .and_then(|mn| assets.mesh_file(mn))
                 .and_then(|p| msh::parse_file(p).ok())
+                .or_else(|| procedural_mesh_for_class(&class))
                 .map(|mesh| {
                     let radius = mesh_radius(&mesh);
                     (
@@ -435,7 +458,7 @@ impl VesselModels {
                 .collect::<Vec<_>>()
                 .join(", ");
             eprintln!(
-                "warning: unresolved CLASSNAME(s) [{}]: no .cfg mesh found under [{roots}] — drawing {FALLBACK_RADIUS_M} m spheres",
+                "warning: unresolved CLASSNAME(s) [{}]: no .cfg mesh and no procedural mesh under [{roots}] — drawing {FALLBACK_RADIUS_M} m spheres",
                 unresolved.join(", ")
             );
         }

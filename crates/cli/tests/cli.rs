@@ -525,12 +525,13 @@ fn render_scenario_cli_and_unknown_class_warning() {
         return;
     }
     // (d) unknown CLASSNAMEs must warn on stderr, loudly, and still render.
-    // Upstream Today.scn ships DeltaGlider + ShuttleA (class configs without
-    // Meshname — their meshes are code-loaded upstream) so they stay
-    // unresolved; Wheel now RESOLVES via T24 (Config/Vessels/Wheel.cfg ->
-    // Meshes/Wheel.msh). The T16-era third warning path (Luna-OB1 base Moon
-    // "no ephemeris") is DEAD since T17: ELP2000-82 gives the Moon a
-    // position, so the moon-base vessel composes like any planet.
+    // T25 flipped the T16-era expectation: DeltaGlider (GL-01/GL-02) and
+    // ShuttleA (SH-01) now RESOLVE via the vendored procedural mesh registry,
+    // so they must NEVER appear in the unresolved list again. Wheel resolves
+    // via T24 (Config/Vessels/Wheel.cfg -> Meshes/Wheel.msh) but ONLY when the
+    // ref tree is present (CI has no ref copy -> Wheel + ProjectAlpha_ISS stay
+    // unresolved). The T16-era third warning path (Luna-OB1 base Moon "no
+    // ephemeris") is DEAD since T17: ELP2000-82 gives the Moon a position.
     let scn_path = fixture("upstream_solar_system.scn");
     let out = std::env::temp_dir().join(format!("t16_cli_system_{}.png", std::process::id()));
     let (code, stdout, stderr) = run(&[
@@ -545,23 +546,39 @@ fn render_scenario_cli_and_unknown_class_warning() {
         "--height",
         "512",
     ]);
-    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    // Wheel resolves ONLY when the upstream asset tree is present (CI has no
-    // ref copy -> every class lands in the unresolved list). Gate the local
-    // negation on the same root the binary scans; the always-true assertion
-    // (code-loaded meshes stay unresolved) holds in every environment.
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}\n");
     let ref_root = std::path::PathBuf::from(
         std::env::var("ORBITER_REF").unwrap_or_else(|_| "/root/workspace/orbiter-ref".into()),
     );
     let wheel_resolvable = ref_root.join("Config/Vessels/Wheel.cfg").exists()
         && ref_root.join("Meshes/Wheel.msh").exists();
-    assert!(
-        stderr.contains("unresolved CLASSNAME(s)")
-            && stderr.contains("DeltaGlider")
-            && stderr.contains("ShuttleA")
-            && (!wheel_resolvable || !stderr.replace("ShuttleA", "").contains("Wheel")),
-        "unresolved-class warning missing in stderr:\n{stderr}"
-    );
+    // Unresolved list parsed from the warning line ONLY (the cfg-scan info
+    // log may legitimately mention class names as unsupported-grammar file
+    // stems, e.g. Config/GC/DeltaGlider.cfg overrides).
+    let unresolved = stderr
+        .lines()
+        .find(|l| l.contains("unresolved CLASSNAME(s)"))
+        .and_then(|l| l.split('[').nth(1))
+        .map(|s| s.split(']').next().unwrap_or("").to_string());
+    if let Some(list) = &unresolved {
+        for resolved_t25 in ["DeltaGlider", "ShuttleA"] {
+            assert!(
+                !list.contains(resolved_t25),
+                "T25 regression: {resolved_t25} must resolve procedurally, unresolved list: {list}"
+            );
+        }
+    }
+    if wheel_resolvable {
+        assert!(
+            unresolved.is_none(),
+            "every class in this scn resolves with the ref tree present (ISS/Wheel via .cfg, DG/ShuttleA procedurally) but a warning fired:\n{stderr}"
+        );
+    } else {
+        assert!(
+            unresolved.as_deref().is_some_and(|l| l.contains("Wheel")),
+            "unresolved-class warning for Wheel missing in stderr:\n{stderr}"
+        );
+    }
     assert!(
         !(stderr.contains("Luna-OB1") && stderr.contains("no ephemeris")),
         "T17 regression: Luna-OB1 still skipped for missing ephemeris:\n{stderr}"
