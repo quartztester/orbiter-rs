@@ -1,6 +1,23 @@
 [workspace]
 resolver = "2"
-members = ["crates/*"]
+# Explicit member list: the `crates/*` glob used to work, but it now also
+# matches `crates/plugin_examples/` (a grouping dir for example plugins with
+# no manifest of its own), which cargo rejects as a workspace member.
+members = [
+    "crates/agc",
+    "crates/app",
+    "crates/cli",
+    "crates/ephem",
+    "crates/msh",
+    "crates/obcore",
+    "crates/physics",
+    "crates/planetary",
+    "crates/plugin",
+    "crates/plugin_api",
+    "crates/plugin_examples/*",
+    "crates/renderer",
+    "crates/scn",
+]
 
 # Shared dependencies for all workspace crates (add as needed; obcore needs none).
 [workspace.dependencies]

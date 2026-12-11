@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 orbiter-rs contributors
+[package]
+name = "plugin_api"
+version = "0.1.0"
+edition = { workspace = true }
+license = { workspace = true }
+description = "T23 M4 native plugin ABI: dependency-free #[repr(C)] handshake types shared by the host loader and native plugins"
+
+[dependencies]
