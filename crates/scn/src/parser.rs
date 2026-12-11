@@ -11,13 +11,16 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-/// Parse a scenario file from disk.
+/// Parse a scenario file from disk. Non-UTF-8 bytes are decoded lossily:
+/// upstream 2024 saves carry Windows-1252 punctuation (e.g. 0xB0 '°') in
+/// free text, and losing one glyph beats failing the whole file.
 pub fn parse_file(path: impl AsRef<Path>) -> Result<Scenario, ScnError> {
     let path = path.as_ref();
-    let text = fs::read_to_string(path).map_err(|e| ScnError::Io {
+    let bytes = fs::read(path).map_err(|e| ScnError::Io {
         path: path.display().to_string(),
         message: e.to_string(),
     })?;
+    let text = String::from_utf8_lossy(&bytes);
     parse_str(&text)
 }
 

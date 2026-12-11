@@ -81,6 +81,78 @@ fn scan_priority_first_dir_wins_and_dedupes() {
     let _ = std::fs::remove_dir_all(&b);
 }
 
+/// T39: recursive walk — nested files get a " / " subfolder prefix, hidden
+/// dirs are skipped, files of a directory sort before its subfolders, and
+/// the walk stops below 4 nested directories.
+#[test]
+fn scan_recurses_with_prefix_skips_hidden_and_depth_capped() {
+    let dir = temp_scratch("nested");
+    std::fs::create_dir_all(dir.join("Challenges")).unwrap();
+    std::fs::create_dir_all(dir.join("The Solar System/Earth")).unwrap();
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::create_dir_all(dir.join("a/b/c/d/e")).unwrap();
+    std::fs::write(dir.join("top.scn"), scn("t", Some("top"))).unwrap();
+    std::fs::write(
+        dir.join("Challenges/Challenge 1.scn"),
+        scn("c", Some("moon")),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("The Solar System/Earth/Earth views 1.scn"),
+        scn("e", None),
+    )
+    .unwrap();
+    std::fs::write(dir.join(".git/leak.scn"), scn("l", None)).unwrap();
+    std::fs::write(dir.join("a/b/c/d/deep4.scn"), scn("d4", None)).unwrap();
+    std::fs::write(dir.join("a/b/c/d/e/deep5.scn"), scn("d5", None)).unwrap();
+
+    let entries = scan_scenarios(&[dir.clone()]);
+    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "top",
+            "Challenges / Challenge 1",
+            "The Solar System / Earth / Earth views 1",
+            "a / b / c / d / deep4",
+        ],
+        "files-first DFS, hidden skipped, depth cap 4: {names:?}"
+    );
+    // prefix only decorates the row; the boot path is the real file
+    assert_eq!(
+        entries[1].path,
+        dir.join("Challenges").join("Challenge 1.scn")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The vendored Orbiter 2024 pack (scenarios/2024/, see
+/// scripts/vendor_2024_scenarios.py) must surface through the plain
+/// scenarios/ scan. Skips softly when the pack is absent (shallow checkout).
+#[test]
+fn scan_lists_2024_pack() {
+    let dir = repo_scenarios_dir();
+    if !dir.join("2024").is_dir() {
+        return;
+    }
+    let entries = scan_scenarios(&[dir]);
+    let pack: Vec<&MenuEntry> = entries
+        .iter()
+        .filter(|e| e.name.starts_with("2024 / "))
+        .collect();
+    assert!(
+        pack.len() >= 130,
+        "2024 pack entries via recursive scan: {}",
+        pack.len()
+    );
+    assert_eq!(pack.len(), entries.len() - 3, "stock + pack, nothing else");
+    assert!(
+        pack.iter()
+            .any(|e| e.name.starts_with("2024 / Challenges / ")),
+        "nested subfolder rows carry the full prefix"
+    );
+}
+
 /// The three stock scenarios: parse, carry our own descriptions, and bridge
 /// to real seeded states (Landed at KSC rides the rotating Earth at the
 /// right lat/lon; the flyover DG is circular ~300 km; AROT parsed T32-style;
@@ -89,9 +161,19 @@ fn scan_priority_first_dir_wins_and_dedupes() {
 fn stock_scenarios_parse_and_bridge() {
     let dir = repo_scenarios_dir();
     let entries = scan_scenarios(&[dir.clone()]);
+    // stock files first (top level), then the vendored 2024 pack (nested).
     let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, ["dg_launch", "earth_flyover", "iss_rendezvous"]);
-    for e in &entries {
+    assert_eq!(
+        &names[..3],
+        ["dg_launch", "earth_flyover", "iss_rendezvous"],
+        "stock rows unchanged and first"
+    );
+    assert!(
+        entries.len() >= 3 + 130,
+        "recursive scan must also pick up the 2024 pack: {}",
+        entries.len()
+    );
+    for e in &entries[..3] {
         assert!(!e.description.is_empty(), "{}: stock description", e.name);
         assert_ne!(e.description, "(unreadable scenario)", "{} parses", e.name);
         assert_ne!(e.date, "—", "{} carries a date", e.name);

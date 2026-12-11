@@ -58,29 +58,66 @@ fn first_line(text: &str) -> String {
         .to_string()
 }
 
-/// Scan `dirs` (in priority order) for `*.scn` files: one row per file,
-/// sorted by name; the FIRST directory listing a name wins (a --scenario-dir
-/// entry shadows the repo default). Missing directories are skipped. A file
-/// that fails to parse is still listed (it is loadable by nothing, but the
-/// user sees why it is there) with `"(unreadable scenario)"`.
+/// Collect `*.scn` under `dir` recursively: sorted files of a directory
+/// first, then subdirectories (sorted, hidden ones skipped) in DFS order.
+/// `rel` is the display prefix ("dir / sub"); the walk stops below
+/// `depth` = 4 nested directories (upstream packs nest two levels deep).
+fn walk_scn(dir: &Path, rel: &str, depth: usize, out: &mut Vec<(PathBuf, String)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut sub: Vec<(PathBuf, String)> = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        let fname = e.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            if depth < 4 && !fname.starts_with('.') {
+                sub.push((
+                    p.clone(),
+                    if rel.is_empty() {
+                        fname
+                    } else {
+                        format!("{rel}/{fname}")
+                    },
+                ));
+            }
+        } else if p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("scn")) {
+            files.push(p);
+        }
+    }
+    files.sort();
+    out.extend(files.into_iter().map(|p| (p, rel.to_string())));
+    sub.sort();
+    for (d, r) in sub {
+        walk_scn(&d, &r, depth + 1, out);
+    }
+}
+
+/// Scan `dirs` (in priority order) for `*.scn` files, recursing into
+/// subdirectories (depth cap 4, hidden dirs skipped): one row per file,
+/// each directory's sorted files before its subfolders; the FIRST directory
+/// listing a name wins (a --scenario-dir entry shadows the repo default).
+/// Nested files get their subfolders as display prefix ("Challenges /
+/// Challenge 1 ..."). Missing directories are skipped. A file that fails to
+/// parse is still listed (it is loadable by nothing, but the user sees why
+/// it is there) with `"(unreadable scenario)"`.
 pub fn scan_scenarios(dirs: &[PathBuf]) -> Vec<MenuEntry> {
     let mut seen: Vec<String> = Vec::new();
     let mut out: Vec<MenuEntry> = Vec::new();
     for dir in dirs {
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        let mut files: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("scn")))
-            .collect();
-        files.sort();
-        for path in files {
-            let name = path
+        let mut found: Vec<(PathBuf, String)> = Vec::new();
+        walk_scn(dir, "", 0, &mut found);
+        for (path, rel) in found {
+            let stem = path
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            let name = if rel.is_empty() {
+                stem
+            } else {
+                format!("{} / {stem}", rel.replace('/', " / "))
+            };
             if seen.contains(&name) {
                 continue;
             }

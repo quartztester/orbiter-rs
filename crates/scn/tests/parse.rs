@@ -510,3 +510,26 @@ fn elements_malformed_line_tolerated() {
         2
     );
 }
+
+/// T39 regression: upstream 2024 saves can carry Windows-1252 bytes (0xB0
+/// '°') in free text. parse_file must decode lossily, not hard-error on
+/// the invalid UTF-8 sequence.
+#[test]
+fn file_with_windows1252_bytes_parses_lossily() {
+    let dir = std::env::temp_dir().join(format!("scn-1252-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("cp1252.scn");
+    std::fs::write(
+        &path,
+        b"BEGIN_DESC\r\nGlidepath down to -15\xB0. Use the PAPI\r\nEND_DESC\r\n\r\n\
+          BEGIN_ENVIRONMENT\r\n  System Sol\r\n  Date MJD 60000.0\r\nEND_ENVIRONMENT\r\n\r\n\
+          BEGIN_SHIPS\r\nX:DG\r\nEND\r\nEND_SHIPS\r\n",
+    )
+    .unwrap();
+    let sc = scn::parse_file(&path).expect("lossy decode, no hard error");
+    let desc = sc.description.as_ref().unwrap().text.clone();
+    let desc: &str = &desc;
+    assert!(desc.contains("-15\u{FFFD}."), "replacement char: {desc:?}");
+    assert_eq!(sc.vessels.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
