@@ -9,6 +9,32 @@ real addon protocols.
 [![CI](https://github.com/quartztester/orbiter-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/quartztester/orbiter-rs/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/github/license/quartztester/orbiter-rs)](LICENSE)
 
+![The Launchpad](docs/screenshots/launchpad.png)
+*Zero-argument launch goes straight to the Launchpad — scenario list with dates
+and descriptions, filter box, and a `Run` button, in the vocabulary the desktop
+Launchpad always used, now inside the game.*
+
+## Launch and play
+
+```
+cargo run -p app
+```
+
+No arguments, no config files, no external launcher. The Launchpad lists every
+scenario found in `scenarios/` (the repo ships three stock ones, and your own
+`.scn` files dropped in that directory appear immediately — or add more
+directories with `--scenario-dir`). Up/Down select, Enter runs, `Esc` inside a
+flight opens the overlay (Resume / Save scenario / Settings / back to
+Launchpad), `F9` saves. Settings (camera speed, HUD, save directory,
+resolution, window mode) persist across launches.
+
+![DG launch in progress](docs/screenshots/dg_launch_hud.png)
+*Stock `dg_launch`: DeltaGlider at Kennedy LC-39A with the live HUD and
+orbital-elements readout (frame at spawn, engines not yet lit).*
+
+![Esc overlay](docs/screenshots/esc_menu.png)
+![Settings](docs/screenshots/settings.png)
+
 ![ISS with docked orbiter over Earth](docs/screenshots/iss_shuttle_earth.png)
 *Upstream `upstream_iss.scn` rendered from the real scenario file: ProjectAlpha
 ISS mesh, dds textures, Atlantis at the docking port. Reproduce:*
@@ -27,6 +53,9 @@ ISS mesh, dds textures, Atlantis at the docking port. Reproduce:*
   attitude autopilots, launch-to-orbit in tests
 - **Native app** — winit/egui window, HUD + orbital-elements MFD, warp,
   scenario save (verified headless under Xvfb on Vulkan)
+- **Launch and play** — one command, in-game Launchpad (scenario browser with
+  dates, descriptions, filter), Esc overlay, persisted settings; scenario
+  states save and reload bit-exact
 - **Addon bridges** — NASSP-derived AGC protocol over TCP and byte-exact
   DSKYOut UDP; a safe native plugin ABI with the unsafe confined to a loader
   island
