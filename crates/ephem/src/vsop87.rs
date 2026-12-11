@@ -60,8 +60,9 @@ pub const DAYS_PER_MILLENNIUM: f64 = 365250.0;
 pub const AU_M: f64 = 149_597_870_700.0;
 
 /// A complete VSOP87 solution: L/B/R series, indexed by power of tau.
-/// Borrowed slices so both the embedded `'static` VSOP87B arrays and the
-/// runtime-loaded [`crate::vsop87e::Vsop87Table`] share one evaluator.
+/// Borrowed slices so the embedded `'static` VSOP87B arrays feed the same
+/// evaluator; the runtime-loaded [`crate::vsop87e::Vsop87Table`] is
+/// rectangular and evaluates through [`eval`] directly.
 #[derive(Clone, Debug)]
 pub struct VsopSolution<'a> {
     pub l: Vec<&'a [Term]>,
@@ -84,11 +85,15 @@ impl<'a> VsopSolution<'a> {
     }
 }
 
-/// Sum one series set at `tau`, per VsopEphem's triple loop.
-fn eval(series: &[&[Term]], tau: f64) -> f64 {
+/// Sum one series set at `tau`, per VsopEphem's triple loop. Shared with
+/// the VSOP87E rectangular loader (same `A * cos(B + C*tau)` term shape;
+/// E's time variable T is numerically identical to this `tau` — both are
+/// days-from-J2000 divided by 365250).
+pub(crate) fn eval(series: &[impl AsRef<[Term]>], tau: f64) -> f64 {
     let mut sum = 0.0;
     let mut tpow = 1.0;
     for order in series.iter() {
+        let order = order.as_ref();
         if !order.is_empty() {
             let mut s = 0.0;
             for t in order.iter() {

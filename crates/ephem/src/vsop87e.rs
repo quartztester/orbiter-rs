@@ -1,112 +1,137 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 orbiter-rs contributors
-//! Runtime loader for USER-SUPPLIED IMCCE VSOP87E data (T34).
+//! Runtime loader for USER-SUPPLIED IMCCE VSOP87E data (T34/T35).
 //!
-//! The repo ships NO VSOP87E coefficients: the IMCCE/CEA terms for the
-//! `vsop87e_big.tgz` tables are non-commercial, so the data must be
-//! downloaded by the user (who accepts those terms), never vendored here.
-//! See `crates/ephem/README.md` for the download command and license note.
+//! The repo ships NO VSOP87E coefficients: the IMCCE/CEA terms are
+//! non-commercial, so the data must be downloaded by the user (who accepts
+//! those terms), never vendored here. See `crates/ephem/README.md` for the
+//! per-file download commands and the license note.
 //!
-//! # Format (per the IMCCE archive header + readme for vsop87e_big.tgz,
-//! ftp.imcce.fr/pub/ephem/planets/vsop87/)
+//! # Format (real IMCCE files: `VSOP87E.<ext>`, spec `vsop87.doc` +
+//! `README` shipped in the IMCCE archive; verified against the E5 files)
 //!
-//! Each series file (e.g. `ura_l.series`) is fixed ASCII records with
-//! `#` comment/header lines. The header carries the theory tag
-//! (`VSOP87E`, `VSOP87D`, ...) and the column description; data records
-//! are whitespace-separated with either
+//! One file per body, named `VSOP87E.mer|ven|ear|mar|jup|sat|ura|nep|sun`
+//! (case-insensitive). Each file holds up to 18 series back-to-back — one
+//! header record followed by its term records — ordered by coordinate
+//! (ic = 1,2,3 = X,Y,Z) and, within a coordinate, by increasing time-power
+//! alpha (0..5).
 //!
-//! * 7 columns: `TAU A ALPHA BETA LAMBDA P Q` — the E-format description
-//!   line in the file header. For PLANET series the last three columns
-//!   (satellite-library arguments) are 0; non-zero values mean a satellite
-//!   series, which this loader rejects (different evaluation math).
-//! * 4 columns: `TAU A ALPHA BETA` — the classic VSOP87 series column set
-//!   (small/planet-only files). Accepted for any theory tag whose frame
-//!   this evaluator supports (see theory check below).
+//! Header record (whitespace tokens):
 //!
-//! Each record is one term `A * cos(ALPHA + BETA*tau)` of the tau-power
-//! series for the file's variable (L, B or R); `TAU` is the tau-power
-//! order (integer 0..5). Evaluation is then IDENTICAL to the embedded
-//! VSOP87B path ([`crate::vsop87`] — E differs by data depth, not math).
+//! ```text
+//! VSOP87 VERSION E5    EARTH     VARIABLE 1 (XYZ)       *T**0   1199 TERMS  ...
+//! ```
 //!
-//! # Theory check (documented decisions)
+//! Term record (FORTRAN fixed columns `1x,4i1,i5,Ni3,f15.11,2f18.11,
+//! f14.11,f20.11`): leading packed integer `iv ib ic it` (e.g. `5310` =
+//! version 5, body 3, coordinate X, alpha 0), then the term rank, then the
+//! mean-longitude frequency integers — THIRTEEN in the E5 revision, twelve
+//! in the original 1996 files; this loader accepts both — then the reals
+//! `S K A B C`. Only `A`, `B`, `C` are used; each term contributes
+//! `T^alpha * A * cos(B + C*T)` with `T` = thousands of Julian years from
+//! J2000. Note the frequency columns are fixed-width and can touch
+//! (e.g. `7-15` = two integers), so whitespace column counting is NOT
+//! reliable here; the loader counts digit runs instead.
 //!
-//! * Tag `VSOP87E` → accepted.
-//! * Tag `VSOP87A/B/C` (moving equinox/equinox-of-date frame like B) →
-//!   accepted with the same evaluator; `load_vsop87e_dir` keeps only what
-//!   the header declares (no silent reframe).
-//! * Tag `VSOP87D` → **rejected**: D is referred to the FIXED equinox of
-//!   J2000 and requires the published D→(L,B,R) rotation polynomials that
-//!   this evaluator does not implement; feeding D records to the B-style
-//!   evaluator would corrupt positions.
-//! * No tag found → rejected (precise error). Column count is NOT used to
-//!   infer the theory — the header tag is authoritative.
+//! The repo evaluator uses `tau = (MJD - 51544.5) / 365250`, which is the
+//! SAME numeric time variable as the E files' `T` (both divide the days
+//! since J2000 by 365250 = 1000 Julian years), and the published `C`
+//! frequencies of the embedded VSOP87B table match the E files' `C` column
+//! scale exactly (Earth X0 lead term `6283.07584999` on both sides), so
+//! `C` folds into the shared [`Term`] shape verbatim (amp=A, phase=B,
+//! freq=C per tau). Evaluation reuses [`crate::vsop87::eval`].
 //!
-//! # File selection
+//! # Frame: barycentric -> heliocentric
 //!
-//! Files are matched by name on `<body>_<var>.<ext>` where `<var>` is
-//! `l|b|r` and `<body>` is an IMCCE prefix or full name (Mercury `m3`,
-//! Venus `v4`, Earth `e2`, Mars `mar`, Jupiter `jup`, Saturn `sat`,
-//! Uranus `ura`, Neptune `nep`). Anything else in the directory (satellite
-//! series, readme files) is ignored. ALL eight planets must be present so
-//! a table can never silently mix E and B frames across bodies.
+//! VSOP87E is BARYCENTRIC rectangular, same dynamical equinox + ecliptic
+//! J2000 inertial frame as the embedded VSOP87B path (archive README
+//! verbatim: "coordinates of the main version VSOP87 and of the versions
+//! A, B, and E are given in the inertial frame defined by the dynamical
+//! equinox and ecliptic J2000"). To sit in the same heliocentric frame as
+//! the rest of the codebase, each planet's position is its own E series
+//! MINUS the Sun E series; `VSOP87E.sun` is therefore REQUIRED by the
+//! loader.
+//!
+//! # Theory check
+//!
+//! * Tag `E` / `E5` → accepted (barycentric rectangular J2000).
+//! * Tag `D` → **rejected**: D is heliocentric *spherical* in the *equinox
+//!   and ecliptic of date* — wrong variables AND wrong frame for this
+//!   rectangular J2000 evaluator.
+//! * Any other tag (`A`/`B`/`C`/main/missing) → rejected with a precise
+//!   error; this loader implements the E evaluation only.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use crate::vsop87::{Term, VsopSolution};
+use obcore::Vec3;
 
-/// Max tau-power order supported by the evaluator (`[orders; 6]`).
+use crate::vsop87::{eval, Term, AU_M, DATA_EPOCH_SHIFT, DAYS_PER_MILLENNIUM, MJD_J2000};
+
+/// Max time-power order supported by the evaluator (alpha 0..5).
 const MAX_ORDER: usize = 6;
 
-/// Bodies required in a complete table, with accepted filename prefixes
-/// (lowercase; matched on the first `_`-separated stem component).
-const BODIES: &[(&str, &[&str])] = &[
-    ("Mercury", &["m3", "mer", "mercury"]),
-    ("Venus", &["v4", "ven", "venus"]),
-    ("Earth", &["e2", "ear", "earth"]),
-    ("Mars", &["mar", "mars"]),
-    ("Jupiter", &["jup", "jupiter"]),
-    ("Saturn", &["sat", "saturn"]),
-    ("Uranus", &["ura", "uranus"]),
-    ("Neptune", &["nep", "neptune"]),
+/// Accepted file extension -> (canonical body name, header body name,
+/// term-record body code). Body codes + names per vsop87.doc; code 9 is
+/// the Sun in version E.
+const BODIES: &[(&str, &str, &str, u32)] = &[
+    ("ear", "Earth", "EARTH", 3),
+    ("jup", "Jupiter", "JUPITER", 5),
+    ("mar", "Mars", "MARS", 4),
+    ("mer", "Mercury", "MERCURY", 1),
+    ("nep", "Neptune", "NEPTUNE", 8),
+    ("sat", "Saturn", "SATURN", 6),
+    ("sun", "Sun", "SUN", 9),
+    ("ura", "Uranus", "URANUS", 7),
+    ("ven", "Venus", "VENUS", 2),
 ];
 
-/// One body's L/B/R series, owned (runtime-loaded), tau-order indexed.
-#[derive(Clone, Debug)]
-pub struct BodySeries {
-    pub l: [Vec<Term>; MAX_ORDER],
-    pub b: [Vec<Term>; MAX_ORDER],
-    pub r: [Vec<Term>; MAX_ORDER],
+/// One body's rectangular X/Y/Z series, tau-power (alpha) indexed.
+/// Term frequencies are stored per `tau` exactly like the embedded
+/// VSOP87B [`crate::vsop87::Term`] tables (see module docs: same units).
+#[derive(Clone, Debug, Default)]
+pub struct BodyRect {
+    xyz: [[Vec<Term>; MAX_ORDER]; 3],
 }
 
-fn empty_orders() -> [Vec<Term>; MAX_ORDER] {
-    std::array::from_fn(|_| Vec::new())
+impl BodyRect {
+    fn pos_au(&self, tau: f64) -> [f64; 3] {
+        std::array::from_fn(|c| eval(&self.xyz[c], tau))
+    }
 }
 
-/// A complete runtime-loaded VSOP87 solution set for all eight planets.
+/// A complete runtime-loaded VSOP87E set: all eight planets plus the Sun.
 /// Obtain via [`load_vsop87e_dir`]; attach to [`crate::Ephemeris`] with
 /// [`crate::Ephemeris::with_vsop87e`].
 #[derive(Clone, Debug)]
 pub struct Vsop87Table {
-    bodies: BTreeMap<String, BodySeries>, // key: lowercase canonical name
+    bodies: BTreeMap<String, BodyRect>, // key: lowercase canonical name
 }
 
 impl Vsop87Table {
-    /// Borrowed solution view for a planet (case-insensitive), same shape
-    /// and evaluation as the embedded `vsop87::solution`.
-    pub fn solution(&self, name: &str) -> Option<VsopSolution<'_>> {
-        let s = self.bodies.get(&name.to_ascii_lowercase())?;
-        Some(VsopSolution {
-            l: s.l.iter().map(Vec::as_slice).collect(),
-            b: s.b.iter().map(Vec::as_slice).collect(),
-            r: s.r.iter().map(Vec::as_slice).collect(),
-        })
-    }
-
-    /// Canonical names present in this table.
+    /// Canonical names present in this table (always the 8 planets + Sun).
     pub fn bodies(&self) -> impl Iterator<Item = &str> {
         self.bodies.keys().map(String::as_str)
+    }
+
+    /// Raw BARYCENTRIC ecliptic-J2000 position [m] at `mjd` (case-
+    /// insensitive). `Sun` returns the Sun's barycentric offset vector —
+    /// useful for frame sanity checks (|r_sun| stays under ~0.01 AU).
+    pub fn barycentric_m(&self, name: &str, mjd: f64) -> Option<Vec3> {
+        let b = self.bodies.get(&name.to_ascii_lowercase())?;
+        let tau = (mjd - (MJD_J2000 + DATA_EPOCH_SHIFT)) / DAYS_PER_MILLENNIUM;
+        let p = b.pos_au(tau);
+        Some(Vec3::new(p[0] * AU_M, p[1] * AU_M, p[2] * AU_M))
+    }
+
+    /// HELIOCENTRIC ecliptic-J2000 position [m] at `mjd`: planet E series
+    /// minus the Sun E series (barycentric -> heliocentric, same frame as
+    /// the embedded VSOP87B path). `Sun` gives the zero vector.
+    pub fn heliocentric_m(&self, name: &str, mjd: f64) -> Option<Vec3> {
+        let p = self.barycentric_m(name, mjd)?;
+        let s = self.barycentric_m("Sun", mjd)?;
+        Some(p - s)
     }
 }
 
@@ -116,130 +141,230 @@ fn parse_f64(tok: &str) -> Result<f64, ()> {
     t.parse::<f64>().map_err(|_| ())
 }
 
-/// Parse one .series file into tau-order term lists.
-fn parse_series(path: &Path) -> Result<([Vec<Term>; MAX_ORDER], String), String> {
+/// Whitespace tokenizer keeping byte ranges (needed to locate the
+/// frequency-int region between the rank token and the first real).
+fn tokenize(s: &str) -> Vec<(usize, usize)> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let st = i;
+        while i < b.len() && !b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        out.push((st, i));
+    }
+    out
+}
+
+/// Parse one `VSOP87E.<ext>` body file into its X/Y/Z series tables.
+fn parse_body_file(
+    path: &Path,
+    want_body: &str,
+    want_code: u32,
+) -> Result<[[Vec<Term>; MAX_ORDER]; 3], String> {
     let text =
         fs::read_to_string(path).map_err(|e| format!("{}: cannot read: {e}", path.display()))?;
-    let mut orders = empty_orders();
-    let mut theory: Option<String> = None;
-    for (lineno, raw) in text.lines().enumerate() {
+    let mut xyz: [[Vec<Term>; MAX_ORDER]; 3] =
+        std::array::from_fn(|_| std::array::from_fn(|_| Vec::new()));
+    let mut tag: Option<(String, usize)> = None;
+    // Open series: (ic 1..3, alpha, declared nterms, header line no.).
+    let mut open: Option<(u32, usize, usize, usize)> = None;
+    let mut count = 0usize;
+    let mut seen = [0u8; 3]; // bitmask of alpha series per coordinate
+    for (idx, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
         }
-        let loc = format!("{}:{}", path.display(), lineno + 1);
-        if line.starts_with('#') {
-            // Theory tag lives in a header comment (e.g. "... the VSOP87E
-            // solution ..."); first tag wins, contradictions are errors.
-            if let Some(i) = line.find("VSOP87") {
-                let tag: String = line[i..].chars().take(7).collect();
-                match &theory {
-                    Some(prev) if *prev != tag => {
-                        return Err(format!(
-                            "{loc}: contradictory theory tags {prev:?} / {tag:?}"
-                        ))
-                    }
-                    _ => theory = Some(tag),
+        let loc = format!("{}:{}", path.display(), idx + 1);
+        if line.starts_with("VSOP87") {
+            // ---- header record ----
+            let t: Vec<&str> = line.split_whitespace().collect();
+            if t.len() < 10 || t[0] != "VSOP87" || t[1] != "VERSION" || t[4] != "VARIABLE" {
+                return Err(format!("{loc}: malformed header record: {line:?}"));
+            }
+            let file_tag = t[2];
+            if file_tag != "E" && file_tag != "E5" {
+                if file_tag == "D" {
+                    return Err(format!(
+                        "{loc}: theory VSOP87D is heliocentric SPHERICAL variables in the \
+                         equinox/ecliptic of DATE — wrong variables AND wrong frame for this \
+                         rectangular J2000 evaluator; supply VSOP87E files"
+                    ));
+                }
+                return Err(format!(
+                    "{loc}: unsupported theory tag {file_tag:?}; this loader accepts only \
+                     VSOP87E/E5 (barycentric rectangular J2000)"
+                ));
+            }
+            match &tag {
+                Some((prev, _)) if prev != file_tag => {
+                    return Err(format!(
+                        "{loc}: contradictory theory tags {prev:?} / {file_tag:?} in one file"
+                    ))
+                }
+                None => tag = Some((file_tag.to_string(), idx + 1)),
+                _ => {}
+            }
+            if t[3] != want_body {
+                return Err(format!(
+                    "{loc}: header body {:?} does not match {want_body} expected from file \
+                     name {}",
+                    t[3],
+                    path.file_name().and_then(|s| s.to_str()).unwrap_or("?")
+                ));
+            }
+            let ic: u32 = t[5]
+                .parse()
+                .map_err(|_| format!("{loc}: bad coordinate index {:?}", t[5]))?;
+            if !(1..=3).contains(&ic) {
+                return Err(format!(
+                    "{loc}: coordinate index {ic} outside 1..3 (E files are rectangular X/Y/Z)"
+                ));
+            }
+            let alpha: usize = t[7]
+                .strip_prefix("*T**")
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| format!("{loc}: bad time-power field {:?}", t[7]))?;
+            if alpha >= MAX_ORDER {
+                return Err(format!(
+                    "{loc}: time power {alpha} exceeds supported range 0..{}",
+                    MAX_ORDER - 1
+                ));
+            }
+            let nterms: usize = t[8]
+                .parse()
+                .map_err(|_| format!("{loc}: bad term count {:?}", t[8]))?;
+            if t[9] != "TERMS" || nterms == 0 {
+                return Err(format!(
+                    "{loc}: malformed header record (nterms/TERMS): {line:?}"
+                ));
+            }
+            // Close the previous series and open this one.
+            if let Some((pic, pa, want, hloc)) = open {
+                if count != want {
+                    return Err(format!(
+                        "{loc} (header {}): series VARIABLE {pic} *T**{pa} declares {want} \
+                         terms, found {count}",
+                        hloc
+                    ));
                 }
             }
+            if seen[ic as usize - 1] & (1 << alpha) != 0 {
+                return Err(format!("{loc}: duplicate series VARIABLE {ic} *T**{alpha}"));
+            }
+            seen[ic as usize - 1] |= 1 << alpha;
+            open = Some((ic, alpha, nterms, idx + 1));
+            count = 0;
             continue;
         }
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        let (tau_tok, (a, al, be)) = match cols.len() {
-            4 | 7 => match (
-                cols[0].parse::<usize>(),
-                parse_f64(cols[1]),
-                parse_f64(cols[2]),
-                parse_f64(cols[3]),
-            ) {
-                (Ok(t), Ok(a), Ok(al), Ok(be)) => (t, (a, al, be)),
-                _ => {
-                    let bad = [cols[0], cols[1], cols[2], cols[3]]
-                        .iter()
-                        .find(|t| t.parse::<f64>().is_err() && parse_f64(t).is_err())
-                        .copied()
-                        .unwrap_or(cols[0]);
-                    return Err(format!("{loc}: non-numeric field {bad:?} in record"));
-                }
-            },
-            n => {
-                return Err(format!(
-                    "{loc}: expected 4 (TAU A ALPHA BETA) or 7 (… LAMBDA P Q) columns, got {n}"
-                ))
+        // ---- term record ----
+        let (ic, alpha, _, _) =
+            open.ok_or_else(|| format!("{loc}: term record before any header record"))?;
+        let toks = tokenize(raw);
+        if toks.len() < 7 {
+            return Err(format!(
+                "{loc}: term record has {} whitespace fields, need at least 7",
+                toks.len()
+            ));
+        }
+        let get = |k: usize| &raw[toks[k].0..toks[k].1];
+        let packed: u32 = get(0).parse().map_err(|_| {
+            format!(
+                "{loc}: bad packed version/body/coord/power field {:?}",
+                get(0)
+            )
+        })?;
+        let (iv, ib, tic, tit) = (
+            packed / 1000,
+            (packed / 100) % 10,
+            (packed / 10) % 10,
+            packed % 10,
+        );
+        if iv != 5 {
+            return Err(format!(
+                "{loc}: term version code {iv} != 5 (E) in record {:?}",
+                get(0)
+            ));
+        }
+        if ib != want_code || tic != ic || tit as usize != alpha {
+            return Err(format!(
+                "{loc}: term record {:?} disagrees with open series (body {want_code}, \
+                 VARIABLE {ic}, *T**{alpha}): got body {ib}, VARIABLE {tic}, *T**{tit}",
+                get(0)
+            ));
+        }
+        get(1)
+            .parse::<u32>()
+            .map_err(|_| format!("{loc}: bad term rank {:?}", get(1)))?;
+        // Frequency integers sit between the rank token and the first of
+        // the five trailing reals S K A B C; fixed-width fields may touch
+        // ("7-15" is two integers), so count digit runs, not columns.
+        let mid = &raw[toks[1].1..toks[toks.len() - 5].0];
+        let mut nfreq = 0usize;
+        let mut indigit = false;
+        for &ch in mid.as_bytes() {
+            let d = ch.is_ascii_digit();
+            if d && !indigit {
+                nfreq += 1;
             }
-        };
-        if cols.len() == 7 {
-            // LAMBDA/P/Q are the E-theory satellite-library arguments; any
-            // non-zero value marks a satellite series (different math).
-            let extra_ok = cols[4..7]
-                .iter()
-                .all(|t| parse_f64(t).map(|v| v == 0.0).unwrap_or(false));
-            if !extra_ok {
+            indigit = d;
+            if !(d || ch == b'-' || ch.is_ascii_whitespace()) {
                 return Err(format!(
-                    "{loc}: non-zero LAMBDA/P/Q — satellite series not supported"
+                    "{loc}: non-integer byte {ch:?} in frequency column region {mid:?}"
                 ));
             }
         }
-        if tau_tok >= MAX_ORDER {
+        if !(12..=13).contains(&nfreq) {
             return Err(format!(
-                "{loc}: tau order {tau_tok} exceeds supported range 0..{}",
-                MAX_ORDER - 1
+                "{loc}: expected 12 (original 1996 files) or 13 (E5 revision) frequency \
+                 columns, found {nfreq}"
             ));
         }
-        orders[tau_tok].push(Term::new(a, al, be));
+        let n = toks.len();
+        let reals = |k| {
+            parse_f64(get(k))
+                .map_err(|_| format!("{loc}: non-numeric field {:?} in S K A B C", get(k)))
+        };
+        let (_s, _k) = (reals(n - 5)?, reals(n - 4)?);
+        let (a, b, c) = (reals(n - 3)?, reals(n - 2)?, reals(n - 1)?);
+        xyz[ic as usize - 1][alpha].push(Term::new(a, b, c));
+        count += 1;
     }
-    let theory = theory.ok_or_else(|| {
+    let _tag = tag.ok_or_else(|| {
         format!(
-            "{}: no VSOP87 theory tag found in header comments",
+            "{}: no 'VSOP87 VERSION' header record found",
             path.display()
         )
     })?;
-    if theory == "VSOP87D" {
-        return Err(format!(
-            "{}: theory VSOP87D uses the fixed equinox-of-J2000 frame and needs the \
-             D-rotation polynomials, which this evaluator does not implement; supply \
-             VSOP87E files",
-            path.display()
-        ));
+    if let Some((pic, pa, want, hloc)) = open {
+        if count != want {
+            return Err(format!(
+                "{}:{}: series VARIABLE {pic} *T**{pa} declares {want} terms, found {count} \
+                 (truncated file?)",
+                path.display(),
+                hloc
+            ));
+        }
     }
-    let last = theory.chars().last().unwrap_or(' ');
-    if !(theory.starts_with("VSOP87") && theory.chars().count() == 7 && ('A'..='F').contains(&last))
-    {
-        return Err(format!(
-            "{}: unrecognised theory tag {theory:?}",
-            path.display()
-        ));
-    }
-    Ok((orders, theory))
+    Ok(xyz)
 }
 
-/// Map a filename stem like `ura_l` (extension stripped, lowercased) to
-/// `(canonical body, variable)`. Returns `None` for non-planet files.
-fn match_planet_file(stem: &str) -> Option<(&'static str, usize)> {
-    let mut parts = stem.rsplitn(2, '_');
-    let var = match parts.next()? {
-        "l" => 0,
-        "b" => 1,
-        "r" => 2,
-        _ => return None,
-    };
-    let body = parts.next()?;
-    BODIES
-        .iter()
-        .find(|(_, prefixes)| prefixes.contains(&body))
-        .map(|(name, _)| (*name, var))
-}
-
-/// Load all eight planets' VSOP87E series from a directory of
-/// user-downloaded IMCCE ASCII series files (e.g. the extracted
-/// `vsop87e_big.tgz`). std-only, no new deps.
+/// Load the complete VSOP87E set (8 planets + Sun) from a directory of
+/// user-downloaded IMCCE files (`VSOP87E.mer ... VSOP87E.sun`). std-only,
+/// no new deps. See module docs for format, frame and theory rules.
 ///
-/// Selection, theory check and rejection rules: see the module docs.
-/// Fails (leaves nothing half-loaded) on: unreadable/invalid records,
-/// missing theory tag, `VSOP87D` data, non-zero LAMBDA/P/Q records,
-/// duplicate files for the same body+variable, or an incomplete set of
-/// bodies (all 8 planets with all 3 variables are required so a table can
-/// never mix E and B frames).
+/// Fails (leaves nothing half-loaded) on: missing files (the Sun is
+/// REQUIRED — E is barycentric and heliocentric positions subtract it),
+/// duplicate or unreadable files, malformed header/term records
+/// (precise `file:line` errors), non-E/E5 theory tags (VSOP87D is
+/// explicitly rejected: wrong variables AND wrong frame), or term counts
+/// that disagree with the headers (truncated file).
 pub fn load_vsop87e_dir(dir: impl AsRef<Path>) -> Result<Vsop87Table, String> {
     let dir = dir.as_ref();
     let mut entries: Vec<_> = fs::read_dir(dir)
@@ -251,65 +376,66 @@ pub fn load_vsop87e_dir(dir: impl AsRef<Path>) -> Result<Vsop87Table, String> {
         .filter(|p| p.is_file())
         .collect();
     entries.sort(); // deterministic across filesystems
-    let mut found: BTreeMap<(&str, usize), [Vec<Term>; MAX_ORDER]> = BTreeMap::new();
-    let mut any_planet_file = false;
-    for path in entries {
-        let Some(stem) = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-        else {
+    let mut found: BTreeMap<&'static str, &Path> = BTreeMap::new();
+    for path in &entries {
+        let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
             continue;
         };
-        let Some((body, var)) = match_planet_file(&stem) else {
-            continue; // satellite series, readmes, ...
+        let lower = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if !lower.to_ascii_lowercase().starts_with("vsop87e.") {
+            continue; // readmes, vsop87.doc, Fortran sources, other data
+        }
+        let Some(&(key, _, _, _)) = BODIES.iter().find(|(k, ..)| k.eq_ignore_ascii_case(ext))
+        else {
+            continue; // unknown VSOP87E.* body code
         };
-        any_planet_file = true;
-        let (orders, _theory) = parse_series(&path)?;
-        if found.insert((body, var), orders).is_some() {
+        if let Some(prev) = found.insert(key, path.as_path()) {
             return Err(format!(
-                "{}: duplicate series file for {body} variable {:?}",
+                "{}: duplicate VSOP87E file for {key} (also {})",
                 path.display(),
-                ["l", "b", "r"][var]
+                prev.display()
             ));
         }
     }
-    if !any_planet_file {
+    if found.is_empty() {
         return Err(format!(
-            "{}: no VSOP87 planet series files (<body>_l|b|r.<ext>) found",
+            "{}: no VSOP87E.<body> files found (need VSOP87E.mer..nep + VSOP87E.sun; \
+             download per crates/ephem/README.md)",
             dir.display()
         ));
     }
-    let mut bodies: BTreeMap<String, BodySeries> = BTreeMap::new();
-    let mut missing: Vec<String> = Vec::new();
-    for (name, _) in BODIES {
-        let mut series = [empty_orders(), empty_orders(), empty_orders()];
-        let mut have = true;
-        for var in 0..3 {
-            match found.remove(&(*name, var)) {
-                Some(o) => series[var] = o,
-                None => have = false,
-            }
-        }
-        if !have {
-            missing.push((*name).to_string());
+    let mut bodies: BTreeMap<String, BodyRect> = BTreeMap::new();
+    let mut missing: Vec<&str> = Vec::new();
+    for (_, name, hname, code) in BODIES {
+        let Some(path) = found.get(name_to_ext(name)) else {
+            missing.push(name);
             continue;
-        }
-        bodies.insert(
-            name.to_ascii_lowercase(),
-            BodySeries {
-                l: series[0].clone(),
-                b: series[1].clone(),
-                r: series[2].clone(),
-            },
-        );
+        };
+        let xyz = parse_body_file(path, hname, *code)?;
+        bodies.insert(name.to_ascii_lowercase(), BodyRect { xyz });
     }
     if !missing.is_empty() {
+        let sun = if missing.contains(&"Sun") {
+            " — VSOP87E.sun is REQUIRED: VSOP87E is barycentric and heliocentric \
+             positions are computed as planet minus Sun series"
+                .to_string()
+        } else {
+            String::new()
+        };
         return Err(format!(
-            "{}: incomplete VSOP87E set, missing l+b+r for: {}",
+            "{}: incomplete VSOP87E set, missing: {}{sun}",
             dir.display(),
             missing.join(", ")
         ));
     }
     Ok(Vsop87Table { bodies })
+}
+
+/// Canonical name -> accepted file extension key.
+fn name_to_ext(name: &str) -> &'static str {
+    BODIES
+        .iter()
+        .find(|(_, n, _, _)| *n == name)
+        .map(|(e, ..)| *e)
+        .unwrap_or("")
 }

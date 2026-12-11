@@ -46,8 +46,11 @@ const ROT_OFFSET: &[(&str, f64)] = &[
 
 /// Ephemeris over a body registry (typically `planetary::sol()`).
 /// `vsop87e: Some(table)` swaps the planet position source from the
-/// embedded VSOP87B series to user-supplied VSOP87E data (T34; see
-/// [`crate::vsop87e`] — the repo ships no E data, IMCCE terms).
+/// embedded VSOP87B series to user-supplied VSOP87E data (T34/T35; see
+/// [`crate::vsop87e`] — the repo ships no E data, IMCCE terms). The E
+/// table is barycentric; positions are returned heliocentric by
+/// subtracting the Sun E series, in the same ecliptic J2000 frame as the
+/// B path.
 #[derive(Clone, Debug)]
 pub struct Ephemeris {
     pub system: PlanetarySystem,
@@ -70,20 +73,20 @@ impl Ephemeris {
     }
 
     /// Swap the planet position source to a user-supplied VSOP87E table
-    /// (T34; build with [`crate::vsop87e::load_vsop87e_dir`]). The Moon
+    /// (T34/T35; build with [`crate::vsop87e::load_vsop87e_dir`]). The Moon
     /// keeps its ELP2000-82 geocentric series on top of the table's Earth.
     pub fn with_vsop87e(mut self, table: crate::vsop87e::Vsop87Table) -> Self {
         self.vsop87e = Some(std::sync::Arc::new(table));
         self
     }
 
-    /// Planet series source: user VSOP87E table when attached, else the
-    /// embedded VSOP87B arrays.
-    fn solution_for(&self, name: &str) -> Option<vsop87::VsopSolution<'_>> {
-        self.vsop87e
-            .as_ref()
-            .and_then(|t| t.solution(name))
-            .or_else(|| vsop87::solution(name))
+    /// Planet heliocentric position [m]: user VSOP87E table (barycentric
+    /// minus Sun) when attached, else the embedded VSOP87B arrays.
+    fn planet_pos(&self, name: &str, mjd: f64) -> Option<Vec3> {
+        if let Some(t) = &self.vsop87e {
+            return t.heliocentric_m(name, mjd);
+        }
+        vsop87::solution(name).map(|s| s.heliocentric_m(mjd))
     }
 
     /// Registry entry (radius/mu/period/obliquity passthrough).
@@ -100,14 +103,12 @@ impl Ephemeris {
             return Some(Vec3::ZERO); // star sits at the frame origin
         };
         if parent.eq_ignore_ascii_case("Sun") {
-            return self
-                .solution_for(body.name)
-                .map(|s| s.heliocentric_m(mjd.0));
+            return self.planet_pos(body.name, mjd.0);
         }
         if body.name.eq_ignore_ascii_case("Moon") {
             // T17: real lunar ephemeris. See luna.rs module docs for the
             // frame and the barycentre shortcut (documented, intended).
-            let earth = self.solution_for("Earth")?.heliocentric_m(mjd.0);
+            let earth = self.planet_pos("Earth", mjd.0)?;
             return Some(earth + crate::luna::geocentric_ecliptic(mjd.0));
         }
         None // moon with no series shipped
