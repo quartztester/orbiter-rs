@@ -198,6 +198,11 @@ pub struct DockPair {
     pub vessel: String,
     /// Parent partner vessel.
     pub partner: String,
+    /// Child's docking port index, verbatim from its `DOCKINFO` record
+    /// (T31: only re-emitted on save, never used by the physics).
+    pub own_port: String,
+    /// Parent's docking port index, verbatim from that same record.
+    pub partner_port: String,
 }
 
 /// Directed rigid-dock pairs from scenario `DOCKINFO` records: each
@@ -206,7 +211,7 @@ pub struct DockPair {
 /// the name to the vessel object at scenario load). Unresolvable partner
 /// names are skipped (tolerant, like the rest of the bridge).
 pub fn dock_links(scenario: &Scenario) -> Vec<DockPair> {
-    let edges: Vec<(String, String)> = scenario
+    let edges: Vec<(String, String, String, String)> = scenario
         .vessels
         .iter()
         .filter_map(|v| {
@@ -221,18 +226,25 @@ pub fn dock_links(scenario: &Scenario) -> Vec<DockPair> {
                         .iter()
                         .find(|p| p.name.eq_ignore_ascii_case(&d.partner_name))
                 })?;
-            Some((v.name.clone(), p.name.clone()))
+            Some((
+                v.name.clone(),
+                p.name.clone(),
+                d.own_port.clone(),
+                d.partner_port.clone(),
+            ))
         })
-        .collect();
+        .collect::<Vec<(String, String, String, String)>>();
     edges
         .iter()
-        .filter(|(child, partner)| {
+        .filter(|(child, partner, ..)| {
             child != partner
-                && (child > partner || !edges.iter().any(|(c, p)| c == partner && p == child))
+                && (child > partner || !edges.iter().any(|(c, p, ..)| c == partner && p == child))
         })
-        .map(|(vessel, partner)| DockPair {
+        .map(|(vessel, partner, own_port, partner_port)| DockPair {
             vessel: vessel.clone(),
             partner: partner.clone(),
+            own_port: own_port.clone(),
+            partner_port: partner_port.clone(),
         })
         .collect()
 }

@@ -283,6 +283,11 @@ pub struct DockLink {
     /// Partner vessel name (diagnostics; the coupling itself is by
     /// reference in [`VesselSim::apply_dock`]).
     pub partner: String,
+    /// Own docking port index, verbatim scn text (T31; only used to
+    /// re-emit the `DOCKINFO` record on save, never by the physics).
+    pub own_port: String,
+    /// Partner's docking port index, verbatim scn text (T31, as above).
+    pub partner_port: String,
     /// Child origin offset in the **partner body frame** [m].
     pub d_off: Vec3,
     /// Constant attitude offset, `quat_d = quat_p * q_off`.
@@ -572,12 +577,20 @@ impl VesselSim {
     /// `d_off = R_p^T (r_self - r_p)`, `q_off = conj(q_p) * q_self`
     /// (see [`DockLink`]; mirrors upstream building the `SuperVessel` from
     /// the mated ports, `Psys.cpp:444-461`). Call at t=0 only.
-    pub fn dock_to(&mut self, partner: &VesselSim, partner_name: &str) {
+    pub fn dock_to(
+        &mut self,
+        partner: &VesselSim,
+        partner_name: &str,
+        own_port: &str,
+        partner_port: &str,
+    ) {
         let (rp, rs) = (partner.state, self.state);
         let d_off = partner.att().to_mat3().tmul(rs.pos - rp.pos);
         let q_off = quat_mul(quat_conj(partner.att()), self.att()).normalized();
         self.dock = Some(DockLink {
             partner: partner_name.to_string(),
+            own_port: own_port.to_string(),
+            partner_port: partner_port.to_string(),
             d_off,
             q_off,
         });

@@ -41,10 +41,12 @@ fn docked_pair() -> (VesselSim, VesselSim) {
         vec![DockPair {
             vessel: "STS-101".into(),
             partner: "ISS".into(),
+            own_port: "0".into(),
+            partner_port: "1".into(),
         }],
         "reciprocal DOCKINFO records dedupe to one directed edge"
     );
-    child.dock_to(&parent, "ISS");
+    child.dock_to(&parent, "ISS", "0", "1");
     (parent, child)
 }
 

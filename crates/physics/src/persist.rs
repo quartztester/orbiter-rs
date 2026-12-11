@@ -19,6 +19,9 @@
 //! [`from_scn_text`] reuses the existing scenario→bridge path
 //! ([`crate::bridge::initial_states`]); `VesselConfig` (not an scn
 //! concept) is supplied by the caller and applied to every vessel.
+//! Docked vessels round-trip: [`to_scn_text`] writes the upstream
+//! `DOCKINFO` record for each side of a pair, and [`from_scn_text`]
+//! re-applies the rigid link through [`crate::bridge::dock_links`].
 //!
 //! shortcut: attitude (quat) and RCS state are not part of the scn grammar
 //! we emit — parsed vessels start at rest attitude like upstream legacy
@@ -43,6 +46,22 @@ pub fn to_scn_text(vessels: &[ScnVessel<'_>], mjd: Mjd, focus: Option<&str>) -> 
     if let Some(f) = focus {
         out.push_str(&format!("BEGIN_FOCUS\n  Ship {f}\nEND_FOCUS\n"));
     }
+    // T31: upstream writes each mated vessel's own dock list, so both sides
+    // of a pair get a DOCKINFO record (ref Src/Orbiter/Vessel.cpp:8382-8387,
+    // WriteStatus: `  DOCKINFO i:j,Name`). v0 models one port pair and the
+    // link lives only on the child, so precompute the reciprocal record
+    // keyed by the partner's (already scenario-resolved, exact) name.
+    let reciprocal: Vec<(String, String)> = vessels
+        .iter()
+        .filter_map(|(name, _, sim)| {
+            sim.dock.as_ref().map(|d| {
+                (
+                    d.partner.clone(),
+                    format!("  DOCKINFO {}:{},{}\n", d.partner_port, d.own_port, name),
+                )
+            })
+        })
+        .collect();
     for (name, body, sim) in vessels {
         out.push_str(&format!("BEGIN_VESSEL {name}\n"));
         match (sim.nav, sim.anchor) {
@@ -71,6 +90,17 @@ pub fn to_scn_text(vessels: &[ScnVessel<'_>], mjd: Mjd, focus: Option<&str>) -> 
                 ));
                 out.push_str("    }\n  }\n");
             }
+        }
+        // Docked vessels get the upstream record `own:partner,Name`
+        // (ref Src/Orbiter/Vessel.cpp:8384); undocked ones get none.
+        if let Some(d) = &sim.dock {
+            out.push_str(&format!(
+                "  DOCKINFO {}:{},{}\n",
+                d.own_port, d.partner_port, d.partner
+            ));
+        }
+        if let Some((_, line)) = reciprocal.iter().find(|(p, _)| p == name) {
+            out.push_str(line);
         }
         out.push_str("END_VESSEL\n");
     }
@@ -169,6 +199,19 @@ pub fn from_scn_text(
         if let Some(sim) = built() {
             out.push((name, sim));
         }
+    }
+    // T31: DOCKINFO records restore the rigid link, same capture as the
+    // CLI apply loop (bridge::dock_links -> dock_to). A pair with one side
+    // unbuildable stays free-flight (like the CLI's fallback).
+    for pair in bridge::dock_links(&sc) {
+        let pos = |n: &str| out.iter().position(|(v, _)| v == n);
+        let (Some(ci), Some(pi)) = (pos(&pair.vessel), pos(&pair.partner)) else {
+            continue;
+        };
+        let partner = out[pi].1.clone();
+        out[ci]
+            .1
+            .dock_to(&partner, &pair.partner, &pair.own_port, &pair.partner_port);
     }
     Ok(out)
 }

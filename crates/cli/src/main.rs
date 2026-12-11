@@ -533,7 +533,7 @@ fn cmd_simulate(args: &[String]) -> i32 {
     let mut docked_done: Vec<String> = Vec::new();
     let mut undock_applied = false;
     for pair in physics::bridge::dock_links(&scenario) {
-        let (child, parent) = (pair.vessel, pair.partner);
+        let (child, parent) = (pair.vessel.clone(), pair.partner.clone());
         let taken =
             |n: &str| Some(n) == burn_target.as_deref() || Some(n) == surface_target.as_deref();
         let (Some((_, cs)), Some((_, ps))) = (
@@ -555,7 +555,7 @@ fn cmd_simulate(args: &[String]) -> i32 {
         let primary = physics::Primary::from_body(body);
         let mut psim = physics::VesselSim::orbital(physics::VesselConfig::default(), primary, *ps);
         let mut csim = physics::VesselSim::orbital(physics::VesselConfig::default(), primary, *cs);
-        csim.dock_to(&psim, &parent);
+        csim.dock_to(&psim, &parent, &pair.own_port, &pair.partner_port);
         println!("VESSEL {parent} (frame: {body_name})");
         print_state("  start", ps);
         println!("VESSEL {child} (frame: {body_name})");
