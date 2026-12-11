@@ -141,7 +141,8 @@ fn session(
         Ok(s) => s,
         Err(_) => return SessionEnd::Disconnected,
     };
-    let reader_handle = thread::spawn(move || {
+    let (alive_tx, alive_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
         let br = BufReader::new(reader);
         for line in br.lines() {
             let Ok(line) = line else { break };
@@ -160,6 +161,7 @@ fn session(
             }
         }
         // EOF or read error: sender drops -> loop sees Disconnected.
+        let _ = alive_tx.send(());
     });
 
     let mut out = match stream.try_clone() {
@@ -198,6 +200,9 @@ fn session(
             break;
         }
         sim.step(opts.dt);
+        // The step loop is an intentional fast-forward spin; yield so the
+        // reader thread (and CI runners with few cores) get scheduled.
+        thread::yield_now();
         if let Some(tc) = auto_cutoff {
             if sim.t + 1e-9 >= tc {
                 sim.burn = None;
@@ -228,7 +233,12 @@ fn session(
         }
     }
     let _ = out.shutdown(std::net::Shutdown::Both);
-    let _ = reader_handle.join();
+    // Grace, never hard-join: on Windows a duplicated socket handle may not
+    // abort the reader's blocked read on shutdown (Linux dup() does), which
+    // deadlocked session teardown in CI windows-latest. The socket is shut
+    // down either way, so an orphaned reader exits on its next read and no
+    // handle leaks; run() must return promptly.
+    let _ = alive_rx.recv_timeout(Duration::from_millis(500));
     end
 }
 
