@@ -41,7 +41,7 @@ fn surface_capture_writes_png_with_the_scene() {
         light_override: false,
         transparent: false,
     }];
-    let out = std::env::temp_dir().join("t20_surface_capture.png");
+    let out = std::env::temp_dir().join(format!("t20_surface_capture_{}.png", std::process::id()));
     r.surface_capture(&items, CLEAR, &out).expect("capture ok");
 
     let bytes = std::fs::read(&out).expect("png written");

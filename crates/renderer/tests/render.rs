@@ -150,7 +150,8 @@ fn png_snapshot_written() {
     };
     let gpu = r.upload_mesh(&fixture_sphere());
     let img = r.render_scene(&[(&gpu, ModelTransform::IDENTITY)], CLEAR);
-    let path = std::env::temp_dir().join("orbiter_renderer_t7.png");
+    // Unique per-process name: parallel suite legs/tests share /tmp.
+    let path = std::env::temp_dir().join(format!("orbiter_renderer_t7_{}.png", std::process::id()));
     save_png(&path, 32, 32, &img).expect("save_png");
     let bytes = std::fs::read(&path).expect("read png");
     eprintln!("png {} bytes", bytes.len());

@@ -125,7 +125,13 @@ fn scenario_earth_and_system_stages() {
     let items = renderer::scenario_items(&scene, &models, &eph, &mjd, &sc, &view, H, Some(30.0));
     renderer::apply_view(&mut r, &view);
     let img = r.render_items(&items, [0.0, 0.0, 0.0, 1.0]);
-    save_png(&std::env::temp_dir().join("t16_earth.png"), W, H, &img).expect("save");
+    save_png(
+        &std::env::temp_dir().join(format!("t16_earth_{}.png", std::process::id())),
+        W,
+        H,
+        &img,
+    )
+    .expect("save");
 
     // Background palettes from the planets-only frame.
     let space: Vec<f32> = (0..W)
@@ -217,7 +223,13 @@ fn scenario_earth_and_system_stages() {
     let items = renderer::scenario_items(&scene, &models, &eph, &mjd2, &sc2, &view, SH, None);
     renderer::apply_view(&mut r, &view);
     let img = r.render_items(&items, [0.0, 0.0, 0.0, 1.0]);
-    save_png(&std::env::temp_dir().join("t16_system.png"), SW, SH, &img).expect("save");
+    save_png(
+        &std::env::temp_dir().join(format!("t16_system_{}.png", std::process::id())),
+        SW,
+        SH,
+        &img,
+    )
+    .expect("save");
 
     let mut blobs = 0usize;
     for name in [

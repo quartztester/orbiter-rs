@@ -73,7 +73,7 @@ fn simulate_solar_system_ok() {
 fn simulate_orbit_vessel_stays_bounded() {
     // Real orbital state: LEO circular 6771 km, 90 s of RK4. Must move,
     // stay near the same radius, and never diverge.
-    let scn_path = std::env::temp_dir().join("orbiter_rs_leo.scn");
+    let scn_path = std::env::temp_dir().join(format!("orbiter_rs_leo_{}.scn", std::process::id()));
     std::fs::write(
         &scn_path,
         "BEGIN_DESC\nleo\nEND_DESC\nBEGIN_ENVIRONMENT\n  System Sol\n  Date MJD 57492.0\n\
@@ -153,7 +153,8 @@ fn help_exits_zero() {
 #[test]
 fn render_msh_writes_textured_png() {
     let _gpu = gpu_lock();
-    let out = std::env::temp_dir().join("orbiter_cli_render_msh.png");
+    let out =
+        std::env::temp_dir().join(format!("orbiter_cli_render_msh_{}.png", std::process::id()));
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run(&[
         "render-msh",
@@ -200,7 +201,8 @@ fn info_resolves_mesh_refs() {
     }
     let scn = "BEGIN_ENVIRONMENT\n  System Sol\n  Date MJD 57492.5\nEND_ENVIRONMENT\n\
                BEGIN_SHIPS\nGL-01S:DG-S\n  MESH Meshes/Cyl.msh\n  STATUS Landed Earth\nEND\nEND_SHIPS\n";
-    let path = std::env::temp_dir().join("orbiter_cli_mesh_test.scn");
+    let path =
+        std::env::temp_dir().join(format!("orbiter_cli_mesh_test_{}.scn", std::process::id()));
     std::fs::write(&path, scn).unwrap();
     let (code, stdout, stderr) = run(&["info", path.to_str().unwrap()]);
     let _ = std::fs::remove_file(&path);
@@ -236,7 +238,7 @@ fn speeds(stdout: &str) -> Vec<f64> {
 
 #[test]
 fn simulate_burn_prograde_raises_speed_and_burns_fuel() {
-    let scn_path = std::env::temp_dir().join("orbiter_rs_burn.scn");
+    let scn_path = std::env::temp_dir().join(format!("orbiter_rs_burn_{}.scn", std::process::id()));
     std::fs::write(
         &scn_path,
         "BEGIN_ENVIRONMENT\n  System Sol\n  Date MJD 57492.0\nEND_ENVIRONMENT\n\
@@ -297,8 +299,9 @@ fn simulate_burn_bad_mode_fails() {
 /// T14: `--attitude` PD autopilot + `--save-out` scenario persistence.
 #[test]
 fn simulate_attitude_and_save_out() {
-    let scn_path = std::env::temp_dir().join("orbiter_rs_att.scn");
-    let out_path = std::env::temp_dir().join("orbiter_rs_att_saved.scn");
+    let scn_path = std::env::temp_dir().join(format!("orbiter_rs_att_{}.scn", std::process::id()));
+    let out_path =
+        std::env::temp_dir().join(format!("orbiter_rs_att_saved_{}.scn", std::process::id()));
     std::fs::write(
         &scn_path,
         "BEGIN_ENVIRONMENT\n  System Sol\n  Date MJD 57492.0\nEND_ENVIRONMENT\n\
@@ -408,8 +411,8 @@ fn render_scene_cli_writes_pngs() {
         eprintln!("SKIP: no GPU adapter on this leg");
         return;
     }
-    let out = std::env::temp_dir().join("t13_cli_earth.png");
-    let all = std::env::temp_dir().join("t13_cli_all.png");
+    let out = std::env::temp_dir().join(format!("t13_cli_earth_{}.png", std::process::id()));
+    let all = std::env::temp_dir().join(format!("t13_cli_all_{}.png", std::process::id()));
     let (code, stdout, stderr) = run(&[
         "render-scene",
         "2016-04-14T16:00Z",
@@ -475,7 +478,8 @@ fn base_state_vessel_without_focus_uses_own_base() {
     // fell back to the Sun frame and got Sun-slingshotted to 4e21 m.
     // BASE_STATE is base-relative upstream: the vessel's own BASE body
     // must decide the frame. No BEGIN_FOCUS block below on purpose.
-    let scn_path = std::env::temp_dir().join("orbiter_rs_nofocus.scn");
+    let scn_path =
+        std::env::temp_dir().join(format!("orbiter_rs_nofocus_{}.scn", std::process::id()));
     std::fs::write(
         &scn_path,
         "BEGIN_DESC\nnofocus\nEND_DESC\nBEGIN_ENVIRONMENT\n  System Sol\n  Date MJD 57492.0\n\
@@ -528,7 +532,7 @@ fn render_scenario_cli_and_unknown_class_warning() {
     // "no ephemeris") is DEAD since T17: ELP2000-82 gives the Moon a
     // position, so the moon-base vessel composes like any planet.
     let scn_path = fixture("upstream_solar_system.scn");
-    let out = std::env::temp_dir().join("t16_cli_system.png");
+    let out = std::env::temp_dir().join(format!("t16_cli_system_{}.png", std::process::id()));
     let (code, stdout, stderr) = run(&[
         "render",
         scn_path.to_str().unwrap(),
@@ -559,7 +563,7 @@ fn render_scenario_cli_and_unknown_class_warning() {
         "system PNG magic missing"
     );
     // earth cam smoke on the verbatim ISS fixture.
-    let out2 = std::env::temp_dir().join("t16_cli_earth.png");
+    let out2 = std::env::temp_dir().join(format!("t16_cli_earth_{}.png", std::process::id()));
     let (code2, stdout2, stderr2) = run(&[
         "render",
         fixture("upstream_iss.scn").to_str().unwrap(),
