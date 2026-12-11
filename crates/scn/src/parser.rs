@@ -3,8 +3,8 @@
 //! Line-oriented tokenizer + tolerant recursive parser for Orbiter .scn files.
 
 use crate::{
-    Attitude, BaseState, DescKind, Description, Environment, ExtraBlock, Focus, Fuel, Scenario,
-    ScnError, Status, Thrust, Vessel,
+    Attitude, BaseState, DescKind, Description, DockInfo, Environment, ExtraBlock, Focus, Fuel,
+    Scenario, ScnError, Status, Thrust, Vessel,
 };
 use obcore::{Mjd, Vec3};
 use std::collections::HashSet;
@@ -496,6 +496,27 @@ fn set_val(v: &mut Vessel, key: &str, rest: &str) {
             if !rest.is_empty() {
                 st.text = Some(rest.to_string());
             }
+        }
+        "dockinfo" => {
+            // First record of upstream grammar `own:partner,name ...`
+            // (Vesselstatus.cpp:295-310); malformed input leaves the key in
+            // `unknown` only. The raw line stays in `unknown` either way.
+            if v.dock_info.is_none() {
+                if let Some(tok) = rest.split_whitespace().next() {
+                    if let Some((own, rem)) = tok.split_once(':') {
+                        if let Some((port, name)) = rem.split_once(',') {
+                            if !name.is_empty() {
+                                v.dock_info = Some(DockInfo {
+                                    own_port: own.to_string(),
+                                    partner_port: port.to_string(),
+                                    partner_name: name.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            v.unknown.push((key.to_string(), rest.to_string()));
         }
         "fuel" => v
             .fuel

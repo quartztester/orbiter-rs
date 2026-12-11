@@ -186,6 +186,57 @@ pub fn focus_body(scenario: &Scenario) -> Option<String> {
         })
 }
 
+/// One rigid dock link declared by scenario `DOCKINFO` records (T30).
+/// Upstream both vessels of a mated pair list each other
+/// (`Vesselstatus.cpp:559-565` resolves both sides); v0 needs one directed
+/// edge, so reciprocal records are deduped and the partner is the parent
+/// whose name sorts first (deterministic "mothership" rule; upstream's dock
+/// master concept is not modelled).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DockPair {
+    /// Child vessel whose state is partner-derived.
+    pub vessel: String,
+    /// Parent partner vessel.
+    pub partner: String,
+}
+
+/// Directed rigid-dock pairs from scenario `DOCKINFO` records: each
+/// vessel's `dock_info.partner_name` is resolved against the scenario's
+/// vessel names (exact first, case-insensitive fallback — upstream resolves
+/// the name to the vessel object at scenario load). Unresolvable partner
+/// names are skipped (tolerant, like the rest of the bridge).
+pub fn dock_links(scenario: &Scenario) -> Vec<DockPair> {
+    let edges: Vec<(String, String)> = scenario
+        .vessels
+        .iter()
+        .filter_map(|v| {
+            let d = v.dock_info.as_ref()?;
+            let p = scenario
+                .vessels
+                .iter()
+                .find(|p| p.name == d.partner_name)
+                .or_else(|| {
+                    scenario
+                        .vessels
+                        .iter()
+                        .find(|p| p.name.eq_ignore_ascii_case(&d.partner_name))
+                })?;
+            Some((v.name.clone(), p.name.clone()))
+        })
+        .collect();
+    edges
+        .iter()
+        .filter(|(child, partner)| {
+            child != partner
+                && (child > partner || !edges.iter().any(|(c, p)| c == partner && p == child))
+        })
+        .map(|(vessel, partner)| DockPair {
+            vessel: vessel.clone(),
+            partner: partner.clone(),
+        })
+        .collect()
+}
+
 /// Case-insensitive V3 lookup in vessel `unknown` keys (legacy `RPOS`/`RVEL`
 /// end up there).
 fn vec3_unknown(v: &Vessel, key: &str) -> Option<Vec3> {

@@ -368,3 +368,46 @@ fn tolerates_flightparams_and_modern_blocks() {
         "FLIGHTPARAMS lost: {keys:?}"
     );
 }
+
+// --- T30: DOCKINFO parsing ------------------------------------------------------
+
+#[test]
+fn dockinfo_fields_exact() {
+    let sc = scn::parse_str(&fixture("upstream_iss.scn")).expect("parse");
+    let iss = sc.vessels.iter().find(|v| v.name == "ISS").unwrap();
+    assert_eq!(
+        iss.dock_info,
+        Some(scn::DockInfo {
+            own_port: "1".into(),
+            partner_port: "0".into(),
+            partner_name: "STS-101".into(),
+        }),
+        "ISS DOCKINFO 1:0,STS-101 (fixture line 'DOCKINFO 1:0,STS-101')"
+    );
+    let sts = sc.vessels.iter().find(|v| v.name == "STS-101").unwrap();
+    assert_eq!(
+        sts.dock_info,
+        Some(scn::DockInfo {
+            own_port: "0".into(),
+            partner_port: "1".into(),
+            partner_name: "ISS".into(),
+        })
+    );
+    // Backwards compat: raw line stays in `unknown` (nothing is lost).
+    for v in [iss, sts] {
+        assert!(
+            v.unknown.iter().any(|(k, _)| k == "DOCKINFO"),
+            "{}: DOCKINFO lost from unknown",
+            v.name
+        );
+    }
+    // Vessels without DOCKINFO keep the additive-default None.
+    let plain =
+        scn::parse_str("BEGIN_SHIPS\nX:ShuttleA\n  STATUS Landed Earth\nEND\nEND_SHIPS\n").unwrap();
+    assert_eq!(plain.vessels[0].dock_info, None);
+    // Malformed record: tolerated, unknown-only, no panic.
+    let bad =
+        scn::parse_str("BEGIN_SHIPS\nX:ShuttleA\n  DOCKINFO nonsense\nEND\nEND_SHIPS\n").unwrap();
+    assert_eq!(bad.vessels[0].dock_info, None);
+    assert_eq!(bad.vessels[0].unknown[0].0, "DOCKINFO");
+}

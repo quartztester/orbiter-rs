@@ -45,4 +45,6 @@ pub use bridge::initial_states;
 pub use clock::SimTime;
 pub use orbital::{kepler_elements, OrbitalElements};
 pub use persist::{from_scn_text, to_scn_text};
-pub use vessel::{AttitudeMode, BurnDir, NavMode, Primary, RcsInput, VesselConfig, VesselSim};
+pub use vessel::{
+    AttitudeMode, BurnDir, DockLink, NavMode, Primary, RcsInput, VesselConfig, VesselSim,
+};

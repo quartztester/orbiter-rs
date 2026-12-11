@@ -250,6 +250,45 @@ pub fn quat_conj(q: Quat) -> Quat {
     Quat::new(-q.v.x, -q.v.y, -q.v.z, q.s)
 }
 
+/// Rigid dock attachment captured from the two vessels' *initial* states
+/// (T30 v0). Mirrors upstream docking: `PlanetarySystem::DockVessels`
+/// (`Psys.cpp:444-461`) builds a `SuperVessel` — one rigid `RigidBody` for
+/// the whole mated complex — and every step each component vessel's state is
+/// *derived* from the complex state by
+/// `SuperVessel::ComponentStateVectors` (`SuperVessel.cpp:942-948`):
+/// `pos_c = pos + R*(rpos_c - cg)`, `vel_c = vel + R*(offset x omega)`
+/// (upstream's cross argument order; we use the equivalent textbook
+/// rigid-body form `omega x offset` with the standard ω sign),
+/// `Q_c = Q * rq_c`, `omega_c = tmul(rrot, omega)`.
+///
+/// v0 simplification: exactly one parent/child pair (no CoG/mass merge, no
+/// multi-vessel complex, no `cg` term — the child rides a fixed offset from
+/// the *partner's own* origin), and `omega_d = omega_p` (inertial angular
+/// rate is shared; upstream's body-frame form `R_off^T·omega_p` coincides
+/// with it for `q_off = identity`, the case every v0 scenario has since the
+/// bridge does not yet parse `AROT`).
+///
+/// Math enforced every step (subscript p = partner, all in the primary-body
+/// centred inertial frame; `R_p = quat_p.to_mat3()`, body→inertial):
+/// ```text
+/// r_dock = r_p + R_p * d_off
+/// v_dock = v_p + R_p * (omega_p x d_off)
+/// quat_d = normalise(quat_p * q_off)
+/// omega_d = omega_p            (v0, see above)
+/// ```
+/// captured at dock time from the INITIAL states:
+/// `d_off = R_p0^T * (r_d0 - r_p0)`, `q_off = conj(quat_p0) * quat_d0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DockLink {
+    /// Partner vessel name (diagnostics; the coupling itself is by
+    /// reference in [`VesselSim::apply_dock`]).
+    pub partner: String,
+    /// Child origin offset in the **partner body frame** [m].
+    pub d_off: Vec3,
+    /// Constant attitude offset, `quat_d = quat_p * q_off`.
+    pub q_off: Quat,
+}
+
 /// Central-body parameters needed by the point-mass model.
 #[derive(Clone, Copy, Debug)]
 pub struct Primary {
@@ -459,6 +498,10 @@ pub struct VesselSim {
     /// via [`planetary::atmosphere::for_body`] on the primary's registry
     /// name. `None` (default) = vacuum: every pre-T15 scenario is unchanged.
     pub atm: Option<planetary::BodyAtmosphere>,
+    /// Rigid dock attachment (T30 v0): `Some` = this vessel's state is
+    /// derived from the partner every step and its own thrust/attitude
+    /// controls are ignored (v0 limit, logged not panicked).
+    pub dock: Option<DockLink>,
 }
 
 impl VesselSim {
@@ -483,6 +526,7 @@ impl VesselSim {
             attitude: None,
             rcs_empty: false,
             atm: None,
+            dock: None,
         }
     }
 
@@ -521,6 +565,54 @@ impl VesselSim {
     /// Schedule `(t0, t1)` burn with `dir` attitude (sim seconds).
     pub fn set_burn(&mut self, t0: f64, t1: f64, dir: BurnDir) {
         self.burn = Some((t0, t1, dir));
+    }
+
+    /// Enter the Docked state on `partner`, capturing the rigid attachment
+    /// from the two vessels' **current (= initial) states**:
+    /// `d_off = R_p^T (r_self - r_p)`, `q_off = conj(q_p) * q_self`
+    /// (see [`DockLink`]; mirrors upstream building the `SuperVessel` from
+    /// the mated ports, `Psys.cpp:444-461`). Call at t=0 only.
+    pub fn dock_to(&mut self, partner: &VesselSim, partner_name: &str) {
+        let (rp, rs) = (partner.state, self.state);
+        let d_off = partner.att().to_mat3().tmul(rs.pos - rp.pos);
+        let q_off = quat_mul(quat_conj(partner.att()), self.att()).normalized();
+        self.dock = Some(DockLink {
+            partner: partner_name.to_string(),
+            d_off,
+            q_off,
+        });
+        self.apply_dock(partner);
+    }
+
+    /// Break the dock link: `docked` becomes false and the state last
+    /// derived from the partner becomes this vessel's free state (it is left
+    /// untouched, so the next `step` integrates it from there).
+    pub fn undock(&mut self) {
+        self.dock = None;
+    }
+
+    /// True while rigidly docked to a partner.
+    pub fn is_docked(&self) -> bool {
+        self.dock.is_some()
+    }
+
+    /// Re-derive this vessel's state from the (already stepped) partner per
+    /// the [`DockLink`] kinematics; a no-op when not docked. The caller owns
+    /// the pair: step the partner, then call this on the child (see the
+    /// `simulate` dock-pair branch in the CLI).
+    pub fn apply_dock(&mut self, partner: &VesselSim) {
+        let Some(link) = &self.dock else {
+            return;
+        };
+        let rp = partner.state;
+        let r_mat = partner.att().to_mat3();
+        let pos = rp.pos + r_mat * link.d_off;
+        let vel = rp.vel + r_mat * partner.omega.cross(link.d_off);
+        let quat = quat_mul(partner.att(), link.q_off).normalized();
+        self.state = BodyState::with_attitude(pos, vel, quat);
+        // v0: share the partner's angular rate (see DockLink docs for the
+        // upstream body-frame transform this stands in for).
+        self.omega = partner.omega;
     }
 
     /// Burn overlap `[t, t+dt] ∩ [t0, t1]` [s]; 0 if not burning/fuel out.
@@ -787,6 +879,21 @@ impl VesselSim {
                 }
             }
             NavMode::Orbital => {
+                // Docked (T30 v0): kinematic child — state is derived from
+                // the partner by the pair owner via [`VesselSim::apply_dock`]
+                // after the partner steps; own integration is skipped.
+                if self.dock.is_some() {
+                    if self.burn_overlap(self.t, dt) > 0.0
+                        || self.rcs_input.0 != 0
+                        || self.attitude.is_some()
+                    {
+                        eprintln!(
+                            "debug: docked vessel controls ignored (T30 v0: state is partner-derived)"
+                        );
+                    }
+                    self.t += dt;
+                    return;
+                }
                 // fixed-step RK4 over pos/vel with time-dependent accel
                 let h = dt * 0.5;
                 let s = self.state;

@@ -61,6 +61,7 @@ fn usage() {
          \x20              [--vessel-at lat,lon]             surface-place first Landed vessel (deg)\n\
          \x20              [--burn t0,t1,prograde|retrograde|radial]  main-engine burn on first Orbit vessel\n\
          \x20              [--attitude prograde|retrograde|hold]  RCS attitude autopilot on first Orbit vessel\n\
+         \x20              [--undock VESSEL]             break that vessel's dock link at t=0\n\
          \x20              [--save-out FILE.scn]                  write final states as scenario file\n\
          \x20              [--mass kg] [--thrust N] [--isp s]        vessel params for --burn\n\
          \x20 bodies                                      list the Sol body registry\n\
@@ -220,6 +221,8 @@ struct SimOpts {
     /// `--save-out FILE.scn`: write the post-run states as a scenario file
     /// parseable by this CLI (T14 persistence).
     save_out: Option<String>,
+    /// `--undock VESSEL`: break that vessel's T30 dock link at t=0.
+    undock: Option<String>,
 }
 
 /// True for legacy `STATUS Landed <body>` grammar. Landed vessels are
@@ -279,6 +282,7 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
         isp: defaults.isp_s,
         attitude: None,
         save_out: None,
+        undock: None,
     };
     let mut i = 1;
     while i < args.len() {
@@ -334,6 +338,7 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
                 }
             },
             "--save-out" => opts.save_out = Some(v),
+            "--undock" => opts.undock = Some(v),
             "--mass" | "--thrust" | "--isp" => match v.parse::<f64>() {
                 Ok(x) if x > 0.0 => match flag {
                     "--mass" => opts.mass = x,
@@ -523,12 +528,74 @@ fn cmd_simulate(args: &[String]) -> i32 {
             ));
         }
     }
+    // T30: vessels joined by scenario DOCKINFO are simulated as one rigid
+    // pair (child state partner-derived each step; physics::DockLink).
+    let mut docked_done: Vec<String> = Vec::new();
+    let mut undock_applied = false;
+    for pair in physics::bridge::dock_links(&scenario) {
+        let (child, parent) = (pair.vessel, pair.partner);
+        let taken =
+            |n: &str| Some(n) == burn_target.as_deref() || Some(n) == surface_target.as_deref();
+        let (Some((_, cs)), Some((_, ps))) = (
+            states.iter().find(|(n, _)| *n == child),
+            states.iter().find(|(n, _)| *n == parent),
+        ) else {
+            continue; // no simulatable state on one side — free-fall fallback
+        };
+        if taken(&child) || taken(&parent) {
+            continue; // --burn/--attitude/--vessel-at own those sims
+        }
+        let pvessel = scenario.vessels.iter().find(|v| v.name == parent);
+        let body_name = pvessel
+            .map(|v| primary_body(v, focus_body))
+            .unwrap_or("Sun");
+        let Some(body) = system.lookup(body_name) else {
+            continue;
+        };
+        let primary = physics::Primary::from_body(body);
+        let mut psim = physics::VesselSim::orbital(physics::VesselConfig::default(), primary, *ps);
+        let mut csim = physics::VesselSim::orbital(physics::VesselConfig::default(), primary, *cs);
+        csim.dock_to(&psim, &parent);
+        println!("VESSEL {parent} (frame: {body_name})");
+        print_state("  start", ps);
+        println!("VESSEL {child} (frame: {body_name})");
+        print_state("  start", cs);
+        if opts.undock.as_deref() == Some(child.as_str()) {
+            csim.undock();
+            undock_applied = true;
+            println!("  UNDOCK : {child} undocked at t=0 (free flight from here)");
+        } else {
+            println!("  DOCK   : {child} rigidly attached to {parent} (T30 v0)");
+        }
+        for _ in 0..opts.steps {
+            psim.step(opts.dt);
+            csim.step(opts.dt); // no-op while docked (kinematic)
+            csim.apply_dock(&psim);
+        }
+        print_state("  end  ", &psim.state);
+        print_state("  end  ", &csim.state);
+        save_list.push((parent.clone(), body_name.to_string(), psim));
+        save_list.push((child.clone(), body_name.to_string(), csim));
+        docked_done.push(parent);
+        docked_done.push(child);
+    }
+    if let Some(name) = &opts.undock {
+        if !undock_applied {
+            eprintln!(
+                "error: --undock {name}: no docked vessel {name:?} simulated (check DOCKINFO)"
+            );
+            return 1;
+        }
+    }
     // shared frame helpers for --save-out (final-time surface states)
     let eph_save = ephem::Ephemeris {
         system: system.clone(),
     };
     let end_mjd = clock.advanced(opts.dt * opts.steps as f64).mjd;
     for (name, state) in &states {
+        if docked_done.contains(name) {
+            continue; // simulated as a rigid dock pair above (T30)
+        }
         if Some(name) == burn_target.as_ref() || Some(name) == surface_target.as_ref() {
             continue; // handled above with the T11 flight/surface model
         }

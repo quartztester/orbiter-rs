@@ -112,6 +112,25 @@ pub struct Thrust {
     pub fields: Vec<(String, String)>,
 }
 
+/// One `DOCKINFO` record: `ownPort:partnerPort,partnerName` (space-separated
+/// records per line). Grammar source: upstream `Vessel::ParseStatus`,
+/// `orbiter-ref/Src/Orbiter/Vesselstatus.cpp:295-310` — the record count is
+/// the number of `:` on the line and each token is scanned with
+/// `sscanf(pd, "%d:%d,%s", &idx, &ridx, cbuf)` where `idx` is the own docking
+/// port index, `ridx` the partner's port index and `cbuf` the partner vessel
+/// *name*. Ports are kept verbatim as strings (v0: physics does not need the
+/// port indices). shortcut: only the first record of a multi-record line is
+/// modelled; extra records stay in `Vessel::unknown`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DockInfo {
+    /// Own docking port index (verbatim text, upstream `%d`).
+    pub own_port: String,
+    /// Partner's docking port index (upstream `%d`).
+    pub partner_port: String,
+    /// Partner vessel name (upstream `%s`).
+    pub partner_name: String,
+}
+
 /// One vessel (legacy `name:class` entry or modern `BEGIN_VESSEL` block).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Vessel {
@@ -129,6 +148,8 @@ pub struct Vessel {
     pub attitude: Option<Attitude>,
     pub fuel: Option<Fuel>,
     pub thrust: Option<Thrust>,
+    /// First `DOCKINFO` record of the vessel block (T30 docking).
+    pub dock_info: Option<DockInfo>,
     /// `ARRAY <name>` sections, generic (body lines when brace-delimited).
     pub arrays: Vec<ExtraBlock>,
     /// Every key scn does not model, preserved as (key, value) verbatim.
