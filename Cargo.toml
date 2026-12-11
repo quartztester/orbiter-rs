@@ -7,6 +7,11 @@ members = ["crates/*"]
 wgpu = { version = "31", default-features = false, features = ["vulkan", "wgsl"] }
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["dds", "png", "jpeg"] }
+# M5 UI (winit+egui) for the app crate. egui-wgpu stays out: it pins wgpu 30
+# (workspace is 31) so it cannot share the renderer device — see crates/app.
+winit = "0.30.13"
+egui = "0.38.0"
+egui-winit = { version = "0.38.0", default-features = false, features = ["clipboard"] }
 
 [workspace.package]
 license = "AGPL-3.0-or-later"

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 orbiter-rs contributors
+[package]
+name = "app"
+version = "0.1.0"
+edition = { workspace = true }
+license = { workspace = true }
+
+[[bin]]
+name = "orbiter-app"
+path = "src/main.rs"
+
+[dependencies]
+obcore = { path = "../obcore" }
+scn = { path = "../scn" }
+ephem = { path = "../ephem" }
+physics = { path = "../physics" }
+renderer = { path = "../renderer" }
+wgpu = { workspace = true }
+winit = { workspace = true }
+egui = { workspace = true }
+# egui-wgpu deliberately NOT used: 0.38 pins wgpu 30, workspace is wgpu 31 —
+# separate wgpu majors cannot share the renderer's device/queue. The app
+# paints egui's tessellated output itself (app.rs EguiPainter).
+egui-winit = { workspace = true }

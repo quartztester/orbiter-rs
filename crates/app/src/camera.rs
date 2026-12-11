@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
+//! M5 orbit-fly camera controller — pure state, zero wgpu/winit: input
+//! arrives as plain [`InputEvent`]s, [`OrbitCamera::update`] integrates one
+//! frame, and [`OrbitCamera::render_view`] emits the renderer's
+//! [`RenderView`]. Fully unit-testable headless (see tests/camera.rs).
+//!
+//! Model: the eye orbits `target_pos` at `distance`, placed by yaw/pitch
+//! around a stored `up` axis. Mouse/key input feeds angular velocity; every
+//! frame `update(dt)` integrates it and decays it geometrically
+//! (`damping^(dt*60)` per second, monotone). Pitch clamps at ±85°, distance
+//! clamps at `[min_distance, max_distance]`, FOV clamps at 10°..120°.
+//!
+//! `from_view` recovers yaw/pitch/distance from any existing `RenderView`
+//! (e.g. `renderer::earth_view`), and `render_view` rebuilds it exactly —
+//! the projection-parity test pins that round-trip.
+
+use obcore::{Mjd, Vec3};
+use renderer::RenderView;
+
+/// Hard pitch limit, radians (±85° — 5° short of the poles).
+pub const PITCH_LIMIT: f64 = 85f64.to_radians();
+
+/// What the camera orbits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CameraTarget {
+    /// Ephemeris body by name ("Earth", "Sun", …).
+    Body(String),
+    /// Scenario vessel by name.
+    Vessel(String),
+}
+
+impl CameraTarget {
+    pub fn name(&self) -> &str {
+        match self {
+            CameraTarget::Body(n) | CameraTarget::Vessel(n) => n,
+        }
+    }
+}
+
+/// Keyboard actions (mapped from winit keys in `app.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    YawLeft,
+    YawRight,
+    PitchUp,
+    PitchDown,
+    ZoomIn,
+    ZoomOut,
+}
+
+/// One input event, plain data (mouse-drag deltas, wheel steps, keys).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InputEvent {
+    /// Mouse drag in pixels since the previous event.
+    MouseDelta {
+        dx: f64,
+        dy: f64,
+    },
+    /// Scroll wheel step (positive = zoom in), line or pixel-normalised.
+    Scroll(f64),
+    KeyPress(Key),
+}
+
+/// Default vertical FOV (radians) — matches the renderer's `FOV_Y`.
+pub const BASE_FOV: f64 = std::f64::consts::FRAC_PI_4;
+/// Rad/s of angular velocity added per pixel of mouse drag.
+pub const MOUSE_GAIN: f64 = 0.005;
+/// Rad/s of angular velocity added per key press.
+pub const KEY_GAIN: f64 = 0.5;
+/// `distance *= exp(-amount * SCROLL_GAIN)` per scroll step / zoom key.
+pub const SCROLL_GAIN: f64 = 0.25;
+/// Velocity retained per 1/60 s after input stops (geometric, monotone).
+pub const DAMPING: f64 = 0.9;
+pub const MIN_FOV: f64 = 10f64.to_radians();
+pub const MAX_FOV: f64 = 120f64.to_radians();
+
+/// Orbit-fly camera state; see module docs.
+#[derive(Clone, Debug)]
+pub struct OrbitCamera {
+    pub target: CameraTarget,
+    /// Eye-to-target distance, metres.
+    pub distance: f64,
+    pub min_distance: f64,
+    pub max_distance: f64,
+    pub yaw: f64,
+    pub pitch: f64,
+    /// Angular velocity, rad/s (damped by `update`).
+    pub vel_yaw: f64,
+    pub vel_pitch: f64,
+    /// FOV scale: `fov_y = BASE_FOV / zoom`, clamped to MIN_FOV..MAX_FOV.
+    pub zoom: f64,
+    /// Orbit pole. Ecliptic scenes use `Vec3::Z`; `from_view` stores the
+    /// view's own up so the round-trip is exact.
+    pub up: Vec3,
+    /// Near/far planes in RENDER UNITS (same convention as `RenderView`).
+    pub near: f32,
+    pub far: f32,
+    pub sky: bool,
+    pub min_dot_px: Option<f64>,
+}
+
+impl OrbitCamera {
+    /// Sensible solar-system defaults: 100 km .. 100 AU, ecliptic up.
+    pub fn new(target: CameraTarget) -> Self {
+        OrbitCamera {
+            target,
+            distance: 1.0e7,
+            min_distance: 1.0e2,
+            max_distance: 1.0e11,
+            yaw: 0.0,
+            pitch: 0.3,
+            vel_yaw: 0.0,
+            vel_pitch: 0.0,
+            zoom: 1.0,
+            up: Vec3::Z,
+            near: 0.02,
+            far: 500.0,
+            sky: true,
+            min_dot_px: None,
+        }
+    }
+
+    /// Deterministic orthonormal [e0, e1] basis of the plane ⟂ `up`.
+    /// Same function on both sides of the from_view/render_view round trip.
+    fn basis(up: Vec3) -> (Vec3, Vec3) {
+        let a = if up.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+        let e0 = (a - up * up.dot(a)).normalized();
+        let e1 = up.cross(e0).normalized();
+        (e0, e1)
+    }
+
+    /// Unit eye-offset direction for the current yaw/pitch.
+    fn direction(&self) -> Vec3 {
+        let (e0, e1) = Self::basis(self.up);
+        let (cp, sp) = (self.pitch.cos(), self.pitch.sin());
+        e0 * (cp * self.yaw.cos()) + e1 * (cp * self.yaw.sin()) + self.up * sp
+    }
+
+    /// Recover the state of any existing view (exact round trip with
+    /// [`render_view`](Self::render_view), modulo f64 rounding ~1e-16 rel).
+    pub fn from_view(target: CameraTarget, view: &RenderView) -> Self {
+        let d = view.eye - view.target;
+        let distance = d.norm();
+        let up = view.up.normalized();
+        let (e0, e1) = Self::basis(up);
+        let u = if distance > 0.0 {
+            d * (1.0 / distance)
+        } else {
+            up
+        };
+        let pitch = u.dot(up).clamp(-1.0, 1.0).asin();
+        let yaw = u.dot(e1).atan2(u.dot(e0));
+        OrbitCamera {
+            target,
+            distance: distance.clamp(1e-9, 1e300),
+            min_distance: 1e-9,
+            max_distance: 1e300,
+            yaw,
+            pitch,
+            vel_yaw: 0.0,
+            vel_pitch: 0.0,
+            zoom: (BASE_FOV / f64::from(view.fov_y)).clamp(0.375, 7.2),
+            up,
+            near: view.near,
+            far: view.far,
+            sky: view.sky,
+            min_dot_px: view.min_dot_px,
+        }
+    }
+
+    /// Apply one input event (velocity impulse or immediate distance change).
+    pub fn apply(&mut self, ev: &InputEvent) {
+        match *ev {
+            InputEvent::MouseDelta { dx, dy } => {
+                self.vel_yaw -= dx * MOUSE_GAIN;
+                self.vel_pitch -= dy * MOUSE_GAIN;
+            }
+            InputEvent::Scroll(amount) => {
+                self.set_distance(self.distance * (-amount * SCROLL_GAIN).exp());
+            }
+            InputEvent::KeyPress(key) => match key {
+                Key::YawLeft => self.vel_yaw += KEY_GAIN,
+                Key::YawRight => self.vel_yaw -= KEY_GAIN,
+                Key::PitchUp => self.vel_pitch += KEY_GAIN,
+                Key::PitchDown => self.vel_pitch -= KEY_GAIN,
+                Key::ZoomIn => self.set_distance(self.distance * (-SCROLL_GAIN).exp()),
+                Key::ZoomOut => self.set_distance(self.distance * SCROLL_GAIN.exp()),
+            },
+        }
+    }
+
+    fn set_distance(&mut self, d: f64) {
+        if d.is_finite() {
+            self.distance = d.clamp(self.min_distance, self.max_distance);
+        }
+    }
+
+    /// Integrate one frame: yaw/pitch from velocity, pitch clamp, then
+    /// geometric velocity decay (monotone while no input arrives).
+    pub fn update(&mut self, dt: f64) {
+        if !(dt.is_finite() && dt > 0.0) {
+            return;
+        }
+        self.yaw += self.vel_yaw * dt;
+        self.pitch += self.vel_pitch * dt;
+        if self.pitch > PITCH_LIMIT {
+            self.pitch = PITCH_LIMIT;
+            self.vel_pitch = self.vel_pitch.min(0.0);
+        } else if self.pitch < -PITCH_LIMIT {
+            self.pitch = -PITCH_LIMIT;
+            self.vel_pitch = self.vel_pitch.max(0.0);
+        }
+        if !self.yaw.is_finite() {
+            self.yaw = 0.0;
+            self.vel_yaw = 0.0;
+        }
+        self.vel_yaw *= DAMPING.powf(dt * 60.0);
+        self.vel_pitch *= DAMPING.powf(dt * 60.0);
+    }
+
+    /// Vertical FOV, radians (clamped).
+    pub fn fov_y(&self) -> f32 {
+        (BASE_FOV / self.zoom).clamp(MIN_FOV, MAX_FOV) as f32
+    }
+
+    /// Current eye position for a target at `target_pos` (metres).
+    pub fn eye(&self, target_pos: Vec3) -> Vec3 {
+        target_pos + self.direction() * self.distance
+    }
+
+    /// The frame's camera as a renderer `RenderView` (scale = 1/distance,
+    /// the T13 f32-ulp rule every scene view uses).
+    pub fn render_view(&self, target_pos: Vec3) -> RenderView {
+        RenderView {
+            eye: self.eye(target_pos),
+            target: target_pos,
+            up: self.up,
+            scale: 1.0 / self.distance,
+            near: self.near,
+            far: self.far,
+            fov_y: self.fov_y(),
+            sky: self.sky,
+            min_dot_px: self.min_dot_px,
+        }
+    }
+}
+
+/// World position (metres, heliocentric ecliptic) of a camera target:
+/// bodies via the ephemeris, vessels via the T16 bridge + `vessel_ecliptic_pos`
+/// (same rule as `scenario_items`, so camera and draws always agree).
+pub fn resolve_target_pos(
+    eph: &ephem::Ephemeris,
+    mjd: &Mjd,
+    scenario: &scn::Scenario,
+    target: &CameraTarget,
+) -> Option<Vec3> {
+    match target {
+        CameraTarget::Body(name) => eph.heliocentric(name, mjd),
+        CameraTarget::Vessel(name) => {
+            let v = scenario.vessels.iter().find(|x| &x.name == name)?;
+            let focus = physics::bridge::focus_body(scenario);
+            let base = physics::bridge::primary_body(v, focus.as_deref());
+            let (_, st) = physics::bridge::initial_states(scenario, &eph.system, mjd)
+                .into_iter()
+                .find(|(n, _)| n == name)?;
+            renderer::vessel_ecliptic_pos(eph, mjd, base, &st.pos)
+        }
+    }
+}

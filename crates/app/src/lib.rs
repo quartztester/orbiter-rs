@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
+//! app — M5 application shell (task T20). Module split:
+//! - [`camera`]  : orbit-fly camera controller, pure state + plain input
+//!   events, 100% headless-testable (tests/camera.rs).
+//! - [`hud`]     : HUD state (fps EMA, focused vessel, scenario summary),
+//!   pure, headless-testable (tests/hud.rs).
+//! - [`app`]     : the ONLY winit/wgpu-facing module: event loop, window,
+//!   surface renderer, scenario render loop, egui HUD overlay.
+//! The binary (`main.rs`) adds the no-display probe (exit(2) before any
+//! window call) around [`app::run`].
+
+pub mod app;
+pub mod camera;
+pub mod hud;

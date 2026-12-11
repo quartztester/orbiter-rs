@@ -9,6 +9,7 @@
 pub mod bodies;
 pub mod camera;
 pub mod scenario;
+pub mod surface;
 pub mod texture;
 
 pub use bodies::{
@@ -46,6 +47,8 @@ pub enum RendererError {
     Readback(String),
     Io(std::io::Error),
     Image(String),
+    /// T20: windowed/surface path (surface creation/config/acquire failure).
+    Surface(String),
 }
 
 impl fmt::Display for RendererError {
@@ -56,6 +59,7 @@ impl fmt::Display for RendererError {
             RendererError::Readback(m) => write!(f, "readback failed: {m}"),
             RendererError::Io(e) => write!(f, "io error: {e}"),
             RendererError::Image(m) => write!(f, "image decode failed: {m}"),
+            RendererError::Surface(m) => write!(f, "surface error: {m}"),
         }
     }
 }
@@ -167,27 +171,32 @@ impl GpuMesh {
 
 /// Offscreen renderer: fixed color (RGBA8) + depth target, one lit-shading
 /// pipeline. The camera looks down -Z at the origin; see [`Renderer::set_camera`].
+/// The same type also serves the T20 windowed path: [`Renderer::with_surface`]
+/// (module [`surface`]) attaches a swapchain and reuses every pipeline/upload
+/// method byte-for-byte; `headless()` never touches that state.
 pub struct Renderer {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    width: u32,
-    height: u32,
-    adapter_name: String,
-    pipeline: wgpu::RenderPipeline,
-    mesh_bgl: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    default_texture: GpuTexture,
-    frame_buffer: wgpu::Buffer,
-    frame_bind_group: wgpu::BindGroup,
-    color_texture: wgpu::Texture,
-    color_view: wgpu::TextureView,
-    depth_view: wgpu::TextureView,
-    eye: Vec3,
-    target: Vec3,
-    up: Vec3,
-    near: f32,
-    far: f32,
-    fov_y: f32,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) adapter_name: String,
+    pub(crate) pipeline: wgpu::RenderPipeline,
+    pub(crate) mesh_bgl: wgpu::BindGroupLayout,
+    pub(crate) sampler: wgpu::Sampler,
+    pub(crate) default_texture: GpuTexture,
+    pub(crate) frame_buffer: wgpu::Buffer,
+    pub(crate) frame_bind_group: wgpu::BindGroup,
+    pub(crate) color_texture: wgpu::Texture,
+    pub(crate) color_view: wgpu::TextureView,
+    pub(crate) depth_view: wgpu::TextureView,
+    pub(crate) eye: Vec3,
+    pub(crate) target: Vec3,
+    pub(crate) up: Vec3,
+    pub(crate) near: f32,
+    pub(crate) far: f32,
+    pub(crate) fov_y: f32,
+    /// T20 (additive): `Some` only for [`Renderer::with_surface`].
+    pub(crate) surface: Option<surface::SurfaceState>,
 }
 
 impl Renderer {
@@ -197,16 +206,7 @@ impl Renderer {
     /// `Err(NoAdapter)` — not a panic — when no driver exists, so callers
     /// (and tests) can skip gracefully on CI legs without a GPU/driver.
     pub fn headless(width: u32, height: u32) -> Result<Renderer, RendererError> {
-        // Native backend per OS; linux stays pinned to vulkan so the
-        // deterministic lavapipe software path is what CI tests there.
-        let backends = if cfg!(target_os = "windows") {
-            wgpu::Backends::DX12
-        } else if cfg!(target_os = "macos") {
-            wgpu::Backends::METAL
-        } else {
-            wgpu::Backends::VULKAN
-        };
-        Self::headless_with(width, height, backends)
+        Self::headless_with(width, height, native_backends())
     }
 
     fn headless_with(
@@ -222,121 +222,8 @@ impl Renderer {
             .map_err(|e| RendererError::NoAdapter(e.to_string()))?;
         let info = adapter.get_info();
         let adapter_name = format!("{} [{:?}]", info.name, info.backend);
-        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("orbiter-renderer"),
-            // NOT adapter.features(): lavapipe/MoltenVK advertise experimental
-            // ray-tracing / cooperative-matrix features that device::request
-            // then rejects unless experimental is enabled (CI 2026-12-10).
-            // This renderer only samples textures: empty is complete.
-            required_features: wgpu::Features::empty(),
-            required_limits: adapter.limits(),
-            ..Default::default()
-        }))
-        .map_err(|e| RendererError::Device(e.to_string()))?;
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("orbiter-lit"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-
-        let frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("frame"),
-            entries: &[uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT)],
-        });
-        let mesh_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("mesh"),
-            entries: &[
-                uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("albedo"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("orbiter"),
-            bind_group_layouts: &[Some(&frame_bgl), Some(&mesh_bgl)],
-            immediate_size: 0,
-        });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("orbiter"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: VERTEX_STRIDE,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x3,
-                            offset: 0,
-                            shader_location: 0,
-                        },
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x3,
-                            offset: 12,
-                            shader_location: 1,
-                        },
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x2,
-                            offset: 24,
-                            shader_location: 2,
-                        },
-                    ],
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None, // msh winding is not guaranteed
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
+        let (device, queue) = request_device(&adapter)?;
+        let core = make_core(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
         let color_texture = make_texture(
             &device,
             "color",
@@ -358,66 +245,18 @@ impl Renderer {
         let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("frame"),
-            size: 160, // view(64) + proj(64) + light_dir(16) + ambient(16)
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("frame"),
-            layout: &frame_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame_buffer.as_entire_binding(),
-            }],
-        });
-
-        let default_texture = {
-            let white = [255u8, 255, 255, 255];
-            let tex = make_texture(
-                &device,
-                "white",
-                1,
-                1,
-                wgpu::TextureFormat::Rgba8Unorm,
-                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            );
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &white,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: None,
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            GpuTexture { texture: tex, view }
-        };
-
         Ok(Renderer {
             device,
             queue,
             width,
             height,
             adapter_name,
-            pipeline,
-            mesh_bgl,
-            sampler,
-            default_texture,
-            frame_buffer,
-            frame_bind_group,
+            pipeline: core.pipeline,
+            mesh_bgl: core.mesh_bgl,
+            sampler: core.sampler,
+            default_texture: core.default_texture,
+            frame_buffer: core.frame_buffer,
+            frame_bind_group: core.frame_bind_group,
             color_texture,
             color_view,
             depth_view,
@@ -427,9 +266,9 @@ impl Renderer {
             near: NEAR,
             far: FAR,
             fov_y: FOV_Y,
+            surface: None,
         })
     }
-
     /// Name/backend of the adapter actually chosen (report from tests).
     pub fn adapter_name(&self) -> &str {
         &self.adapter_name
@@ -531,20 +370,7 @@ impl Renderer {
     /// group's albedo texture and the shared sampler (1x1 white when the
     /// group has no texture). One draw call per mesh group.
     pub fn render_items(&mut self, items: &[DrawItem], clear_color: [f32; 4]) -> Vec<u8> {
-        let view = camera::view_matrix(self.eye, self.target, self.up);
-        let proj = perspective(
-            self.fov_y,
-            self.width as f32 / self.height as f32,
-            self.near,
-            self.far,
-        );
-        let mut u = Vec::with_capacity(40);
-        view.write_cols(&mut u);
-        proj.write_cols(&mut u);
-        u.extend_from_slice(&[LIGHT_DIR[0], LIGHT_DIR[1], LIGHT_DIR[2], 0.0]);
-        u.extend_from_slice(&[AMBIENT[0], AMBIENT[1], AMBIENT[2], 1.0]);
-        let frame_bytes: Vec<u8> = u.iter().flat_map(|v| v.to_le_bytes()).collect();
-        self.queue.write_buffer(&self.frame_buffer, 0, &frame_bytes);
+        self.write_frame_uniform();
 
         let mut encoder = self
             .device
@@ -579,70 +405,7 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            for item in items {
-                let mesh = item.mesh;
-                if mesh.vertex_count == 0 {
-                    continue;
-                }
-                let mut m = Vec::with_capacity(28);
-                let s = item.transform.scale as f32;
-                let mut model =
-                    Mat4::from_rot_trans(item.transform.rotation, item.transform.translation);
-                if s != 1.0 {
-                    // Uniform scale on the basis columns (translation column untouched).
-                    for row in model.r.iter_mut() {
-                        row[0] *= s;
-                        row[1] *= s;
-                        row[2] *= s;
-                    }
-                }
-                model.write_cols(&mut m);
-                m.extend_from_slice(&item.albedo);
-                let ld = if item.light_override {
-                    [item.light_dir[0], item.light_dir[1], item.light_dir[2], 1.0]
-                } else {
-                    [0.0; 4]
-                };
-                m.extend_from_slice(&ld);
-                m.extend_from_slice(&[item.lit as u8 as f32, 0.0, 0.0, 0.0]);
-                let bytes: Vec<u8> = m.iter().flat_map(|v| v.to_le_bytes()).collect();
-                let uniform = self.make_buffer("mesh uniform", &bytes, wgpu::BufferUsages::UNIFORM);
-                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                for (gi, &(start, len)) in mesh.group_ranges.iter().enumerate() {
-                    if len == 0 {
-                        continue;
-                    }
-                    let tex = match item.textures {
-                        Some(ts) => match ts.group_texture.get(gi).copied().flatten() {
-                            Some(i) => &ts.textures[i],
-                            None => &self.default_texture,
-                        },
-                        None => &self.default_texture,
-                    };
-                    let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("mesh"),
-                        layout: &self.mesh_bgl,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: uniform.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::TextureView(&tex.view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: wgpu::BindingResource::Sampler(&self.sampler),
-                            },
-                        ],
-                    });
-                    pass.set_bind_group(1, &bind, &[]);
-                    pass.draw_indexed(start..start + len, 0, 0..1);
-                }
-            }
+            self.encode_items(&mut pass, items);
         }
 
         let bpr = ((self.width as usize * 4) + COPY_ALIGN - 1) / COPY_ALIGN * COPY_ALIGN;
@@ -682,6 +445,96 @@ impl Renderer {
             out[y * stride..(y + 1) * stride].copy_from_slice(&padded[y * bpr..y * bpr + stride]);
         }
         out
+    }
+
+    /// Write the frame uniform (view+proj+light+ambient) from the current
+    /// camera state. Shared by the offscreen and the swapchain passes.
+    pub(crate) fn write_frame_uniform(&mut self) {
+        let view = camera::view_matrix(self.eye, self.target, self.up);
+        let proj = perspective(
+            self.fov_y,
+            self.width as f32 / self.height as f32,
+            self.near,
+            self.far,
+        );
+        let mut u = Vec::with_capacity(40);
+        view.write_cols(&mut u);
+        proj.write_cols(&mut u);
+        u.extend_from_slice(&[LIGHT_DIR[0], LIGHT_DIR[1], LIGHT_DIR[2], 0.0]);
+        u.extend_from_slice(&[AMBIENT[0], AMBIENT[1], AMBIENT[2], 1.0]);
+        let frame_bytes: Vec<u8> = u.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.queue.write_buffer(&self.frame_buffer, 0, &frame_bytes);
+    }
+
+    /// All draw commands of a scene pass (frame bind group + one bind group
+    /// and indexed draw per mesh group). The pass and its pipeline must
+    /// already be set by the caller; command stream is identical for the
+    /// offscreen and the swapchain target.
+    pub(crate) fn encode_items(&self, pass: &mut wgpu::RenderPass, items: &[DrawItem]) {
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        for item in items {
+            let mesh = item.mesh;
+            if mesh.vertex_count == 0 {
+                continue;
+            }
+            let mut m = Vec::with_capacity(28);
+            let s = item.transform.scale as f32;
+            let mut model =
+                Mat4::from_rot_trans(item.transform.rotation, item.transform.translation);
+            if s != 1.0 {
+                // Uniform scale on the basis columns (translation column untouched).
+                for row in model.r.iter_mut() {
+                    row[0] *= s;
+                    row[1] *= s;
+                    row[2] *= s;
+                }
+            }
+            model.write_cols(&mut m);
+            m.extend_from_slice(&item.albedo);
+            let ld = if item.light_override {
+                [item.light_dir[0], item.light_dir[1], item.light_dir[2], 1.0]
+            } else {
+                [0.0; 4]
+            };
+            m.extend_from_slice(&ld);
+            m.extend_from_slice(&[item.lit as u8 as f32, 0.0, 0.0, 0.0]);
+            let bytes: Vec<u8> = m.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let uniform = self.make_buffer("mesh uniform", &bytes, wgpu::BufferUsages::UNIFORM);
+            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+            pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            for (gi, &(start, len)) in mesh.group_ranges.iter().enumerate() {
+                if len == 0 {
+                    continue;
+                }
+                let tex = match item.textures {
+                    Some(ts) => match ts.group_texture.get(gi).copied().flatten() {
+                        Some(i) => &ts.textures[i],
+                        None => &self.default_texture,
+                    },
+                    None => &self.default_texture,
+                };
+                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("mesh"),
+                    layout: &self.mesh_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&tex.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                });
+                pass.set_bind_group(1, &bind, &[]);
+                pass.draw_indexed(start..start + len, 0, 0..1);
+            }
+        }
     }
 
     fn read_back(&self, staging: &wgpu::Buffer) -> Result<Vec<u8>, RendererError> {
@@ -725,6 +578,216 @@ impl Renderer {
     }
 }
 
+/// Adapter -> device/queue request shared by the headless and surface paths
+/// (moved verbatim; the empty-features rationale travels with it).
+pub(crate) fn request_device(
+    adapter: &wgpu::Adapter,
+) -> Result<(wgpu::Device, wgpu::Queue), RendererError> {
+    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("orbiter-renderer"),
+        // NOT adapter.features(): lavapipe/MoltenVK advertise experimental
+        // ray-tracing / cooperative-matrix features that device::request
+        // then rejects unless experimental is enabled (CI 2026-12-10).
+        // This renderer only samples textures: empty is complete.
+        required_features: wgpu::Features::empty(),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .map_err(|e| RendererError::Device(e.to_string()))?;
+    Ok((device, queue))
+}
+
+/// GPU objects every `Renderer` needs (headless or surface), built once per
+/// device. `color_format` selects the single fragment target format, so the
+/// surface path builds an otherwise-identical pipeline for the swapchain
+/// format; the headless format stays `Rgba8Unorm` and its pixels are unchanged.
+pub(crate) struct Core {
+    pub(crate) pipeline: wgpu::RenderPipeline,
+    pub(crate) mesh_bgl: wgpu::BindGroupLayout,
+    pub(crate) sampler: wgpu::Sampler,
+    pub(crate) default_texture: GpuTexture,
+    pub(crate) frame_buffer: wgpu::Buffer,
+    pub(crate) frame_bind_group: wgpu::BindGroup,
+}
+
+pub(crate) fn make_core(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    color_format: wgpu::TextureFormat,
+) -> Core {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("orbiter-lit"),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+    });
+
+    let frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("frame"),
+        entries: &[uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT)],
+    });
+    let mesh_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("mesh"),
+        entries: &[
+            uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("albedo"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("orbiter"),
+        bind_group_layouts: &[Some(&frame_bgl), Some(&mesh_bgl)],
+        immediate_size: 0,
+    });
+
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("orbiter"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: VERTEX_STRIDE,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[
+                    wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x3,
+                        offset: 0,
+                        shader_location: 0,
+                    },
+                    wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x3,
+                        offset: 12,
+                        shader_location: 1,
+                    },
+                    wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x2,
+                        offset: 24,
+                        shader_location: 2,
+                    },
+                ],
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None, // msh winding is not guaranteed
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("frame"),
+        size: 160, // view(64) + proj(64) + light_dir(16) + ambient(16)
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("frame"),
+        layout: &frame_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: frame_buffer.as_entire_binding(),
+        }],
+    });
+    let default_texture = {
+        let white = [255u8, 255, 255, 255];
+        let tex = make_texture(
+            &device,
+            "white",
+            1,
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &white,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: None,
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        GpuTexture { texture: tex, view }
+    };
+    // `shader`/`layout` are consumed by `pipeline`; not retained.
+    let _ = (&shader, &layout);
+    Core {
+        pipeline,
+        mesh_bgl,
+        sampler,
+        default_texture,
+        frame_buffer,
+        frame_bind_group,
+    }
+}
+
+/// Native backend per OS; linux stays pinned to vulkan so the deterministic
+/// lavapipe software path is what CI tests there (shared with the surface path).
+pub(crate) fn native_backends() -> wgpu::Backends {
+    if cfg!(target_os = "windows") {
+        wgpu::Backends::DX12
+    } else if cfg!(target_os = "macos") {
+        wgpu::Backends::METAL
+    } else {
+        wgpu::Backends::VULKAN
+    }
+}
+
 fn uniform_entry(visible: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding: 0,
@@ -738,7 +801,7 @@ fn uniform_entry(visible: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn make_texture(
+pub(crate) fn make_texture(
     device: &wgpu::Device,
     label: &str,
     width: u32,
@@ -783,7 +846,7 @@ pub fn save_png(
 
 /// Minimal executor for wgpu's native futures (they resolve inline on the
 /// Vulkan backend; no external event loop exists headless).
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
+pub(crate) fn block_on<F: std::future::Future>(future: F) -> F::Output {
     use std::sync::Arc;
     use std::task::{Context, Poll, Wake};
     struct Spin;
