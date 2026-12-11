@@ -36,6 +36,7 @@ fn main() {
         Some("render-msh") => cmd_render_msh(&args[1..]),
         Some("render-scene") => cmd_render_scene(&args[1..]),
         Some("render") => cmd_render(&args[1..]),
+        Some("agc-sim") => cmd_agc_sim(&args[1..]),
         Some("help") | Some("-h") | Some("--help") => {
             usage();
             0
@@ -71,6 +72,10 @@ fn usage() {
          \x20                                             scenario PNG: planets at MJD + vessels by CLASSNAME mesh\n\
          \x20                                             (earth: 800 km over the limb, focus vessel centered-left;\n\
          \x20                                             system: ecliptic top-down; default 1280x720)\n\
+         \x20 agc-sim <file.scn> [--port N] [--headless-demo] [--dt S] [--rate HZ]\n\
+         \x20              [--mass kg] [--thrust N] [--isp s] [--burn-time S]\n\
+         \x20                                             T19 AGC TCP bridge (NASSP DSKYOut-derived JSON-lines;\n\
+         \x20                                             headless-demo runs an in-process scripted client)\n\
          \x20 help                                        this text"
     );
 }
@@ -599,6 +604,280 @@ fn cmd_simulate(args: &[String]) -> i32 {
         println!("SAVED {} vessels -> {out}", save_list.len());
     }
     0
+}
+
+/// `agc-sim <scn> [--port N] [--headless-demo] [--dt S] [--rate HZ]
+/// [--mass kg] [--thrust N] [--isp s] [--burn-time S]` — T19 AGC TCP bridge:
+/// serve the first Orbit/Orbiting vessel's [`physics::VesselSim`] to one
+/// external client over the NASSP-derived JSON-lines protocol (agc crate).
+/// `--headless-demo` binds an ephemeral port and runs an in-process scripted
+/// client (connect -> prograde -> throttle 0.5 -> burn -> cutoff ->
+/// retrograde -> shutdown), printing the final orbit line.
+fn cmd_agc_sim(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        eprintln!("error: agc-sim needs a .scn path");
+        return 1;
+    };
+    let mut opts = agc::ServerOptions::default();
+    let mut demo = false;
+    let mut mass = 10_000.0_f64;
+    let mut thrust = 10_000.0_f64;
+    let mut isp = 300.0_f64;
+    let mut burn_time = 45.0_f64;
+    let mut i = 1;
+    while i < args.len() {
+        let (flag, val) = (args[i].as_str(), args.get(i + 1).cloned());
+        if flag == "--headless-demo" {
+            demo = true;
+            i += 1;
+            continue;
+        }
+        let Some(v) = val else {
+            eprintln!("error: {flag} needs a value");
+            return 1;
+        };
+        match flag {
+            "--port" => match v.parse() {
+                Ok(p) => opts.port = p,
+                Err(_) => {
+                    eprintln!("error: --port needs a number");
+                    return 1;
+                }
+            },
+            "--dt" => match v.parse() {
+                Ok(x) if x > 0.0 => opts.dt = x,
+                _ => {
+                    eprintln!("error: --dt needs a positive number");
+                    return 1;
+                }
+            },
+            "--rate" => match v.parse() {
+                Ok(x) if x > 0.0 => opts.telemetry_hz = x,
+                _ => {
+                    eprintln!("error: --rate needs a positive Hz");
+                    return 1;
+                }
+            },
+            "--burn-time" => match v.parse() {
+                Ok(x) if x > 0.0 => burn_time = x,
+                _ => {
+                    eprintln!("error: --burn-time needs positive seconds");
+                    return 1;
+                }
+            },
+            "--mass" | "--thrust" | "--isp" => match v.parse::<f64>() {
+                Ok(x) if x > 0.0 => match flag {
+                    "--mass" => mass = x,
+                    "--thrust" => thrust = x,
+                    _ => isp = x,
+                },
+                _ => {
+                    eprintln!("error: {flag} needs a positive number");
+                    return 1;
+                }
+            },
+            _ => {
+                eprintln!("error: unknown flag {flag}");
+                return 1;
+            }
+        }
+        i += 2;
+    }
+    let Ok(scenario) = load(path) else {
+        return 1;
+    };
+    let system = sol();
+    let start_mjd = scenario.environment.date.unwrap_or(obcore::Mjd::new(0.0));
+    let focus_body = physics::bridge::focus_body(&scenario);
+    let focus_body = focus_body.as_deref();
+    let Some(vessel) = scenario
+        .vessels
+        .iter()
+        .find(|v| matches!(status_kind(v).as_deref(), Some("orbit") | Some("orbiting")))
+    else {
+        eprintln!("error: agc-sim needs a vessel with STATUS Orbit/Orbiting");
+        return 1;
+    };
+    let body_name = primary_body(vessel, focus_body);
+    let Some(body) = system.lookup(body_name) else {
+        eprintln!("error: frame body {body_name} not in registry");
+        return 1;
+    };
+    let states = physics::bridge::initial_states(&scenario, &system, &start_mjd);
+    let Some((_, state)) = states.iter().find(|(n, _)| *n == vessel.name) else {
+        eprintln!("error: {} has no initial state", vessel.name);
+        return 1;
+    };
+    let config = physics::VesselConfig {
+        mass,
+        fuel_mass: (mass * 0.2).min(mass),
+        thrust_n: thrust,
+        isp_s: isp,
+        ..Default::default()
+    };
+    let sim = physics::VesselSim::orbital(config, physics::Primary::from_body(body), *state);
+    if demo {
+        opts.port = 0; // ephemeral: race-free for tests
+    }
+    let Ok(server) = agc::AgcServer::bind(&opts) else {
+        eprintln!("error: could not bind port {}", opts.port);
+        return 1;
+    };
+    println!(
+        "AGC-SIM {path} vessel={} (frame: {body_name}) port={} dt={}s rate={}Hz{}",
+        vessel.name,
+        server.port(),
+        opts.dt,
+        opts.telemetry_hz,
+        if demo { " [headless-demo]" } else { "" }
+    );
+    let mjd0 = start_mjd.0;
+    let port = server.port();
+    let server_opts = opts.clone();
+    let server_sim = sim.clone();
+    let handle = std::thread::spawn(move || server.run(server_sim, mjd0, &server_opts));
+    let rc = if demo {
+        let rc = agc_demo_client(port, &sim, burn_time);
+        let _ = handle.join();
+        rc
+    } else {
+        // blocking serve mode: runs until a `shutdown` command or kill
+        let _ = handle.join();
+        0
+    };
+    rc
+}
+
+/// In-process scripted "NASSP client" for `--headless-demo`: connects to the
+/// freshly bound bridge, sends the scripted command sequence over the wire
+/// only, waits on telemetry pacing, and prints one final orbit line derived
+/// from the last telemetry message.
+fn agc_demo_client(port: u16, sim: &physics::VesselSim, burn_time: f64) -> i32 {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+    let Ok(sock) = TcpStream::connect(("127.0.0.1", port)) else {
+        eprintln!("error: demo client could not connect to port {port}");
+        return 1;
+    };
+    let mut write = match sock.try_clone() {
+        Ok(s) => s,
+        Err(_) => return 1,
+    };
+    let mut reader = BufReader::new(sock);
+    let send = |msg: &agc::Msg, w: &mut TcpStream| -> std::io::Result<()> {
+        w.write_all(agc::encode(msg).as_bytes())?;
+        w.write_all(b"\n")?;
+        w.flush()
+    };
+    // scripted sequence — commands travel the wire, nothing touches the sim
+    let script_open = [
+        agc::Command::Attitude("prograde".into()),
+        agc::Command::Rcs("none".into()),
+        // 0.5 throttle for `burn_time` *sim* seconds: server auto-cutoffs
+        agc::Command::Throttle {
+            level: 0.5,
+            dur: Some(burn_time),
+        },
+    ];
+    for c in script_open {
+        if send(&c.to_msg(), &mut write).is_err() {
+            eprintln!("error: demo client write failed");
+            return 1;
+        }
+    }
+    let mut line = String::new();
+    let mut first: Option<agc::Msg> = None;
+    let mut last: Option<agc::Msg> = None;
+    let mut burned = false;
+    for _ in 0..200_000 {
+        line.clear();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            eprintln!("error: telemetry stream ended early");
+            return 1;
+        }
+        let Ok(msg) = agc::decode(line.trim()) else {
+            continue;
+        };
+        if msg.msg != "telemetry" {
+            continue;
+        }
+        let g = |k: &str| msg.get(k).and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+        if first.is_none() {
+            first = Some(msg.clone());
+        }
+        last = Some(msg.clone());
+        if !burned && g("t") >= burn_time + 5.0 {
+            burned = true;
+            for c in [
+                agc::Command::Cutoff,
+                agc::Command::Attitude("retrograde".into()),
+            ] {
+                if send(&c.to_msg(), &mut write).is_err() {
+                    return 1;
+                }
+            }
+        } else if last
+            .as_ref()
+            .map(|m| m.get("attmode").and_then(|v| v.as_str()) == Some("retrograde"))
+            .unwrap_or(false)
+        {
+            // one coast message after retrograde latched, then done
+            break;
+        }
+    }
+    if !burned {
+        eprintln!("error: burn never reached t={burn_time}s");
+        return 1;
+    }
+    let (Some(first), Some(last)) = (first, last) else {
+        eprintln!("error: no telemetry received");
+        return 1;
+    };
+    let _ = send(&agc::Command::Shutdown.to_msg(), &mut write);
+    // drain until the server closes: closing early would RST away the
+    // shutdown line still queued on the server socket
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    let (mu, rb) = (sim.primary.mu, sim.primary.radius);
+    let (ap0, _) = apsis_from_telemetry(&first, mu, rb);
+    let (ap, pe) = apsis_from_telemetry(&last, mu, rb);
+    let g = |m: &agc::Msg, k: &str| m.get(k).and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+    println!(
+        "TELEMETRY last: t={:.1}s mjd={:.7} alt={:.0}m vel={:.1}m/s attmode={} throttle={:.2}",
+        g(&last, "t"),
+        g(&last, "mjd"),
+        g(&last, "alt"),
+        g(&last, "vel"),
+        last.get("attmode").and_then(|v| v.as_str()).unwrap_or("?"),
+        g(&last, "throttle")
+    );
+    println!(
+        "FINAL ORBIT apogee_alt={:.1} km perigee_alt={:.1} km (apogee raised {:+.1} km over {:.0}s prograde burn @ 0.5 throttle, via TCP commands only)",
+        ap / 1e3,
+        pe / 1e3,
+        (ap - ap0) / 1e3,
+        burn_time
+    );
+    0
+}
+
+/// Apogee/perigee altitude [m] from telemetry fields (vis-viva + angular
+/// momentum; same relations as physics::kepler::state_to_kepler).
+fn apsis_from_telemetry(m: &agc::Msg, mu: f64, body_radius: f64) -> (f64, f64) {
+    let g = |k: &str| m.get(k).and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+    let r = g("alt") + body_radius;
+    let v = g("vel");
+    let eps = v * v / 2.0 - mu / r;
+    let a = -mu / (2.0 * eps);
+    let h = r * g("vtan");
+    let p = h * h / mu;
+    let e = (1.0 - p / a).max(0.0).sqrt();
+    (a * (1.0 + e) - body_radius, a * (1.0 - e) - body_radius)
 }
 
 /// Body whose centre-frame the bridge placed this vessel in — see
