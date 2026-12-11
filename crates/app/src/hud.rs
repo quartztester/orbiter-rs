@@ -53,11 +53,11 @@ pub struct Hud {
     pub orbit: Option<physics::orbital::OrbitalElements>,
 }
 
-/// Keybinding help line painted verbatim (T20 on-screen mapping; vessel
-/// keys in `input.rs`, camera keys mouse-drag + D/W/S/E).
-pub const KEY_HELP: &str = "A/B thr +/- | Z/X cut | F4 pro | F5 retro | R rcs-manual \
-                            | arrows rcs pitch/yaw | ,/. warp | T/G P/H [ ] F (T20b) \
-                            | F9 save scn | drag+D/W/S/E cam | esc quit";
+/// Keybinding help line painted verbatim — must mirror `app::key_action`
+/// exactly (T36 rule: never show bindings the code does not implement).
+pub const KEY_HELP: &str = "T/G thr +/- | X cut | P/R/H pro/ret/hold | [ ] warp \
+                            | F focus | F9 save | WASD/arrows cam | wheel zoom \
+                            | drag orbit | Esc menu | Q quit";
 
 /// Live flight telemetry for the focus vessel (T20; filled by
 /// `input::readout`, painted by [`Hud::lines`]).

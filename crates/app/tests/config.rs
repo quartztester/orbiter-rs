@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
+//! T36 settings file: hand-rolled key=value parse/serialize round-trip,
+//! unknown-key tolerance, corrupt-file fallback, and save/load through an
+//! explicit path (XDG resolution itself is `Config::path`, environment-only
+//! sugar). Temp dirs are PID-suffixed.
+
+use app::config::Config;
+use std::path::PathBuf;
+
+fn temp_scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("orbiter-app-cfg-{}-{}", tag, std::process::id()));
+    std::fs::create_dir_all(&d).expect("scratch dir");
+    d
+}
+
+#[test]
+fn roundtrip_preserves_every_field() {
+    let c = Config {
+        save_dir: Some(PathBuf::from("/tmp/saves-here")),
+        camera_speed: 2.5,
+        show_hud: false,
+        resolution: Some((1920, 1080)),
+        fullscreen: true,
+        present: app::config::PresentChoice::Mailbox,
+    };
+    let back = Config::parse(&c.to_text()).expect("own output parses");
+    assert_eq!(back, c);
+    // None save_dir round-trips as None (key simply absent)
+    let d = Config {
+        save_dir: None,
+        ..Default::default()
+    };
+    assert_eq!(Config::parse(&d.to_text()).unwrap(), d);
+}
+
+#[test]
+fn unknown_keys_and_comments_are_ignored() {
+    let text = "# T36 test\nvolume=11\nshow_hud=false\n# trailing comment\n";
+    let c = Config::parse(text).expect("unknown key never corrupt");
+    assert!(!c.show_hud);
+    assert_eq!(c.camera_speed, 1.0);
+}
+
+#[test]
+fn corrupt_files_reject_and_load_to_defaults() {
+    for bad in [
+        "show_hud",
+        "camera_speed=fast",
+        "show_hud=maybe",
+        "=orphan",
+        "resolution=wide",
+        "resolution=1920x0",
+        "present_mode=tear",
+        "fullscreen=yes",
+    ] {
+        assert!(Config::parse(bad).is_err(), "must reject {bad:?}");
+    }
+    let dir = temp_scratch("corrupt");
+    let p = dir.join("config.ini");
+    std::fs::write(&p, "camera_speed=1\nthis line has no equals\n").unwrap();
+    // corrupt file => defaults (and one warning eprintln from load_from)
+    assert_eq!(Config::load_from(&p), Config::default());
+    // missing file => plain defaults
+    assert_eq!(
+        Config::load_from(&dir.join("absent.ini")),
+        Config::default()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_to_creates_parents_and_reloads() {
+    let dir = temp_scratch("save");
+    let p = dir.join("nested/deeper/orbiter-rs/config.ini");
+    let c = Config {
+        save_dir: Some(dir.clone()),
+        camera_speed: 0.5,
+        show_hud: true,
+        ..Default::default()
+    };
+    c.save_to(&p).expect("save ok");
+    assert_eq!(Config::load_from(&p), c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn graphics_keys_round_trip_and_parse() {
+    let c = Config::parse("resolution=1600x900\nfullscreen=true\npresent_mode=immediate\n")
+        .expect("graphics keys");
+    assert_eq!(c.resolution, Some((1600, 900)));
+    assert!(c.fullscreen);
+    assert_eq!(c.present, app::config::PresentChoice::Immediate);
+    assert_eq!(Config::parse(&c.to_text()).unwrap(), c);
+}
+
+#[test]
+fn xdg_path_prefers_env_var() {
+    // Config::path honours XDG_CONFIG_HOME when set non-empty.
+    std::env::set_var("XDG_CONFIG_HOME", "/xdg-probe-root");
+    let p = Config::path().expect("path");
+    assert_eq!(p, PathBuf::from("/xdg-probe-root/orbiter-rs/config.ini"));
+    std::env::remove_var("XDG_CONFIG_HOME");
+}

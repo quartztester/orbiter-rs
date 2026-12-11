@@ -20,8 +20,10 @@
 //! the logic it drives is in `camera.rs`/`hud.rs`, fully tested headless.
 
 use crate::camera::{self, CameraTarget, OrbitCamera};
+use crate::config::{Config, PresentChoice};
 use crate::controls::{self, Attitude, Controls, Event as CEvent, KeyAction};
 use crate::hud::{self, Hud};
+use crate::menu::{self, MenuEntry, UiState};
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -32,10 +34,12 @@ use winit::window::{Window, WindowId};
 
 /// Parsed command line:
 /// `orbiter-app [scn] [--vessel NAME] [--width N] [--height N] [--shot OUT.png]
-/// [--frames N] [--capture OUT.png] [--save-dir DIR]`.
+/// [--frames N] [--capture OUT.png] [--save-dir DIR] [--scenario-dir DIR]`.
+/// T36: the scenario is OPTIONAL — without one the app boots to the main
+/// menu (scenario list from `scenarios/` + every `--scenario-dir`).
 #[derive(Clone, Debug)]
 pub struct Args {
-    pub scenario: std::path::PathBuf,
+    pub scenario: Option<std::path::PathBuf>,
     pub vessel: Option<String>,
     pub width: u32,
     pub height: u32,
@@ -47,8 +51,15 @@ pub struct Args {
     /// HUD to this PNG (windowed path only; pairs with `--frames`).
     pub capture: Option<std::path::PathBuf>,
     /// T27: F9 scenario saves land here (default: directory of the loaded
-    /// scenario, filename `<stem>_saved_<unixts>.scn`).
+    /// scenario, filename `<stem>_saved_<unixts>.scn`). CLI wins over the
+    /// persisted `save_dir` setting.
     pub save_dir: Option<std::path::PathBuf>,
+    /// T36: extra scenario search directories (repeatable), listed before
+    /// the repo `scenarios/` dir in the main menu.
+    pub scenario_dirs: Vec<std::path::PathBuf>,
+    /// T36: true when `--width`/`--height` were passed (CLI then wins over
+    /// the persisted `resolution` setting).
+    pub resolution_explicit: bool,
 }
 
 fn repo_fixture(name: &str) -> std::path::PathBuf {
@@ -57,10 +68,15 @@ fn repo_fixture(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
+/// T36: repo `scenarios/` dir shipped in-tree (stock scenario files).
+pub fn repo_scenarios_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios")
+}
+
 impl Default for Args {
     fn default() -> Self {
         Args {
-            scenario: repo_fixture("upstream_iss.scn"),
+            scenario: None,
             vessel: None,
             width: 1280,
             height: 720,
@@ -68,6 +84,8 @@ impl Default for Args {
             frames: None,
             capture: None,
             save_dir: None,
+            scenario_dirs: Vec::new(),
+            resolution_explicit: false,
         }
     }
 }
@@ -88,6 +106,9 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--shot" => a.shot = Some(std::path::PathBuf::from(next("--shot")?)),
             "--capture" => a.capture = Some(std::path::PathBuf::from(next("--capture")?)),
             "--save-dir" => a.save_dir = Some(std::path::PathBuf::from(next("--save-dir")?)),
+            "--scenario-dir" => a
+                .scenario_dirs
+                .push(std::path::PathBuf::from(next("--scenario-dir")?)),
             "--frames" => {
                 a.frames = Some(
                     next("--frames")?
@@ -98,16 +119,18 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--width" => {
                 a.width = next("--width")?
                     .parse()
-                    .map_err(|_| "--width: bad number")?
+                    .map_err(|_| "--width: bad number")?;
+                a.resolution_explicit = true;
             }
             "--height" => {
                 a.height = next("--height")?
                     .parse()
-                    .map_err(|_| "--height: bad number")?
+                    .map_err(|_| "--height: bad number")?;
+                a.resolution_explicit = true;
             }
             s if s.starts_with("--") => return Err(format!("unknown option {s:?}")),
             s => {
-                a.scenario = std::path::PathBuf::from(s);
+                a.scenario = Some(std::path::PathBuf::from(s));
                 i += 1;
                 continue;
             }
@@ -163,9 +186,9 @@ pub fn key_action(key: &PhysicalKey) -> Option<KeyAction> {
         KeyCode::KeyF => KeyAction::FocusNext,
         // T27: F9 saves the live sim to a .scn (F1..F8/F10.. unbound)
         KeyCode::F9 => KeyAction::Save,
-        // quit: q / Escape
+        // quit: q (T36: Escape is the menu key, handled by the app state
+        // machine before controls routing — no longer a Quit binding)
         KeyCode::KeyQ => KeyAction::Quit,
-        KeyCode::Escape => KeyAction::Quit,
         _ => return None,
     })
 }
@@ -612,8 +635,7 @@ impl EguiPainter {
 // winit application
 // ---------------------------------------------------------------------------
 
-struct Scene {
-    renderer: renderer::Renderer,
+pub struct Scene {
     eph: ephem::Ephemeris,
     mjd: obcore::Mjd,
     scenario: scn::Scenario,
@@ -758,9 +780,117 @@ pub fn save_scenario(
     unreachable!()
 }
 
+/// T36: THE single scenario boot path (args boot, `--shot` and every main-
+/// menu load go through here): parse the `.scn`, build GPU scene + vessel
+/// models on `renderer`, bridge-seed one flight sim per simulatable vessel,
+/// wire docks, set the startup camera/focus. Pure wgpu-side: the renderer
+/// outlives the Scene, so dropping a Scene (back-to-menu) frees only the
+/// scenario's GPU resources.
+pub fn build_scene(
+    renderer: &renderer::Renderer,
+    path: &std::path::Path,
+    vessel: Option<&str>,
+) -> Result<Scene, Box<dyn std::error::Error>> {
+    let scenario = scn::parse_file(path)?;
+    let eph = ephem::Ephemeris::new();
+    // shortcut: scenarios without a Date render at the VSOP epoch,
+    // same fallback as the CLI; upgrade when scenario defaults land.
+    let mjd = scenario
+        .environment
+        .date
+        .unwrap_or_else(|| obcore::Mjd::new(51545.0));
+    let scene =
+        renderer::SolarSystemScene::new(renderer, &assets_dir().join("textures/planetary"))?;
+    let models = renderer::VesselModels::new(renderer, &meshes_dir(), &scenario.vessels);
+    eprintln!(
+        "adapter: {} | scenario: {}",
+        renderer.adapter_name(),
+        path.display()
+    );
+    let name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "scenario".into());
+    let summary = hud::summarize(&name, &scenario, &eph);
+    let target = startup_target(&scenario, &summary, vessel);
+    let camera = startup_camera(&eph, &mjd, &scenario, &target);
+    let mut hud = Hud::new(summary);
+    // Bridge-seed one flight sim per simulatable vessel (T20b HUD).
+    let focus_body = physics::bridge::focus_body(&scenario);
+    let mut sims: Vec<(String, physics::VesselSim)> =
+        physics::bridge::initial_states(&scenario, &eph.system, &mjd)
+            .into_iter()
+            .filter_map(|(vname, st)| {
+                let v = scenario.vessels.iter().find(|x| x.name == vname)?;
+                let base = physics::bridge::primary_body(v, focus_body.as_deref());
+                let body = eph.system.lookup(base)?;
+                let sim = physics::VesselSim::orbital(
+                    physics::VesselConfig::default(),
+                    physics::Primary::from_body(body),
+                    st,
+                );
+                Some((vname, sim))
+            })
+            .collect();
+    // T30 wiring for the app path: scenario DOCKINFO joins vessels
+    // into a rigid pair (previously only the CLI docked — the app's
+    // "docked" pair drifted apart and F9 saves lost the dock).
+    wire_docks(&mut sims, &scenario);
+    if let CameraTarget::Vessel(n) = &target {
+        hud.focused = Some(n.clone());
+    }
+    let focus_idx = hud
+        .focused
+        .as_ref()
+        .and_then(|f| hud.summary.vessels.iter().position(|v| v == f));
+    Ok(Scene {
+        eph,
+        mjd,
+        scenario_path: path.to_path_buf(),
+        scenario,
+        scene,
+        models,
+        camera,
+        hud,
+        controls: Controls::default(),
+        sims,
+        focus_idx,
+    })
+}
+
+/// Actions the egui menu layers request; executed after the frame by the
+/// App so egui never touches wgpu state directly.
+enum UiAction {
+    Load(std::path::PathBuf),
+    OpenSettings,
+    CloseSettings,
+    Resume,
+    Save,
+    BackToMenu,
+    Quit,
+    /// T36 graphics: resize the live window (`request_inner_size`).
+    Resize(u32, u32),
+    /// T36 graphics: toggle borderless fullscreen on the live window.
+    SetFullscreen(bool),
+}
+
 /// Windowed app state; `None` until winit's Resumed creates the window.
 pub struct App {
     args: Args,
+    /// T36: persisted settings (HUD on/off, camera speed, save dir).
+    config: Config,
+    /// T36: which screen is up (menu / sim / overlays).
+    ui: UiState,
+    /// State to return to when the settings page closes.
+    settings_from: UiState,
+    /// Main-menu (Launchpad) scenario rows (rescanned on every entry).
+    entries: Vec<MenuEntry>,
+    selected: Option<usize>,
+    /// T36 Launchpad filter box text (narrows the scenario list live).
+    filter: String,
+    /// T36: renderer moved OUT of Scene — it owns the window surface and
+    /// must survive scenario load/unload (menu <-> sim round trips).
+    renderer: Option<renderer::Renderer>,
     scene: Option<Scene>,
     window: Option<Arc<Window>>,
     egui_state: Option<egui_winit::State>,
@@ -780,6 +910,13 @@ impl App {
     pub fn new(args: Args) -> Self {
         App {
             args,
+            config: Config::load(),
+            ui: UiState::Menu,
+            settings_from: UiState::Menu,
+            entries: Vec::new(),
+            selected: None,
+            filter: String::new(),
+            renderer: None,
             scene: None,
             window: None,
             egui_state: None,
@@ -793,28 +930,208 @@ impl App {
         }
     }
 
+    /// Scenario search path: `--scenario-dir` dirs first (they shadow),
+    /// then the repo `scenarios/` dir.
+    fn scenario_dirs(&self) -> Vec<std::path::PathBuf> {
+        let mut v = self.args.scenario_dirs.clone();
+        v.push(repo_scenarios_dir());
+        v
+    }
+
+    /// Effective F9/overlay save dir: CLI `--save-dir` wins, then the
+    /// persisted setting, then the scenario's own directory (inner default).
+    fn effective_save_dir(&self) -> Option<std::path::PathBuf> {
+        self.args
+            .save_dir
+            .clone()
+            .or_else(|| self.config.save_dir.clone())
+    }
+
+    /// Apply a UiState transition, dropping the scene + rescanning menu
+    /// entries when leaving any sim state for the plain menu.
+    fn apply_ui(&mut self, next: UiState) {
+        if !next.in_sim() && self.scene.is_some() {
+            self.scene = None;
+        }
+        if next == UiState::Menu && self.ui != UiState::Menu {
+            self.entries = menu::scan_scenarios(&self.scenario_dirs());
+            self.selected = menu::move_selection(None, 0, self.entries.len());
+            self.filter.clear();
+        }
+        self.ui = next;
+    }
+
+    /// Menu Enter / row click: the EXACT boot path `build_scene`, same as
+    /// an args boot (the menu only chooses the path).
+    fn load_scenario(&mut self, path: &std::path::Path) {
+        let Some(renderer) = self.renderer.as_ref() else {
+            return;
+        };
+        match build_scene(renderer, path, self.args.vessel.as_deref()) {
+            Ok(scene) => {
+                self.scene = Some(scene);
+                self.ui = UiState::Sim;
+            }
+            Err(e) => eprintln!("error: scenario: {e}"),
+        }
+    }
+
+    /// Overlay button / UiAction dispatcher (runs after the egui frame).
+    fn run_action(&mut self, action: UiAction) {
+        match action {
+            UiAction::Load(p) => self.load_scenario(&p),
+            UiAction::OpenSettings => {
+                let (settings, from) = menu::open_settings(self.ui);
+                self.settings_from = from;
+                self.ui = settings;
+            }
+            UiAction::CloseSettings => self.ui = menu::close_settings(self.settings_from),
+            UiAction::Resume => self.ui = UiState::Sim,
+            UiAction::Save => {
+                let dir = self.effective_save_dir();
+                let speed = self.config.camera_speed;
+                if let Some(scene) = self.scene.as_mut() {
+                    Self::run_command(scene, controls::Command::Save, dir.as_deref(), speed);
+                }
+            }
+            UiAction::BackToMenu => {
+                let next = menu::back_to_menu(self.ui);
+                self.apply_ui(next);
+            }
+            UiAction::Quit => self.exit = true,
+            UiAction::Resize(w, h) => {
+                if let Some(win) = &self.window {
+                    // winit 0.30: request_inner_size resizes in place; the
+                    // per-frame resize_surface + Outdated handling in
+                    // begin_surface_frame does the rest.
+                    let _ = win.request_inner_size(winit::dpi::PhysicalSize::new(w, h));
+                }
+            }
+            UiAction::SetFullscreen(on) => {
+                if let Some(win) = &self.window {
+                    win.set_fullscreen(if on {
+                        Some(winit::window::Fullscreen::Borderless(None))
+                    } else {
+                        None
+                    });
+                }
+            }
+        }
+    }
+
+    /// Extract the pressed physical key from a window event, plus the
+    /// auto-repeat flag (None for non-key/press events).
+    fn pressed_key(event: &WindowEvent) -> Option<(KeyCode, bool)> {
+        if let WindowEvent::KeyboardInput {
+            event:
+                winit::event::KeyEvent {
+                    physical_key: PhysicalKey::Code(code),
+                    state: ElementState::Pressed,
+                    repeat,
+                    ..
+                },
+            ..
+        } = event
+        {
+            Some((*code, *repeat))
+        } else {
+            None
+        }
+    }
+
     /// Raw device mouse motion -> camera orbit delta (winit delivers mouse
     /// deltas only as DeviceEvents; CursorMoved has absolute position).
     fn on_device_event(&mut self, event: &winit::event::DeviceEvent) {
+        // T36: camera input only reaches the camera in the plain sim state
+        // (menu/overlays own the mouse — egui already received the event).
+        if self.ui != UiState::Sim {
+            return;
+        }
         if let winit::event::DeviceEvent::MouseMotion { delta } = event {
+            let dir = self.effective_save_dir();
+            let speed = self.config.camera_speed;
             if let Some(scene) = self.scene.as_mut() {
                 let ev = CEvent::MouseDelta {
                     dx: delta.0,
                     dy: delta.1,
                 };
                 let cmd = scene.controls.apply(controls::classify(&ev));
-                let dir = self.args.save_dir.clone();
-                Self::run_command(scene, cmd, dir.as_deref());
+                Self::run_command(scene, cmd, dir.as_deref(), speed);
             }
         }
     }
 
     fn on_window_event(&mut self, event: &WindowEvent) {
+        // egui sees every event in every state (menu widgets, text fields).
         let Some(window) = self.window.clone() else {
             return;
         };
         if let Some(st) = self.egui_state.as_mut() {
             let _ = st.on_window_event(&window, event);
+        }
+        // T36 keyboard routing per UiState, BEFORE flight controls.
+        if let Some((code, repeat)) = Self::pressed_key(event) {
+            // Escape is the menu key everywhere (press_escape table).
+            if code == KeyCode::Escape && !repeat {
+                let (next, quit) = menu::press_escape(self.ui);
+                self.apply_ui(next);
+                if quit {
+                    self.exit = true;
+                }
+                return;
+            }
+            match self.ui {
+                UiState::Menu => {
+                    if repeat {
+                        return; // no auto-repeat zoomies in the list
+                    }
+                    let text_focus = self.egui_ctx.memory(|m| m.focused().is_some());
+                    match code {
+                        KeyCode::ArrowUp if !text_focus => {
+                            let n = menu::filter_entries(&self.entries, &self.filter).len();
+                            self.selected = menu::move_selection(self.selected, -1, n);
+                        }
+                        KeyCode::ArrowDown if !text_focus => {
+                            let n = menu::filter_entries(&self.entries, &self.filter).len();
+                            self.selected = menu::move_selection(self.selected, 1, n);
+                        }
+                        // Enter == "Run" (unfocuses the filter box first).
+                        KeyCode::Enter => {
+                            let path = {
+                                let filtered = menu::filter_entries(&self.entries, &self.filter);
+                                self.selected
+                                    .and_then(|i| filtered.get(i))
+                                    .map(|e| e.path.clone())
+                            };
+                            self.egui_ctx.memory_mut(|m| {
+                                if let Some(id) = m.focused() {
+                                    m.surrender_focus(id);
+                                }
+                            });
+                            if let Some(p) = path {
+                                self.load_scenario(&p);
+                            }
+                        }
+                        KeyCode::KeyQ => self.exit = true,
+                        _ => (),
+                    }
+                    return;
+                }
+                // Overlays: q still quits (unless a text field has keyboard
+                // focus); all other keys are swallowed until it closes.
+                UiState::SimEsc | UiState::SimSettings | UiState::MenuSettings => {
+                    let text_focus = self.egui_ctx.memory(|m| m.focused().is_some());
+                    if code == KeyCode::KeyQ && !text_focus {
+                        self.exit = true;
+                    }
+                    return;
+                }
+                UiState::Sim => {
+                    if code == KeyCode::KeyQ && self.egui_ctx.memory(|m| m.focused().is_some()) {
+                        return;
+                    }
+                }
+            }
         }
         let Some(scene) = self.scene.as_mut() else {
             return;
@@ -839,9 +1156,16 @@ impl App {
             _ => None,
         };
         if let Some(ev) = event {
+            // Field-precise borrows (self.args/self.config) so this coexists
+            // with the live `scene` borrow of self.scene.
+            let dir = self
+                .args
+                .save_dir
+                .clone()
+                .or_else(|| self.config.save_dir.clone());
+            let speed = self.config.camera_speed;
             let cmd = scene.controls.apply(controls::classify(&ev));
-            let dir = self.args.save_dir.clone();
-            Self::run_command(scene, cmd, dir.as_deref());
+            Self::run_command(scene, cmd, dir.as_deref(), speed);
             if cmd == controls::Command::Quit {
                 self.exit = true;
             }
@@ -849,9 +1173,20 @@ impl App {
     }
 
     /// Execute a controls command against the scene (+ quit flag).
-    fn run_command(scene: &mut Scene, cmd: controls::Command, save_dir: Option<&std::path::Path>) {
+    /// `camera_speed` is the T36 settings multiplier.
+    fn run_command(
+        scene: &mut Scene,
+        cmd: controls::Command,
+        save_dir: Option<&std::path::Path>,
+        camera_speed: f64,
+    ) {
         match cmd {
-            controls::Command::Camera(ev) => scene.camera.apply(&ev),
+            controls::Command::Camera(ev) => match &ev {
+                camera::InputEvent::KeyPress(_) => {
+                    camera::scale_key_impulse(&mut scene.camera, &ev, camera_speed)
+                }
+                _ => scene.camera.apply(&camera::scale_event(&ev, camera_speed)),
+            },
             controls::Command::SetAttitude(m) => {
                 let idx = scene.focus_idx.and_then(|i| {
                     scene
@@ -904,103 +1239,136 @@ impl App {
         }
     }
 
+    #[allow(deprecated)] // stable Area ids across frames: Id::unique would churn egui memory
     fn draw_frame(&mut self) {
-        let (Some(scene), Some(window)) = (self.scene.as_mut(), self.window.clone()) else {
+        // One destructuring let: disjoint &mut fields, so the renderer,
+        // scene, egui state and painter can be used side by side.
+        let Self {
+            args,
+            config,
+            ui,
+            entries,
+            selected,
+            filter,
+            renderer,
+            scene,
+            window,
+            egui_state,
+            egui_ctx,
+            painter,
+            capture_painter,
+            frame_no,
+            frame_ms,
+            last,
+            exit,
+            ..
+        } = self;
+        let (Some(renderer), Some(window)) = (renderer.as_mut(), window.clone()) else {
             return;
         };
         let now = Instant::now();
-        let dt = self
-            .last
+        let dt = last
             .map(|t| now.duration_since(t).as_secs_f64())
             .unwrap_or(1.0 / 60.0);
-        self.last = Some(now);
+        *last = Some(now);
         let size = window.inner_size();
         let (w, h) = (size.width, size.height);
         if w == 0 || h == 0 {
             return; // minimised
         }
 
-        // Camera -> this frame's view; one scenario frame from the T16 path.
-        scene.camera.update(dt.min(0.25));
-        scene.hud.frame(dt);
-        // Time-warp: step every vessel sim dt*warp (10 s RK4 substeps) and
-        // advance the scene MJD with it — warp moves the whole solar system.
-        let dt_sim = dt.min(0.25) * scene.controls.warp;
-        let n_sub = (dt_sim / 10.0).ceil().max(1.0) as usize;
-        let nominal = physics::VesselConfig::default().thrust_n;
-        if let Some(i) = scene.focus_idx.and_then(|i| {
-            scene
-                .hud
-                .summary
-                .vessels
-                .get(i)
-                .and_then(|n| scene.sims.iter().position(|(s, _)| s == n))
-        }) {
-            sync_flight(&mut scene.sims[i].1, scene.controls.throttle, nominal);
-        }
-        for (_, sim) in scene.sims.iter_mut() {
-            for _ in 0..n_sub {
-                sim.step(dt_sim / n_sub as f64);
+        // --- sim step + scene items (only while a scene is underneath) ---
+        // NOTE: `items` (DrawItem<'a>) borrows the scene for its lifetime, so
+        // ALL scene reads (HUD text too) happen inside this one block.
+        let mut items = Vec::new();
+        let mut frame_view: Option<renderer::RenderView> = None;
+        let mut lines: Vec<String> = Vec::new();
+        let mut mfd: Vec<String> = Vec::new();
+        if let Some(scene) = scene.as_mut().filter(|_| ui.in_sim()) {
+            scene.camera.update(dt.min(0.25));
+            scene.hud.frame(dt);
+            // Time-warp: step every vessel sim dt*warp (10 s RK4 substeps)
+            // and advance the scene MJD with it — warp moves the whole
+            // solar system.
+            let dt_sim = dt.min(0.25) * scene.controls.warp;
+            let n_sub = (dt_sim / 10.0).ceil().max(1.0) as usize;
+            let nominal = physics::VesselConfig::default().thrust_n;
+            if let Some(i) = scene.focus_idx.and_then(|i| {
+                scene
+                    .hud
+                    .summary
+                    .vessels
+                    .get(i)
+                    .and_then(|n| scene.sims.iter().position(|(s, _)| s == n))
+            }) {
+                sync_flight(&mut scene.sims[i].1, scene.controls.throttle, nominal);
             }
-        }
-        scene.mjd = obcore::Mjd(scene.mjd.0 + dt_sim / 86400.0);
-        // HUD telemetry from the stepped focus sim (bridge-seeded states).
-        scene.hud.warp = scene.controls.warp;
-        let focus_name = scene
-            .focus_idx
-            .and_then(|i| scene.hud.summary.vessels.get(i).cloned())
-            .or_else(|| scene.hud.summary.focus.clone());
-        scene.hud.focused = focus_name.clone();
-        let sim = focus_name
-            .as_deref()
-            .and_then(|n| scene.sims.iter().find(|(s, _)| s == n))
-            .map(|(_, s)| s);
-        scene.hud.alt_km = sim.map(|s| (s.state.distance() - s.primary.radius) / 1.0e3);
-        scene.hud.speed_km_s = sim.map(|s| s.state.speed() / 1.0e3);
-        // T25 orbit readout: mu/radius come off the sim's Primary (the
-        // bridge seeded it from the planetary registry — no extra sol()
-        // lookup needed). Unbound/radial states keep the last None (line
-        // and MFD block just show "-").
-        scene.hud.orbit = sim.and_then(|s| {
-            physics::orbital::kepler_elements(
-                s.state.pos,
-                s.state.vel,
-                s.primary.mu,
-                s.primary.radius,
+            for (_, sim) in scene.sims.iter_mut() {
+                for _ in 0..n_sub {
+                    sim.step(dt_sim / n_sub as f64);
+                }
+            }
+            scene.mjd = obcore::Mjd(scene.mjd.0 + dt_sim / 86400.0);
+            // HUD telemetry from the stepped focus sim (bridge-seeded states).
+            scene.hud.warp = scene.controls.warp;
+            let focus_name = scene
+                .focus_idx
+                .and_then(|i| scene.hud.summary.vessels.get(i).cloned())
+                .or_else(|| scene.hud.summary.focus.clone());
+            scene.hud.focused = focus_name.clone();
+            let sim = focus_name
+                .as_deref()
+                .and_then(|n| scene.sims.iter().find(|(s, _)| s == n))
+                .map(|(_, s)| s);
+            scene.hud.alt_km = sim.map(|s| (s.state.distance() - s.primary.radius) / 1.0e3);
+            scene.hud.speed_km_s = sim.map(|s| s.state.speed() / 1.0e3);
+            // T25 orbit readout: mu/radius come off the sim's Primary (the
+            // bridge seeded it from the planetary registry — no extra sol()
+            // lookup needed). Unbound/radial states keep the last None.
+            scene.hud.orbit = sim.and_then(|s| {
+                physics::orbital::kepler_elements(
+                    s.state.pos,
+                    s.state.vel,
+                    s.primary.mu,
+                    s.primary.radius,
+                )
+            });
+            let target_pos = camera::resolve_target_pos(
+                &scene.eph,
+                &scene.mjd,
+                &scene.scenario,
+                &scene.camera.target,
             )
-        });
-        let target_pos = camera::resolve_target_pos(
-            &scene.eph,
-            &scene.mjd,
-            &scene.scenario,
-            &scene.camera.target,
-        )
-        .unwrap_or(obcore::Vec3::ZERO);
-        let view = scene.camera.render_view(target_pos);
-        let height_px = h.max(1);
-        let items = renderer::scenario_items(
-            &scene.scene,
-            &scene.models,
-            &scene.eph,
-            &scene.mjd,
-            &scene.scenario,
-            &view,
-            height_px,
-            Some(30.0),
-        );
+            .unwrap_or(obcore::Vec3::ZERO);
+            lines = scene.hud.lines();
+            mfd = scene.hud.mfd_lines();
+            let view = scene.camera.render_view(target_pos);
+            items = renderer::scenario_items(
+                &scene.scene,
+                &scene.models,
+                &scene.eph,
+                &scene.mjd,
+                &scene.scenario,
+                &view,
+                h.max(1),
+                Some(30.0),
+            );
+            frame_view = Some(view);
+        }
 
-        let renderer = &mut scene.renderer;
         renderer.resize_surface(w, h);
         // T22 fix: the solar-system items live in scaled space (1/distance);
         // the camera must go through apply_view (same as `shot`/headless),
         // not raw-metre set_camera_full — the latter framed empty space and
         // the window scene rendered black behind the HUD.
-        renderer::apply_view(renderer, &view);
+        if let Some(view) = frame_view.as_ref() {
+            renderer::apply_view(renderer, view);
+        }
         let Some(mut frame) = (match renderer.begin_surface_frame() {
             Ok(f) => f,
             Err(e) => {
                 eprintln!("error: {e}");
-                self.exit = true;
+                *exit = true;
                 return;
             }
         }) else {
@@ -1009,37 +1377,270 @@ impl App {
         };
         renderer.draw_items_on_surface(&mut frame, &items, [0.0, 0.0, 0.0, 1.0]);
 
-        // egui HUD: raw input -> one pass -> tessellate -> overlay pass.
+        // egui pass: HUD / main menu / overlays -> tessellate -> paint.
         let mut hud_stats = (0usize, 0usize);
         let mut hud_frame: Option<(Vec<egui::ClippedPrimitive>, f32)> = None;
-        if let (Some(egui_state), Some(painter)) = (self.egui_state.as_mut(), self.painter.as_mut())
-        {
+        let mut acts: Vec<UiAction> = Vec::new();
+        if let (Some(egui_state), Some(painter)) = (egui_state.as_mut(), painter.as_mut()) {
             let raw = egui_state.take_egui_input(&window);
-            let lines = scene.hud.lines();
-            let mfd = scene.hud.mfd_lines();
-            let mut out = self.egui_ctx.run_ui(raw, |ui| {
-                egui::Panel::top("orbiter-hud").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for line in &lines {
-                            ui.label(line);
-                            ui.separator();
-                        }
-                    });
-                });
-                // T25 MFD v0: ~360x200 element block, bottom-left, always
-                // on together with the HUD (no flag). Same EguiPainter /
-                // capture_with_overlay path, so --capture proves it.
-                egui::Area::new(egui::Id::unique("orbiter-mfd"))
-                    .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(10.0, -10.0))
-                    .default_size([360.0, 200.0])
-                    .show(ui, |ui| {
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            for line in &mfd {
+            let ui_state = *ui;
+            let config_before = config.clone();
+            let mut out = egui_ctx.run_ui(raw, |root| {
+                // T36: HUD strip + MFD only in sim states and only when the
+                // setting says so (menu/overlays are independent of it).
+                if ui_state.in_sim() && config.show_hud {
+                    egui::Panel::top("orbiter-hud").show(root, |ui| {
+                        ui.horizontal(|ui| {
+                            for line in &lines {
                                 ui.label(line);
+                                ui.separator();
                             }
                         });
                     });
+                    // T25 MFD v0: ~360x200 element block, bottom-left.
+                    egui::Area::new(egui::Id::new("orbiter-mfd"))
+                        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(10.0, -10.0))
+                        .default_size([360.0, 200.0])
+                        .show(root, |ui| {
+                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                                for line in &mfd {
+                                    ui.label(line);
+                                }
+                            });
+                        });
+                }
+                match ui_state {
+                    UiState::Menu => {
+                        egui::Area::new(egui::Id::new("orbiter-menu"))
+                            .anchor(egui::Align2::LEFT_TOP, egui::vec2(40.0, 30.0))
+                            .show(root, |ui| {
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.heading("Launchpad");
+                                    ui.horizontal(|ui| {
+                                        ui.label("filter");
+                                        ui.add_sized(
+                                            [340.0, 20.0],
+                                            egui::TextEdit::singleline(filter)
+                                                .hint_text("filter scenarios"),
+                                        );
+                                    });
+                                    let filtered = menu::filter_entries(entries, filter);
+                                    egui::ScrollArea::vertical()
+                                        .max_height(260.0)
+                                        .show(ui, |ui| {
+                                            if filtered.is_empty() {
+                                                ui.label("(no scenarios found)");
+                                            }
+                                            for (i, e) in filtered.iter().enumerate() {
+                                                ui.horizontal(|ui| {
+                                                    let resp = ui.selectable_label(
+                                                        *selected == Some(i),
+                                                        e.name.as_str(),
+                                                    );
+                                                    if resp.hovered() {
+                                                        *selected = Some(i);
+                                                    }
+                                                    if resp.clicked() {
+                                                        acts.push(UiAction::Load(e.path.clone()));
+                                                    }
+                                                    ui.weak(e.date.as_str());
+                                                });
+                                                if !e.description.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new(e.description.as_str())
+                                                            .weak()
+                                                            .small(),
+                                                    );
+                                                }
+                                            }
+                                        });
+                                    ui.separator();
+                                    ui.horizontal(|ui| {
+                                        let run = filtered
+                                            .get(selected.unwrap_or(usize::MAX))
+                                            .map(|e| e.path.clone());
+                                        if ui
+                                            .add_enabled(run.is_some(), egui::Button::new("Run"))
+                                            .clicked()
+                                        {
+                                            if let Some(p) = run {
+                                                acts.push(UiAction::Load(p));
+                                            }
+                                        }
+                                        if ui.button("Settings").clicked() {
+                                            acts.push(UiAction::OpenSettings);
+                                        }
+                                        if ui.button("Quit").clicked() {
+                                            acts.push(UiAction::Quit);
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Up/Down select | Enter = Run | Q quit",
+                                            )
+                                            .weak()
+                                            .small(),
+                                        );
+                                    });
+                                    ui.separator();
+                                    ui.label("keys");
+                                    egui::Grid::new("orbiter-keymap").show(ui, |ui| {
+                                        for (k, a) in menu::KEYMAP {
+                                            ui.weak(*k);
+                                            ui.label(*a);
+                                            ui.end_row();
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                    UiState::SimEsc => {
+                        egui::Area::new(egui::Id::new("orbiter-esc-menu"))
+                            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                            .show(root, |ui| {
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.heading("Menu");
+                                    if ui.button("Resume").clicked() {
+                                        acts.push(UiAction::Resume);
+                                    }
+                                    if ui.button("Save scenario").clicked() {
+                                        acts.push(UiAction::Save);
+                                    }
+                                    if ui.button("Settings").clicked() {
+                                        acts.push(UiAction::OpenSettings);
+                                    }
+                                    if ui.button("Back to main menu").clicked() {
+                                        acts.push(UiAction::BackToMenu);
+                                    }
+                                    ui.separator();
+                                    ui.label(
+                                        egui::RichText::new("Esc = resume | Q = quit")
+                                            .weak()
+                                            .small(),
+                                    );
+                                });
+                            });
+                    }
+                    UiState::MenuSettings | UiState::SimSettings => {
+                        egui::Area::new(egui::Id::new("orbiter-settings"))
+                            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                            .show(root, |ui| {
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.heading("Settings");
+                                    ui.checkbox(&mut config.show_hud, "show HUD");
+                                    ui.add(
+                                        egui::DragValue::new(&mut config.camera_speed)
+                                            .speed(0.05)
+                                            .range(0.1..=10.0)
+                                            .prefix("camera speed ")
+                                            .suffix(" x"),
+                                    );
+                                    let mut dir = config
+                                        .save_dir
+                                        .as_ref()
+                                        .map(|d| d.to_string_lossy().into_owned())
+                                        .unwrap_or_default();
+                                    ui.horizontal(|ui| {
+                                        ui.label("save dir (empty = scenario dir):");
+                                        let resp = ui.add_sized(
+                                            [320.0, 20.0],
+                                            egui::TextEdit::singleline(&mut dir)
+                                                .hint_text("scenario directory"),
+                                        );
+                                        if resp.changed() {
+                                            let t = dir.trim().to_string();
+                                            config.save_dir = (!t.is_empty())
+                                                .then(|| std::path::PathBuf::from(&t));
+                                        }
+                                    });
+                                    if ui.button("Close (Esc)").clicked() {
+                                        acts.push(UiAction::CloseSettings);
+                                    }
+                                    ui.separator();
+                                    ui.strong("Graphics");
+                                    // Resolution: applies live (winit
+                                    // request_inner_size) + persists.
+                                    let old_res = config
+                                        .resolution
+                                        .map(|(w, h)| format!("{w}x{h}"))
+                                        .unwrap_or_else(|| "1280x720".into());
+                                    let mut sel_res = old_res.clone();
+                                    egui::ComboBox::from_id_salt("orbiter-resolution")
+                                        .selected_text(old_res.clone())
+                                        .show_ui(ui, |ui| {
+                                            for r in ["1280x720", "1600x900", "1920x1080"] {
+                                                ui.selectable_value(&mut sel_res, r.to_string(), r);
+                                            }
+                                        });
+                                    if sel_res != old_res {
+                                        if let Some((w, h)) =
+                                            sel_res.split_once('x').and_then(|(w, h)| {
+                                                Some((w.parse().ok()?, h.parse().ok()?))
+                                            })
+                                        {
+                                            config.resolution = Some((w, h));
+                                            acts.push(UiAction::Resize(w, h));
+                                        }
+                                    }
+                                    // Fullscreen: applies live + persists.
+                                    let fs = ui.checkbox(
+                                        &mut config.fullscreen,
+                                        "fullscreen (borderless)",
+                                    );
+                                    if fs.changed() {
+                                        acts.push(UiAction::SetFullscreen(config.fullscreen));
+                                    }
+                                    // Present mode: chosen here, applied when
+                                    // the swapchain is created -> honest label.
+                                    let old_pm = match config.present {
+                                        PresentChoice::Vsync => "vsync",
+                                        PresentChoice::Immediate => "immediate",
+                                        PresentChoice::Mailbox => "mailbox",
+                                    }
+                                    .to_string();
+                                    let mut sel_pm = old_pm.clone();
+                                    egui::ComboBox::from_id_salt("orbiter-present")
+                                        .selected_text(old_pm.clone())
+                                        .show_ui(ui, |ui| {
+                                            for p in ["vsync", "immediate", "mailbox"] {
+                                                ui.selectable_value(&mut sel_pm, p.to_string(), p);
+                                            }
+                                        });
+                                    if sel_pm != old_pm {
+                                        config.present = match sel_pm.as_str() {
+                                            "immediate" => PresentChoice::Immediate,
+                                            "mailbox" => PresentChoice::Mailbox,
+                                            _ => PresentChoice::Vsync,
+                                        };
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "present mode takes effect after restart",
+                                        )
+                                        .weak()
+                                        .small(),
+                                    );
+                                    if let Some(p) = Config::path() {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "saved on change: {}",
+                                                p.display()
+                                            ))
+                                            .weak()
+                                            .small(),
+                                        );
+                                    }
+                                });
+                            });
+                    }
+                    UiState::Sim => (),
+                }
             });
+            // T36: settings edits persist immediately (file is tiny).
+            if *config != config_before {
+                if let Err(e) = config.save() {
+                    eprintln!("error: settings: {e}");
+                }
+            }
             // Font atlas arrives as a delta on the first frame only — both
             // painters must receive every delta. The capture painter copy
             // MUST run BEFORE set_textures: set_textures DRAINS the delta
@@ -1047,14 +1648,14 @@ impl App {
             // an empty map and the --capture HUD paints white placeholder
             // quads (T25 pixel gate; separate from the default_fonts tofu
             // fix in the workspace Cargo.toml).
-            if let Some(cp) = self.capture_painter.as_mut() {
+            if let Some(cp) = capture_painter.as_mut() {
                 for (id, deltas) in out.textures_delta.set.iter() {
                     for d in deltas {
                         if d.pos.is_some() {
                             continue;
                         }
                         let egui::ImageData::Color(img) = &d.image;
-                        let [w, h] = img.resolution();
+                        let [tw, th] = img.resolution();
                         let rgba: Vec<u8> =
                             img.pixels().iter().flat_map(|c| c.to_array()).collect();
                         cp.textures.insert(
@@ -1064,7 +1665,7 @@ impl App {
                                 renderer.queue(),
                                 &cp.tex_bgl,
                                 &cp.sampler,
-                                [w as u32, h as u32],
+                                [tw as u32, th as u32],
                                 &rgba,
                             ),
                         );
@@ -1072,7 +1673,7 @@ impl App {
                 }
             }
             painter.set_textures(renderer.device(), renderer.queue(), &mut out.textures_delta);
-            let primitives = self.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
+            let primitives = egui_ctx.tessellate(out.shapes, out.pixels_per_point);
             if let Some(mut pass) = renderer::Renderer::surface_overlay_pass(&mut frame) {
                 hud_stats = painter.draw(
                     &mut pass,
@@ -1090,20 +1691,18 @@ impl App {
 
         if let Err(e) = renderer.end_surface_frame(frame) {
             eprintln!("error: {e}");
-            self.exit = true;
+            *exit = true;
         }
 
         // T22: count frames + wall ms/frame; on frame N, write the HUD'd
         // capture, report, exit 0 (`--frames`/`--capture`, Xvfb smoke).
-        self.frame_ms.push(dt * 1.0e3);
-        self.frame_no += 1;
-        if self.args.frames.is_some_and(|n| self.frame_no >= n as u64) {
-            if let (Some(path), Some(cp)) =
-                (self.args.capture.clone(), self.capture_painter.as_mut())
-            {
+        frame_ms.push(dt * 1.0e3);
+        *frame_no += 1;
+        if args.frames.is_some_and(|n| *frame_no >= n as u64) {
+            if let (Some(path), Some(cp)) = (args.capture.clone(), capture_painter.as_mut()) {
                 if let Some((prims, ppd)) = hud_frame.as_ref() {
-                    let (cw, ch) = scene.renderer.extent();
-                    let px = scene.renderer.capture_with_overlay(
+                    let (cw, ch) = renderer.extent();
+                    let px = renderer.capture_with_overlay(
                         &items,
                         [0.0, 0.0, 0.0, 1.0],
                         |pass, d, q| {
@@ -1123,102 +1722,65 @@ impl App {
                     }
                 }
             }
-            let last = &self.frame_ms[self.frame_ms.len().saturating_sub(30)..];
-            let avg = last.iter().sum::<f64>() / last.len().max(1) as f64;
+            let last30 = &frame_ms[frame_ms.len().saturating_sub(30)..];
+            let avg = last30.iter().sum::<f64>() / last30.len().max(1) as f64;
             println!(
                 "frames: {} | avg {:.2} ms/frame (last {})",
-                self.frame_no,
+                frame_no,
                 avg,
-                last.len()
+                last30.len()
             );
             println!(
                 "hud: {} draw calls, {} triangles (frame {})",
-                hud_stats.0, hud_stats.1, self.frame_no
+                hud_stats.0, hud_stats.1, frame_no
             );
-            self.exit = true;
+            *exit = true;
         }
         window.request_redraw();
+        // T36: menu/overlay button requests run once all GPU + scene
+        // borrows are released (Load/BackToMenu may rebuild or drop Scene).
+        for action in acts {
+            self.run_action(action);
+        }
     }
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.scene.is_some() {
+        if self.renderer.is_some() {
             return; // repeated Resumed (android) — window already built
         }
         let result: Result<(), Box<dyn std::error::Error>> = (|| {
-            let scenario = scn::parse_file(&self.args.scenario)?;
-            let eph = ephem::Ephemeris::new();
-            // shortcut: scenarios without a Date render at the VSOP epoch,
-            // same fallback as the CLI; upgrade when scenario defaults land.
-            let mjd = scenario
-                .environment
-                .date
-                .unwrap_or_else(|| obcore::Mjd::new(51545.0));
+            // T36 boot window size: --width/--height win, else the
+            // persisted `resolution`, else the 1280x720 default.
+            let (win_w, win_h) = if self.args.resolution_explicit {
+                (self.args.width, self.args.height)
+            } else {
+                self.config
+                    .resolution
+                    .unwrap_or((self.args.width, self.args.height))
+            };
             let window = Arc::new(
                 event_loop.create_window(
                     winit::window::WindowAttributes::default()
                         .with_title("orbiter-rs")
-                        .with_inner_size(winit::dpi::PhysicalSize::new(
-                            self.args.width,
-                            self.args.height,
-                        )),
+                        .with_inner_size(winit::dpi::PhysicalSize::new(win_w, win_h)),
                 )?,
             );
-            let renderer = renderer::Renderer::with_surface(
+            if self.config.fullscreen {
+                window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+            }
+            let renderer = renderer::Renderer::with_surface_present(
                 window.clone(),
-                self.args.width,
-                self.args.height,
+                win_w,
+                win_h,
+                match self.config.present {
+                    PresentChoice::Vsync => wgpu::PresentMode::AutoVsync,
+                    PresentChoice::Immediate => wgpu::PresentMode::Immediate,
+                    PresentChoice::Mailbox => wgpu::PresentMode::Mailbox,
+                },
             )?;
             let format = renderer.surface_format().ok_or("renderer has no surface")?;
-            let scene = renderer::SolarSystemScene::new(
-                &renderer,
-                &assets_dir().join("textures/planetary"),
-            )?;
-            let models = renderer::VesselModels::new(&renderer, &meshes_dir(), &scenario.vessels);
-            eprintln!(
-                "adapter: {} | scenario: {}",
-                renderer.adapter_name(),
-                self.args.scenario.display()
-            );
-            let name = self
-                .args
-                .scenario
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "scenario".into());
-            let summary = hud::summarize(&name, &scenario, &eph);
-            let target = startup_target(&scenario, &summary, self.args.vessel.as_deref());
-            let camera = startup_camera(&eph, &mjd, &scenario, &target);
-            let mut hud = Hud::new(summary);
-            // Bridge-seed one flight sim per simulatable vessel (T20b HUD).
-            let focus_body = physics::bridge::focus_body(&scenario);
-            let mut sims: Vec<(String, physics::VesselSim)> =
-                physics::bridge::initial_states(&scenario, &eph.system, &mjd)
-                    .into_iter()
-                    .filter_map(|(vname, st)| {
-                        let v = scenario.vessels.iter().find(|x| x.name == vname)?;
-                        let base = physics::bridge::primary_body(v, focus_body.as_deref());
-                        let body = eph.system.lookup(base)?;
-                        let sim = physics::VesselSim::orbital(
-                            physics::VesselConfig::default(),
-                            physics::Primary::from_body(body),
-                            st,
-                        );
-                        Some((vname, sim))
-                    })
-                    .collect();
-            // T30 wiring for the app path: scenario DOCKINFO joins vessels
-            // into a rigid pair (previously only the CLI docked — the app's
-            // "docked" pair drifted apart and F9 saves lost the dock).
-            wire_docks(&mut sims, &scenario);
-            if let CameraTarget::Vessel(n) = &target {
-                hud.focused = Some(n.clone());
-            }
-            let focus_idx = hud
-                .focused
-                .as_ref()
-                .and_then(|f| hud.summary.vessels.iter().position(|v| v == f));
             let egui_state = egui_winit::State::new(
                 self.egui_ctx.clone(),
                 egui::ViewportId::ROOT,
@@ -1238,25 +1800,27 @@ impl ApplicationHandler for App {
                     wgpu::TextureFormat::Rgba8Unorm,
                 )
             });
-
             self.window = Some(window);
             self.egui_state = Some(egui_state);
             self.painter = Some(painter);
             self.capture_painter = capture_painter;
-            self.scene = Some(Scene {
-                renderer,
-                eph,
-                mjd,
-                scenario_path: self.args.scenario.clone(),
-                scenario,
-                scene,
-                models,
-                camera,
-                hud,
-                controls: Controls::default(),
-                sims,
-                focus_idx,
-            });
+            // T36: the renderer (window surface) is app-owned and survives
+            // scenario load/unload; args scenario -> straight into the sim
+            // (EXACT menu-load path), no scenario -> main menu.
+            self.renderer = Some(renderer);
+            match self.args.scenario.clone() {
+                Some(path) => {
+                    let renderer = self.renderer.as_ref().expect("just set");
+                    self.scene = Some(build_scene(renderer, &path, self.args.vessel.as_deref())?);
+                    self.ui = UiState::Sim;
+                }
+                None => {
+                    self.entries = menu::scan_scenarios(&self.scenario_dirs());
+                    self.selected = menu::move_selection(None, 0, self.entries.len());
+                    self.filter.clear();
+                    self.ui = UiState::Menu;
+                }
+            }
             Ok(())
         })();
         if let Err(e) = result {
@@ -1278,9 +1842,8 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
-                if let Some(scene) = self.scene.as_mut() {
-                    scene.renderer.resize_surface(size.width, size.height);
-                }
+                // draw_frame resizes the surface itself each frame.
+                let _ = size;
                 self.draw_frame();
             }
             WindowEvent::RedrawRequested => self.draw_frame(),
@@ -1317,7 +1880,11 @@ pub fn shot(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         .shot
         .as_ref()
         .ok_or("shot() requires args.shot to be set")?;
-    let scenario = scn::parse_file(&args.scenario)?;
+    let scenario_path = args
+        .scenario
+        .as_ref()
+        .ok_or("shot() requires a scenario path")?;
+    let scenario = scn::parse_file(scenario_path)?;
     let eph = ephem::Ephemeris::new();
     // shortcut: same no-Date epoch fallback as resumed()/the CLI.
     let mjd = scenario
@@ -1331,10 +1898,9 @@ pub fn shot(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     eprintln!(
         "adapter: {} | scenario: {}",
         renderer.adapter_name(),
-        args.scenario.display()
+        scenario_path.display()
     );
-    let name = args
-        .scenario
+    let name = scenario_path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "scenario".into());
@@ -1359,7 +1925,7 @@ pub fn shot(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     renderer::save_png(out, args.width, args.height, &px)?;
     println!(
         "SHOT {} -> {} {}x{}",
-        args.scenario.display(),
+        scenario_path.display(),
         out.display(),
         args.width,
         args.height

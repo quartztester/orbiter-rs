@@ -2,3 +2,4 @@
 *.rs.bk
 assets/textures/planetary/png/
 __pycache__/
+shots/

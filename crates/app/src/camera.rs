@@ -246,6 +246,41 @@ impl OrbitCamera {
     }
 }
 
+/// T36: scale one input event's magnitude by the user's `camera_speed`
+/// multiplier (mouse drag + wheel scale directly; key presses pass
+/// through and are handled by [`scale_key_impulse`]).
+pub fn scale_event(ev: &InputEvent, k: f64) -> InputEvent {
+    if k == 1.0 || !k.is_finite() {
+        return *ev;
+    }
+    match *ev {
+        InputEvent::MouseDelta { dx, dy } => InputEvent::MouseDelta {
+            dx: dx * k,
+            dy: dy * k,
+        },
+        InputEvent::Scroll(a) => InputEvent::Scroll(a * k),
+        InputEvent::KeyPress(_) => *ev,
+    }
+}
+
+/// Key-press companion of [`scale_event`]: apply the event, then rescale
+/// its effect — angular-velocity deltas additively, `distance` (zoom keys)
+/// multiplicatively (`dist^k` around the pre-event value).
+pub fn scale_key_impulse(camera: &mut OrbitCamera, ev: &InputEvent, k: f64) {
+    if k == 1.0 || !k.is_finite() {
+        camera.apply(ev);
+        return;
+    }
+    let (by, bp, bdist) = (camera.vel_yaw, camera.vel_pitch, camera.distance);
+    camera.apply(ev);
+    camera.vel_yaw = by + (camera.vel_yaw - by) * k;
+    camera.vel_pitch = bp + (camera.vel_pitch - bp) * k;
+    if camera.distance != bdist && camera.distance > 0.0 && bdist > 0.0 {
+        let ratio = (camera.distance / bdist).clamp(1e-9, 1e9).powf(k);
+        camera.set_distance(bdist * ratio);
+    }
+}
+
 /// World position (metres, heliocentric ecliptic) of a camera target:
 /// bodies via the ephemeris, vessels via the T16 bridge + `vessel_ecliptic_pos`
 /// (same rule as `scenario_items`, so camera and draws always agree).

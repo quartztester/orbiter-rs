@@ -29,7 +29,7 @@ fn main() {
         Ok(a) => a,
         Err(msg) => {
             eprintln!(
-                "usage: orbiter-app [file.scn] [--vessel NAME] [--width N] [--height N] [--shot OUT.png] [--frames N] [--capture OUT.png] [--save-dir DIR]"
+                "usage: orbiter-app [file.scn] [--vessel NAME] [--width N] [--height N] [--shot OUT.png] [--frames N] [--capture OUT.png] [--save-dir DIR] [--scenario-dir DIR]"
             );
             eprintln!("error: {msg}");
             exit(2);

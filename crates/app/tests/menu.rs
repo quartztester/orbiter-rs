@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
+//! T36 playability seams, headless: menu list building (scan + priority +
+//! description extraction), the three stock scenarios parsing AND bridging
+//! (a Landed KSC vessel and a 300 km orbiter must seed real states), the
+//! UiState transition table, selection movement, and the camera_speed
+//! scaling helpers. No window, no GPU. Temp dirs PID-suffixed.
+
+use app::app::{parse_args, repo_scenarios_dir};
+use app::camera::{scale_event, scale_key_impulse, InputEvent, Key, OrbitCamera};
+use app::menu::{
+    back_to_menu, close_settings, confirm_selection, filter_entries, format_mjd_utc,
+    move_selection, open_settings, press_escape, scan_scenarios, MenuEntry, UiState,
+};
+use std::path::PathBuf;
+
+fn temp_scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("orbiter-app-menu-{}-{}", tag, std::process::id()));
+    std::fs::create_dir_all(&d).expect("scratch dir");
+    d
+}
+
+fn scn(_name: &str, desc: Option<&str>) -> String {
+    let d = match desc {
+        Some(t) => format!("BEGIN_DESC\n{t}\nEND_DESC\n\n"),
+        None => String::new(),
+    };
+    format!(
+        "{d}BEGIN_ENVIRONMENT\n  System Sol\n  Date MJD 60000.0\nEND_ENVIRONMENT\n\nBEGIN_SHIPS\nX:DG\nEND\nEND_SHIPS\n"
+    )
+}
+
+#[test]
+fn scan_lists_sorted_with_descriptions() {
+    let dir = temp_scratch("scan");
+    std::fs::write(
+        dir.join("b_second.scn"),
+        scn("b", Some("second line one\nsecond line two")),
+    )
+    .unwrap();
+    std::fs::write(dir.join("a_first.scn"), scn("a", Some("first scenario"))).unwrap();
+    std::fs::write(dir.join("c_nodesc.scn"), scn("c", None)).unwrap();
+    std::fs::write(dir.join("d_notascenario.txt"), "junk").unwrap();
+    std::fs::write(dir.join("e_broken.scn"), "BEGIN_VESSEL oops\n").unwrap();
+
+    let entries = scan_scenarios(&[dir.clone(), PathBuf::from("/nonexistent/dir/here")]);
+    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["a_first", "b_second", "c_nodesc", "e_broken"]);
+    assert_eq!(entries[0].description, "first scenario");
+    assert_eq!(
+        entries[1].description, "second line one",
+        "first non-empty line only"
+    );
+    assert_eq!(entries[2].description, "");
+    assert_eq!(entries[3].description, "(unreadable scenario)");
+    assert_eq!(entries[0].path, dir.join("a_first.scn"));
+    // scn() writes `Date MJD 60000.0` -> every readable row carries that date
+    assert_eq!(entries[0].date, format_mjd_utc(60000.0));
+    assert!(
+        entries[0].date.starts_with("20"),
+        "readable date column: {}",
+        entries[0].date
+    );
+    assert_eq!(entries[3].date, "—", "unreadable file has no date");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scan_priority_first_dir_wins_and_dedupes() {
+    let a = temp_scratch("prio-a");
+    let b = temp_scratch("prio-b");
+    std::fs::write(a.join("same.scn"), scn("s", Some("from A"))).unwrap();
+    std::fs::write(b.join("same.scn"), scn("s", Some("from B"))).unwrap();
+    std::fs::write(b.join("only_b.scn"), scn("o", Some("B only"))).unwrap();
+    let entries = scan_scenarios(&[a.clone(), b.clone()]);
+    assert_eq!(entries.len(), 2);
+    let same = entries.iter().find(|e| e.name == "same").unwrap();
+    assert_eq!(same.description, "from A", "first directory wins");
+    assert!(entries.iter().any(|e| e.name == "only_b"));
+    let _ = std::fs::remove_dir_all(&a);
+    let _ = std::fs::remove_dir_all(&b);
+}
+
+/// The three stock scenarios: parse, carry our own descriptions, and bridge
+/// to real seeded states (Landed at KSC rides the rotating Earth at the
+/// right lat/lon; the flyover DG is circular ~300 km; AROT parsed T32-style;
+/// the ISS pair keeps its dock).
+#[test]
+fn stock_scenarios_parse_and_bridge() {
+    let dir = repo_scenarios_dir();
+    let entries = scan_scenarios(&[dir.clone()]);
+    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["dg_launch", "earth_flyover", "iss_rendezvous"]);
+    for e in &entries {
+        assert!(!e.description.is_empty(), "{}: stock description", e.name);
+        assert_ne!(e.description, "(unreadable scenario)", "{} parses", e.name);
+        assert_ne!(e.date, "—", "{} carries a date", e.name);
+    }
+    assert!(
+        entries[0].date.starts_with("2023-02-25"),
+        "dg_launch epoch: {}",
+        entries[0].date
+    );
+
+    let eph = ephem::Ephemeris::new();
+
+    // dg_launch: legacy Landed grammar at KSC LC-39A, parity epoch 60000.
+    let sc = scn::parse_file(&dir.join("dg_launch.scn")).unwrap();
+    assert_eq!(sc.environment.date.unwrap().0, 60000.0);
+    let dg = &sc.vessels[0];
+    assert_eq!(dg.class_name.as_deref(), Some("DG-S"));
+    assert_eq!(
+        dg.status.as_ref().unwrap().text.as_deref(),
+        Some("Landed Earth")
+    );
+    let (lat, lon, alt) = physics::bridge::landed_surface_params(dg);
+    assert!((lat - 28.60807).abs() < 1e-9 && (lon + 80.60400).abs() < 1e-9);
+    assert_eq!(alt, 0.0);
+    let mjd = sc.environment.date.unwrap();
+    let st = physics::bridge::initial_states(&sc, &eph.system, &mjd);
+    let dg_state = st.iter().find(|(n, _)| n == "DG1").expect("DG1 seeded").1;
+    let earth = eph.system.lookup("Earth").unwrap();
+    let r = dg_state.pos.norm();
+    let alt_km = (r - earth.radius) / 1.0e3;
+    assert!(alt_km < 1.0, "launched from the pad: alt {alt_km:.3} km");
+    // rotating-ground speed at lat 28.6 deg (vessel.rs InitLanded rule)
+    assert!(
+        dg_state.speed() > 400.0,
+        "ground speed {}",
+        dg_state.speed()
+    );
+
+    // earth_flyover: BASE_STATE orbit ~300 km + AROT line (T32 parse).
+    let sc = scn::parse_file(&dir.join("earth_flyover.scn")).unwrap();
+    let dg = &sc.vessels[0];
+    assert_eq!(dg.arot, Some([20.0, 0.0, 110.0]));
+    let st = physics::bridge::initial_states(&sc, &eph.system, &mjd);
+    let s = st.iter().find(|(n, _)| n == "DG2").expect("DG2 seeded").1;
+    let alt_km = (s.pos.norm() - earth.radius) / 1.0e3;
+    assert!((alt_km - 300.0).abs() < 1.0, "orbit alt {alt_km:.3} km");
+    let v_circ = (earth.mu / s.pos.norm()).sqrt();
+    assert!((s.vel.norm() - v_circ) / v_circ < 0.01, "near-circular");
+
+    // iss_rendezvous: both vessels, dock info intact (T30 chain holds).
+    let sc = scn::parse_file(&dir.join("iss_rendezvous.scn")).unwrap();
+    assert_eq!(sc.vessels.len(), 2);
+    assert!(sc.vessels.iter().all(|v| v.dock_info.is_some()));
+}
+
+#[test]
+fn ui_state_transitions() {
+    // Esc table (no-op at the Launchpad — never destructive there)
+    assert_eq!(press_escape(UiState::Sim), (UiState::SimEsc, false));
+    assert_eq!(press_escape(UiState::SimEsc), (UiState::Sim, false));
+    assert_eq!(press_escape(UiState::MenuSettings), (UiState::Menu, false));
+    assert_eq!(press_escape(UiState::SimSettings), (UiState::SimEsc, false));
+    assert_eq!(
+        press_escape(UiState::Menu),
+        (UiState::Menu, false),
+        "Esc is a no-op at the launchpad"
+    );
+    // Settings open/close remembers the base
+    assert_eq!(
+        open_settings(UiState::Menu),
+        (UiState::MenuSettings, UiState::Menu)
+    );
+    assert_eq!(
+        open_settings(UiState::Sim),
+        (UiState::SimSettings, UiState::SimEsc)
+    );
+    assert_eq!(
+        open_settings(UiState::SimEsc),
+        (UiState::SimSettings, UiState::SimEsc)
+    );
+    assert_eq!(close_settings(UiState::SimEsc), UiState::SimEsc);
+    // Back to menu always lands on the menu
+    for s in [
+        UiState::Sim,
+        UiState::SimEsc,
+        UiState::SimSettings,
+        UiState::Menu,
+    ] {
+        assert_eq!(back_to_menu(s), UiState::Menu);
+    }
+    assert!(UiState::SimSettings.in_sim() && !UiState::MenuSettings.in_sim());
+    assert!(UiState::SimSettings.is_settings() && !UiState::SimEsc.is_settings());
+}
+
+#[test]
+fn selection_movement_wraps_and_survives_empty() {
+    assert_eq!(
+        move_selection(None, 1, 3),
+        Some(1),
+        "None + down -> row 1? no: starts at 0+1"
+    );
+    assert_eq!(move_selection(None, 0, 3), Some(0));
+    assert_eq!(move_selection(Some(2), 1, 3), Some(0), "wraps down");
+    assert_eq!(move_selection(Some(0), -1, 3), Some(2), "wraps up");
+    assert_eq!(move_selection(None, 0, 0), None, "empty list: no panic");
+    assert_eq!(move_selection(Some(9), 1, 0), None);
+    let e = |n: &str| MenuEntry {
+        name: n.into(),
+        path: PathBuf::from(format!("/s/{n}.scn")),
+        description: String::new(),
+        date: "2023-10-05 12:00 UTC".into(),
+    };
+    let list = vec![e("a"), e("b")];
+    assert_eq!(
+        confirm_selection(&list, Some(1)).unwrap().to_str().unwrap(),
+        "/s/b.scn"
+    );
+    assert_eq!(confirm_selection(&list, None), None);
+    assert_eq!(
+        confirm_selection(&list, Some(5)),
+        None,
+        "stale index: no panic"
+    );
+}
+
+#[test]
+fn scenario_dir_flag_parses_and_accumulates() {
+    let a = parse_args(&[
+        "--scenario-dir".into(),
+        "one".into(),
+        "--scenario-dir".into(),
+        "two".into(),
+    ])
+    .expect("parses");
+    assert_eq!(
+        a.scenario_dirs,
+        vec![PathBuf::from("one"), PathBuf::from("two")]
+    );
+    assert!(a.scenario.is_none(), "no positional = menu boot");
+    assert!(
+        parse_args(&["--scenario-dir".into()]).is_err(),
+        "missing value"
+    );
+}
+
+#[test]
+fn camera_speed_scales_events_and_impulses() {
+    // mouse/scroll scale linearly
+    match scale_event(&InputEvent::MouseDelta { dx: 10.0, dy: -4.0 }, 2.5) {
+        InputEvent::MouseDelta { dx, dy } => assert_eq!((dx, dy), (25.0, -10.0)),
+        _ => panic!("kind kept"),
+    }
+    match scale_event(&InputEvent::Scroll(1.0), 0.5) {
+        InputEvent::Scroll(a) => assert_eq!(a, 0.5),
+        _ => panic!("kind kept"),
+    }
+    assert_eq!(
+        scale_event(&InputEvent::Scroll(3.0), 1.0),
+        InputEvent::Scroll(3.0)
+    );
+
+    // key rotation impulse scales
+    let mut a = OrbitCamera::new(app::camera::CameraTarget::Body("Earth".into()));
+    let mut b = a.clone();
+    a.apply(&InputEvent::KeyPress(Key::YawLeft));
+    scale_key_impulse(&mut b, &InputEvent::KeyPress(Key::YawLeft), 3.0);
+    assert!(
+        (b.vel_yaw - 3.0 * a.vel_yaw).abs() < 1e-12,
+        "{} vs {}",
+        b.vel_yaw,
+        a.vel_yaw
+    );
+
+    // zoom key distance ratio scales multiplicatively
+    let mut a = OrbitCamera::new(app::camera::CameraTarget::Body("Earth".into()));
+    let mut b = a.clone();
+    a.apply(&InputEvent::KeyPress(Key::ZoomIn));
+    scale_key_impulse(&mut b, &InputEvent::KeyPress(Key::ZoomIn), 2.0);
+    let ra = a.distance / 1.0e7;
+    let rb = b.distance / 1.0e7;
+    assert!(
+        (rb - ra * ra).abs() < 1e-9 * ra,
+        "ratio^k: {rb} vs {}",
+        ra * ra
+    );
+}
+
+/// MJD -> UTC calendar anchors (cross-checked against the MJD epoch
+/// 1858-11-17 + N days): Unix epoch, J2000, the ISS fixture epoch and the
+/// stock-scenario parity epoch (MJD 60000 = the well-known 2023-02-25).
+#[test]
+fn mjd_dates_are_calendar_correct() {
+    assert_eq!(format_mjd_utc(40587.0), "1970-01-01 00:00 UTC");
+    assert_eq!(
+        format_mjd_utc(51544.5),
+        "2000-01-01 12:00 UTC",
+        "J2000 epoch"
+    );
+    assert_eq!(format_mjd_utc(51545.0), "2000-01-02 00:00 UTC");
+    assert_eq!(format_mjd_utc(51982.0304054282), "2001-03-14 00:43 UTC");
+    assert_eq!(format_mjd_utc(60000.0), "2023-02-25 00:00 UTC");
+    assert_eq!(format_mjd_utc(f64::NAN), "—");
+}
+
+#[test]
+fn filter_narrows_by_name_or_description() {
+    let e = |n: &str, d: &str| MenuEntry {
+        name: n.into(),
+        path: PathBuf::from(format!("/s/{n}.scn")),
+        description: d.into(),
+        date: "2023-10-05 00:00 UTC".into(),
+    };
+    let list = vec![
+        e("dg_launch", "DeltaGlider at KSC"),
+        e("earth_flyover", "orbit pass"),
+        e("iss_rendezvous", "STS docking"),
+    ];
+    let f = |q: &str| -> Vec<String> {
+        filter_entries(&list, q)
+            .iter()
+            .map(|e| e.name.clone())
+            .collect()
+    };
+    assert_eq!(
+        f(""),
+        ["dg_launch", "earth_flyover", "iss_rendezvous"],
+        "empty query = all"
+    );
+    assert_eq!(f("  "), ["dg_launch", "earth_flyover", "iss_rendezvous"]);
+    assert_eq!(f("DG"), ["dg_launch"], "case-insensitive on name");
+    assert_eq!(f("ksc"), ["dg_launch"], "matches description");
+    assert_eq!(f("orbit"), ["earth_flyover"], "substring in description");
+    assert!(f("zzz").is_empty());
+}

@@ -48,13 +48,20 @@ fn binding_table_maps_keys_to_effects_and_unknown_keys_noop() {
         (KeyCode::KeyF, KeyAction::FocusNext),
         (KeyCode::F9, KeyAction::Save),
         (KeyCode::KeyQ, KeyAction::Quit),
-        (KeyCode::Escape, KeyAction::Quit),
+        // T36: Escape is no longer a Quit key — it opens/closes the overlay
+        // menu (sim) or is a no-op (Launchpad), handled in app.rs directly.
     ];
     for (key, action) in table {
         assert_eq!(key_action(&code(key)), Some(action), "key {key:?}");
     }
     // unbound physical keys produce no action, no event, no effect
-    for key in [KeyCode::F1, KeyCode::Digit5, KeyCode::KeyV, KeyCode::Space] {
+    for key in [
+        KeyCode::F1,
+        KeyCode::Digit5,
+        KeyCode::KeyV,
+        KeyCode::Space,
+        KeyCode::Escape,
+    ] {
         let action = key_action(&code(key));
         assert_eq!(action, None, "{key:?} must be unbound");
         let event = action.map(Event::Key);

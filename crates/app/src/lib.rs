@@ -14,5 +14,7 @@
 
 pub mod app;
 pub mod camera;
+pub mod config;
 pub mod controls;
 pub mod hud;
+pub mod menu;

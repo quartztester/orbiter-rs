@@ -1,0 +1,25 @@
+BEGIN_DESC
+DeltaGlider runway start at Kennedy Space Center, LC-39A (lat 28.60807,
+lon -80.60400). Landed on the rotating Earth - press T to open the
+throttle and fly. Epoch matches the repo parity MJD 60000.
+END_DESC
+
+BEGIN_ENVIRONMENT
+  System Sol
+  Date MJD 60000.0000000000
+END_ENVIRONMENT
+
+BEGIN_FOCUS
+  Ship DG1
+END_FOCUS
+
+BEGIN_SHIPS
+DG1:DG-S
+  STATUS Landed Earth
+  POS -80.60400 28.60807
+  ALT 0.0
+  HEADING 90.00
+  PRPLEVEL 0:1.000
+  AROT 0.00 0.00 90.00
+END
+END_SHIPS

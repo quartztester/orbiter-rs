@@ -1,0 +1,29 @@
+BEGIN_DESC
+Scramjet DeltaGlider on a 300 km low Earth orbit pass - modern
+BASE_STATE grammar with an AROT attitude line (T32 parse exercise).
+Watch it coast; [ and ] slow down or speed up time.
+END_DESC
+
+BEGIN_ENVIRONMENT
+  System Sol
+  Date MJD 60000.0000000000
+END_ENVIRONMENT
+
+BEGIN_FOCUS
+  Ship DG2
+END_FOCUS
+
+BEGIN_VESSEL DG2
+  CLASSNAME DG-S
+  STATUS
+  {
+    BASE Earth
+    BASE_STATE
+    {
+      Pos  6.6710000000000000e+06 0.0000000000000000e+00 0.0000000000000000e+00
+      Vel  0.0000000000000000e+00 7.7298920000000000e+03 0.0000000000000000e+00
+    }
+  }
+  AROT 20.00 0.00 110.00
+  PRPLEVEL 0:0.000
+END_VESSEL

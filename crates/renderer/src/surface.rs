@@ -63,6 +63,26 @@ impl Renderer {
             + wgpu::rwh::HasWindowHandle
             + wgpu::rwh::HasDisplayHandle,
     {
+        Self::with_surface_present(window, width, height, wgpu::PresentMode::AutoVsync)
+    }
+
+    /// T36: like [`Self::with_surface`] but requests a specific present mode
+    /// (settings `present_mode`); falls back to `AutoVsync` when the driver
+    /// does not offer it (never fails for that reason).
+    pub fn with_surface_present<W>(
+        window: W,
+        width: u32,
+        height: u32,
+        present: wgpu::PresentMode,
+    ) -> Result<Renderer, RendererError>
+    where
+        W: core::fmt::Debug
+            + Send
+            + Sync
+            + 'static
+            + wgpu::rwh::HasWindowHandle
+            + wgpu::rwh::HasDisplayHandle,
+    {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: native_backends(),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -110,7 +130,17 @@ impl Renderer {
         // Prefer the non-sRGB pick decided above; egui/scene color authoring
         // is gamma and the headless PNG path is Rgba8Unorm (see module docs).
         config.format = format;
-        config.present_mode = wgpu::PresentMode::AutoVsync;
+        // AutoVsync is the safe default and is not enumerated in
+        // caps.present_modes, so only validate the explicit choices.
+        config.present_mode =
+            if present == wgpu::PresentMode::AutoVsync || caps.present_modes.contains(&present) {
+                present
+            } else {
+                eprintln!(
+                    "warning: present mode {present:?} unsupported by this driver; using AutoVsync"
+                );
+                wgpu::PresentMode::AutoVsync
+            };
         config.alpha_mode = alpha_mode;
         surface.configure(&device, &config);
 
