@@ -1,0 +1,5 @@
+-- T26 fixture: set/get_mjd roundtrip + warp advances mjd (test 4)
+obiter.set_mjd(52000.5)
+obiter.log("get1 " .. tostring(obiter.get_mjd()))
+obiter.warp(86400)
+obiter.log("get2 " .. tostring(obiter.get_mjd()))

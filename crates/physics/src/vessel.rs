@@ -141,7 +141,7 @@ pub enum NavMode {
 /// Attitude target for a burn (snap aim, no control dynamics).
 /// `Radial`/`AntiRadial`/`Normal`/`AntiNormal` are the local-vertical /
 /// orbit-normal directions (cf. NAVMODE_NORMAL, `Vessel.cpp:3713`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BurnDir {
     /// Nose along velocity vector (`NAVMODE_PROGRADE`, `Vessel.cpp:3711`).
     Prograde,
@@ -155,6 +155,12 @@ pub enum BurnDir {
     Normal,
     /// Nose against orbit normal.
     AntiNormal,
+    /// T26: nose along a fixed **inertial (primary-centred) direction** —
+    /// the direction the scenario-Lua `vessel:burn(dx,dy,dz,dt)` force
+    /// vector points. Attitude is state-independent (unlike the six
+    /// orbit-frame variants), so thrust stays exactly along `Vec3` for the
+    /// whole burn window.
+    Inertial(Vec3),
 }
 
 /// Six discrete RCS attitude keys, mirroring the upstream translational
@@ -346,6 +352,9 @@ pub fn attitude_for(state: BodyState, dir: BurnDir) -> Quat {
         BurnDir::AntiRadial => (-r, v),
         BurnDir::Normal => (h, v),
         BurnDir::AntiNormal => (-h, v),
+        // fixed inertial aim; hint = ecliptic pole (look_rot handles the
+        // degenerate d parallel-to-hint case)
+        BurnDir::Inertial(d) => (d, Vec3::Z),
     };
     quat_from_rot(look_rot(fwd, hint))
 }

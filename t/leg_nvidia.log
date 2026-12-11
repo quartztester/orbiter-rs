@@ -1,0 +1,626 @@
+   Compiling parking_lot v0.12.5
+   Compiling wgpu-sync v31.0.1
+   Compiling wgpu-hal v31.0.1
+   Compiling either v1.19.0
+   Compiling epaint v0.38.0
+   Compiling itertools v0.15.0
+   Compiling arboard v3.7.0
+   Compiling mlua v0.12.3
+   Compiling plugin v0.1.0 (/root/workspace/orbiter-rs/crates/plugin)
+   Compiling agc v0.1.0 (/root/workspace/orbiter-rs/crates/agc)
+   Compiling physics v0.1.0 (/root/workspace/orbiter-rs/crates/physics)
+   Compiling script v0.1.0 (/root/workspace/orbiter-rs/crates/script)
+warning: unused import: `Function`
+  --> crates/script/src/lib.rs:66:27
+   |
+66 | use mlua::{ExternalError, Function, Lua, Table, UserData, UserDataMethods, Value};
+   |                           ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `ExternalError`
+  --> crates/script/src/lib.rs:66:12
+   |
+66 | use mlua::{ExternalError, Function, Lua, Table, UserData, UserDataMethods, Value};
+   |            ^^^^^^^^^^^^^
+
+warning: `script` (lib) generated 2 warnings (run `cargo fix --lib -p script` to apply 1 suggestion)
+warning: unused imports: `ExternalError` and `Function`
+  --> crates/script/src/lib.rs:66:12
+   |
+66 | use mlua::{ExternalError, Function, Lua, Table, UserData, UserDataMethods, Value};
+   |            ^^^^^^^^^^^^^  ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `script` (lib test) generated 1 warning (run `cargo fix --lib -p script --tests` to apply 1 suggestion)
+   Compiling wgpu-core-deps-linux-android-bsd v31.0.1
+   Compiling egui v0.38.0
+   Compiling wgpu-core v31.0.1
+   Compiling egui-winit v0.38.0
+   Compiling wgpu v31.0.1
+   Compiling renderer v0.1.0 (/root/workspace/orbiter-rs/crates/renderer)
+   Compiling cli v0.1.0 (/root/workspace/orbiter-rs/crates/cli)
+   Compiling app v0.1.0 (/root/workspace/orbiter-rs/crates/app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3m 06s
+     Running unittests src/lib.rs (target/debug/build/agc/bdc4e0685ede33ec/out/agc-bdc4e0685ede33ec)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/agc.rs (target/debug/build/agc/ff0b115d20212577/out/agc-ff0b115d20212577)
+
+running 8 tests
+test codec_roundtrip_nassp_shapes ... ok
+test udp_native_datagram_byte_exact ... ok
+test codec_command_roundtrip_and_nassp_keystrokes ... ok
+test udp_e2e_keystrokes_and_display_datagram ... ok
+test disconnect_ends_session_cleanly_and_reaccepts ... ok
+test coast_altitude_matches_analytic_circular ... ok
+test telemetry_cadence_and_analytic_altitude ... ok
+test tcp_prograde_burn_raises_apogee ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running unittests src/lib.rs (target/debug/build/app/5e38f86bffb17fc7/out/app-5e38f86bffb17fc7)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/app/bd26303ec0ab0acb/out/orbiter_app-bd26303ec0ab0acb)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/camera.rs (target/debug/build/app/95586a97c1a47a7a/out/camera-95586a97c1a47a7a)
+
+running 4 tests
+test scroll_clamps_distance ... ok
+test damping_decays_monotonically_after_input_stops ... ok
+test randomized_event_stream_keeps_pose_valid ... ok
+test camera_view_matches_earth_view_on_iss_fixture ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/controls.rs (target/debug/build/app/1d3686a5e2f8706b/out/controls-1d3686a5e2f8706b)
+
+running 7 tests
+test binding_table_maps_keys_to_effects_and_unknown_keys_noop ... ok
+test classify_maps_events_to_effects ... ok
+test focus_cycle_wraps_including_empty_vessel_list ... ok
+test frames_and_capture_flags_parse ... ok
+test shot_flag_parses ... ok
+test throttle_warp_clamps_and_cutoff_zeroes ... ok
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+test shot_bin_writes_nonblack_png_without_display ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 38.59s
+
+     Running tests/hud.rs (target/debug/build/app/b2264cdd3cc50ff3/out/hud-b2264cdd3cc50ff3)
+
+running 4 tests
+test hud_lines_are_exact_for_upstream_iss_fixture ... ok
+test fps_ema_converges_and_ignores_bad_dt ... ok
+test summary_of_upstream_iss_fixture_is_exact ... ok
+test orbit_line_and_mfd_block_are_exact ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/cli/4c45b64d80a649a4/out/orbiter_cli-4c45b64d80a649a4)
+
+running 1 test
+test tests::mesh_token_scan_finds_paths_and_dedupes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli.rs (target/debug/build/cli/c9d0193c28db1e63/out/cli-c9d0193c28db1e63)
+
+running 17 tests
+test info_missing_file_fails ... ok
+test render_msh_requires_out ... ok
+test help_exits_zero ... ok
+test base_state_vessel_without_focus_uses_own_base ... ok
+test bodies_lists_earth_and_luna ... ok
+test simulate_burn_bad_mode_fails ... ok
+test simulate_burn_prograde_raises_speed_and_burns_fuel ... ok
+test simulate_orbit_vessel_stays_bounded ... ok
+test simulate_solar_system_ok ... ok
+test simulate_vessel_at_shows_surface_rotation_speed ... ok
+test simulate_attitude_and_save_out ... ok
+test info_solar_system_ok ... ok
+test lua_run_fixture_ok ... ok
+test info_resolves_mesh_refs ... ok
+test render_msh_writes_textured_png ... ok
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+test render_scenario_cli_and_unknown_class_warning ... ok
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+test render_scene_cli_writes_pngs ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 51.17s
+
+     Running unittests src/lib.rs (target/debug/build/ephem/f18893eed095ba7d/out/ephem-f18893eed095ba7d)
+
+running 5 tests
+test ground::tests::ecef_radius_preserved_and_rotation_roundtrip ... ok
+test bodies::tests::lookup_wiring ... ok
+test luna::tests::distance_stays_in_lunar_range ... ok
+test vsop87::tests::outer_planet_orbit_radii_sane ... ok
+test vsop87::tests::earth_radius_sane_over_years ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/ephem.rs (target/debug/build/ephem/2c177667de9ec19b/out/ephem-2c177667de9ec19b)
+
+running 4 tests
+test earth_distance_matches_registry_au_and_inline_kepler ... ok
+test earth_rotation_sidereal_rate ... ok
+test kepler_state_roundtrip_at_epoch ... ok
+test saturn_earth_distance_vs_horizons ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/luna_golden.rs (target/debug/build/ephem/57e7140c45b4d328/out/luna_golden-57e7140c45b4d328)
+
+running 2 tests
+test luna_range_sane_over_a_decade ... ok
+test luna_matches_horizons_snapshots ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/parity.rs (target/debug/build/ephem/98137210694d4d42/out/parity-98137210694d4d42)
+
+running 3 tests
+test snapshots::shape::table_shape_and_finiteness ... ok
+test earth_frame_tripwire ... ok
+test model_vs_de441_snapshots ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/parity_snapshots.rs (target/debug/build/ephem/9c22433aea694e58/out/parity_snapshots-9c22433aea694e58)
+
+running 1 test
+test shape::table_shape_and_finiteness ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/msh/60576591d63a8671/out/msh-60576591d63a8671)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/parse.rs (target/debug/build/msh/62345435bc5cefbe/out/parse-62345435bc5cefbe)
+
+running 6 tests
+test ascii_attach_and_linegeom ... ok
+test binary_roundtrip ... ok
+test groups_zero_tolerated ... ok
+test malformed_header_errors ... ok
+test golden_d3d9sphere ... ok
+test golden_cyl ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running unittests src/lib.rs (target/debug/build/obcore/ad48ee127873c59a/out/obcore-ad48ee127873c59a)
+
+running 27 tests
+test kepler::tests::earth_mean_motion_sanity ... ok
+test kepler::tests::leo_mean_motion_sanity ... ok
+test kepler::tests::circular_perifocal_radius_constant ... ok
+test kepler::tests::kepler_equation_solves ... ok
+test kepler::tests::mean_anomaly_wraps ... ok
+test mat3::tests::identity_mul ... ok
+test mat3::tests::matmul_associative_and_det ... ok
+test mat3::tests::rotate_known_vectors ... ok
+test mat3::tests::rotation_is_orthonormal ... ok
+test mat3::tests::tmul_matches_transpose_mul ... ok
+test mat3::tests::transpose_flips ... ok
+test state::tests::quat_identity_rotates_nothing ... ok
+test state::tests::state_basics ... ok
+test state::tests::quat_matches_matrix_rotation ... ok
+test time::tests::date_arithmetic ... ok
+test time::tests::julian_date_conversions ... ok
+test time::tests::iso_parse_and_format_roundtrip_grid ... ok
+test time::tests::known_dates ... ok
+test time::tests::mjd_57451_is_2016 ... ok
+test time::tests::mjd_epoch_is_1858_nov_17 ... ok
+test vec3::tests::add_sub_scale ... ok
+test time::tests::parse_errors ... ok
+test vec3::tests::cross_basis ... ok
+test vec3::tests::dot_symmetric ... ok
+test vec3::tests::lagrange_identity ... ok
+test vec3::tests::normalize ... ok
+test vec3::tests::cross_anticommutative_and_orthogonal ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/physics/37bb0ea83510cc37/out/physics-37bb0ea83510cc37)
+
+running 16 tests
+test orbital::tests::circular_700km_elements_exact ... ok
+test orbital::tests::polar_inclination_exactly_90deg ... ok
+test orbital::tests::elliptical_e03_perigee700km_reference_roundtrip ... ok
+test orbital::tests::retrograde_inclination_exceeds_90deg ... ok
+test orbital::tests::unbound_and_radial_return_none ... ok
+test orbital::tests::t15_launch_orbit_smoke ... ok
+test vessel::tests::ground_contact_clamps_without_bounce_or_sink ... ok
+test vessel::tests::landed_surface_state_matches_ground_velocity ... ok
+test vessel::tests::look_rot_is_right_handed_and_aims_nose ... ok
+test vessel::tests::prograde_attitude_points_nose_along_vel ... ok
+test vessel::tests::manual_rcs_torque_spins_omega_quat_and_burns_fuel ... ok
+test vessel::tests::quat_from_rot_roundtrips ... ok
+test orbital::tests::period_invariance_under_rk4_half_period ... ok
+test vessel::tests::quat_mul_matches_matrix_product ... ok
+test vessel::tests::rcs_empty_gives_exactly_zero_torque_and_latches_flag ... ok
+test vessel::tests::tsiolkovsky_mass_flow_matches_dv ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/atmosphere.rs (target/debug/build/physics/d0ba82969ae919be/out/atmosphere-d0ba82969ae919be)
+
+running 3 tests
+test atmosphere_table_sanity ... ok
+test drag_slows_hyperbolic_flyby ... ok
+test liftoff_to_orbit_end_to_end ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/bridge_upstream.rs (target/debug/build/physics/3b0c5761fde014ac/out/bridge_upstream-3b0c5761fde014ac)
+
+running 3 tests
+test orbiting_without_state_falls_back_to_300km_circle ... ok
+test primary_body_and_focus_follow_base_words ... ok
+test orbiting_vessels_get_rpos_rvel_state ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/control.rs (target/debug/build/physics/ebb3fdd4514b178c/out/control-ebb3fdd4514b178c)
+
+running 3 tests
+test rcs_fuel_exhaustion_zeroes_torque_and_sets_flag ... ok
+test rcs_90deg_yaw_slew_converges_under_1deg_in_120s ... ok
+test prograde_autopilot_holds_nose_under_1deg_on_e03_orbit ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/luna_vessel.rs (target/debug/build/physics/94a351abc5289aff/out/luna_vessel-94a351abc5289aff)
+
+running 2 tests
+test base_state_vessel_on_luna_resolves_and_composes ... ok
+test fixture_luna_ob1_orbiting_moon_gets_moon_frame_state ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/persist.rs (target/debug/build/physics/2f38aa7882ecf9ea/out/persist-2f38aa7882ecf9ea)
+
+running 1 test
+test scn_roundtrip_orbit_and_landed ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/propagate.rs (target/debug/build/physics/6028202811715549/out/propagate-6028202811715549)
+
+running 7 tests
+test acceleration_points_at_source ... ok
+test simtime_matches_obcore_mjd ... ok
+test rk4_circular_400km_holds_orbit_and_returns ... ok
+test kepler_quarter_period_matches_geometry ... ok
+test state_kepler_roundtrip_elements ... ok
+test rk4_elliptical_energy_conserved ... ok
+test bridge_fixture_yields_finite_states ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/vessel.rs (target/debug/build/physics/0f685a609440df36/out/vessel-0f685a609440df36)
+
+running 4 tests
+test bridge_earth_heliocentric_matches_horizons ... ok
+test landed_equatorial_vessel_rides_rotation ... ok
+test dropped_vessel_lands_and_rests_at_radius ... ok
+test prograde_burn_60s_raises_semi_major_axis ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/planetary/959c23b7ce989861/out/planetary-959c23b7ce989861)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/parse.rs (target/debug/build/planetary/00f3dd20962c5e0e/out/parse-00f3dd20962c5e0e)
+
+running 6 tests
+test sol_registry ... ok
+test circular_orbit_period_leo ... ok
+test body_error_cases ... ok
+test atm_golden_earth ... ok
+test golden_body_sample ... ok
+test unknown_keys_preserved ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/build/plugin/434a9647ce3c91f6/out/plugin-434a9647ce3c91f6)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/native_abi.rs (target/debug/build/plugin/3256c0774ba63ea4/out/native_abi-3256c0774ba63ea4)
+
+running 5 tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.48s
+test missing_symbol_and_missing_file_are_err ... ok
+test abi_gate_rejects_mismatch_gracefully ... ok
+test host_maps_all_abi_modes ... ok
+test unload_and_reload_in_same_process ... ok
+test plugin_drives_90s_orbit_both_phases ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.83s
+
+     Running unittests src/lib.rs (target/debug/build/plugin_api/a101c9f0a94c287d/out/plugin_api-a101c9f0a94c287d)
+
+running 1 test
+test tests::repr_c_layout_is_stable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/prograde_hop/9d74d460698158cf/out/prograde_hop-9d74d460698158cf)
+
+running 3 tests
+test tests::init_gate ... ok
+test tests::mjd_window_latches_first_tick_and_deinit_resets ... ok
+test tests::rule_phases ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/renderer/1578691bb58acb18/out/renderer-1578691bb58acb18)
+
+running 7 tests
+test camera::tests::look_at_from_plus_z_is_view_translation ... ok
+test camera::tests::perspective_maps_near_far_to_depth_range ... ok
+test rings::tests::ring_mesh_bounds_and_uv ... ok
+test rings::tests::ring_profile_bands ... ok
+test tests::headless_absent_adapter_is_err_not_panic ... ok
+test procedural::tests::registry_maps_classes ... ok
+test procedural::tests::vendored_dg_mesh_is_the_upstream_file ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
+     Running tests/bodies.rs (target/debug/build/renderer/ce326c899e003422/out/bodies-ce326c899e003422)
+
+running 1 test
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+test solar_system_scene_stages ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 32.31s
+
+     Running tests/cfg_scan.rs (target/debug/build/renderer/8ee0f9b49be71263/out/cfg_scan-8ee0f9b49be71263)
+
+running 2 tests
+test locator_scale_respects_floor_and_20x_cap ... ok
+test cfg_scan_builds_class_mesh_map ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/render.rs (target/debug/build/renderer/9521b7e5fcbfe5ea/out/render-9521b7e5fcbfe5ea)
+
+running 5 tests
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+test indexless_mesh_gets_generated_indices ... ok
+test two_meshes_give_two_lit_regions ... ok
+test farther_mesh_covers_fewer_pixels ... ok
+test sphere_renders_lit_offscreen ... ok
+test png_snapshot_written ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.26s
+
+     Running tests/rings_clouds.rs (target/debug/build/renderer/4de22b089611395e/out/rings_clouds-4de22b089611395e)
+
+running 1 test
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+test rings_and_clouds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.72s
+
+     Running tests/scenario.rs (target/debug/build/renderer/a5fbc88167bc76a7/out/scenario-a5fbc88167bc76a7)
+
+running 1 test
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+test scenario_earth_and_system_stages ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.88s
+
+     Running tests/surface_capture.rs (target/debug/build/renderer/0b688a5fd83338a8/out/surface_capture-0b688a5fd83338a8)
+
+running 1 test
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+test surface_capture_writes_png_with_the_scene ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.22s
+
+     Running tests/t24_textured_vessels.rs (target/debug/build/renderer/9c9bfa1472c05e13/out/t24_textured_vessels-9c9bfa1472c05e13)
+
+running 1 test
+test t24_textured_vessel_headlines ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/t25_procedural_dg.rs (target/debug/build/renderer/ee20826710c48669/out/t25_procedural_dg-ee20826710c48669)
+
+running 1 test
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+test t25_procedural_dg_headlines ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.27s
+
+     Running tests/textures.rs (target/debug/build/renderer/cea0d80ba2d113d5/out/textures-cea0d80ba2d113d5)
+
+running 5 tests
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+test untextured_quad_is_single_albedo ... ok
+test texture_name_resolution_precedence ... ok
+test dds_fixture_decodes_and_textures_quad ... ok
+test legacy_path_unchanged ... ok
+test textured_sphere_luminance_differs ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.57s
+
+     Running unittests src/lib.rs (target/debug/build/scn/287cad29a4048798/out/scn-287cad29a4048798)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/parse.rs (target/debug/build/scn/842471e6f11771b1/out/parse-842471e6f11771b1)
+
+running 10 tests
+test direction_attitude_and_navmode_legacy_ship ... ok
+test calendar_date_string ... ok
+test keywords_are_case_insensitive ... ok
+test unclosed_block_errors ... ok
+test tolerates_flightparams_and_modern_blocks ... ok
+test golden_solar_system ... ok
+test unknown_content_preserved ... ok
+test golden_earth_views ... ok
+test parse_file_matches_parse_str ... ok
+test upstream_iss_verbatim_fixture ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running unittests src/lib.rs (target/debug/build/script/ed4b0ec1821aeac4/out/script-ed4b0ec1821aeac4)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/script.rs (target/debug/build/script/7981f14bbb492abb/out/script-7981f14bbb492abb)
+
+running 6 tests
+test bad_script_is_clean_error_not_panic ... ok
+test burn_changes_velocity_by_f_over_m_dt ... ok
+test sandbox_strips_dangerous_globals ... ok
+test setup_and_tick_run_in_order ... ok
+test mjd_roundtrip_and_warp ... ok
+test spawn_inline_scn_advances_under_gravity ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+   Doc-tests agc
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests app
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ephem
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests msh
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests obcore
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests physics
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests planetary
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests plugin
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests plugin_api
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests prograde_hop
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests renderer
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests scn
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests script
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

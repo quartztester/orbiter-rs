@@ -17,6 +17,7 @@ members = [
     "crates/plugin_examples/*",
     "crates/renderer",
     "crates/scn",
+    "crates/script",
 ]
 
 # Shared dependencies for all workspace crates (add as needed; obcore needs none).
@@ -29,6 +30,10 @@ image = { version = "0.25", default-features = false, features = ["dds", "png", 
 winit = "0.30.13"
 egui = { version = "0.38.0", features = ["default_fonts"] } # default = [] in 0.38: no bundled TTFs without default_fonts -> all-glyphs-tofu HUD
 egui-winit = { version = "0.38.0", default-features = false, features = ["clipboard"] }
+# T26 Lua host (M5 scenario scripts). mlua's C Lua is built from vendored
+# sources ("vendored") so all three CI OSes get a hermetic, pinned lua54 —
+# no system Lua anywhere. This is the single new workspace dependency.
+mlua = { version = "0.12.3", default-features = false, features = ["lua54", "vendored"] }
 
 [workspace.package]
 license = "AGPL-3.0-or-later"

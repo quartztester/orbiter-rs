@@ -19,3 +19,4 @@ ephem = { path = "../ephem" }
 physics = { path = "../physics" }
 renderer = { path = "../renderer" }
 agc = { path = "../agc" }
+script = { path = "../script" }

@@ -37,6 +37,7 @@ fn main() {
         Some("render-scene") => cmd_render_scene(&args[1..]),
         Some("render") => cmd_render(&args[1..]),
         Some("agc-sim") => cmd_agc_sim(&args[1..]),
+        Some("lua-run") => cmd_lua_run(&args[1..]),
         Some("help") | Some("-h") | Some("--help") => {
             usage();
             0
@@ -77,6 +78,9 @@ fn usage() {
          \x20                                             T19 AGC TCP bridge (NASSP DSKYOut-derived JSON-lines;\n\
          \x20                                             --udp = T21 native byte-exact DSKYOut UDP datagrams;\n\
          \x20                                             headless-demo runs an in-process scripted client)\n\
+         \x20 lua-run  <file.lua> [--ticks N] [--dt S]\n\
+         \x20                                             T26 scenario Lua host: run setup, step sim\n\
+         \x20                                             N frames of dt s, print obiter.log lines\n\
          \x20 help                                        this text"
     );
 }
@@ -1388,4 +1392,61 @@ mod tests {
             "MESH Meshes/Cyl.msh MESH Meshes/Cyl.MSH\nMESH Meshes/Other.gl\nTEXT Meshes/NoExt\n";
         assert_eq!(mesh_refs(raw), vec!["Meshes/Cyl.msh".to_string()]);
     }
+}
+
+/// `lua-run <file.lua> [--ticks N] [--dt S]` — T26 scenario Lua host:
+/// run the script's setup chunk, step the sim `ticks` frames of `dt` s
+/// (calling `tick(dt)` each frame), then print the captured `obiter.log`
+/// lines verbatim. Nonzero exit + `error:` line on any script failure.
+fn cmd_lua_run(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        eprintln!("error: lua-run needs a .lua path");
+        return 1;
+    };
+    let (mut ticks, mut dt) = (1usize, 1.0f64);
+    let mut i = 1;
+    while i < args.len() {
+        let (flag, val) = (args[i].as_str(), args.get(i + 1).cloned());
+        let Some(v) = val else {
+            eprintln!("error: {flag} needs a value");
+            return 1;
+        };
+        match flag {
+            "--ticks" => match v.parse() {
+                Ok(n) => ticks = n,
+                Err(_) => {
+                    eprintln!("error: --ticks must be an integer, got {v:?}");
+                    return 1;
+                }
+            },
+            "--dt" => match v.parse() {
+                Ok(x) if x > 0.0 => dt = x,
+                _ => {
+                    eprintln!("error: --dt must be a positive number, got {v:?}");
+                    return 1;
+                }
+            },
+            _ => {
+                eprintln!("error: unknown lua-run flag {flag}");
+                return 1;
+            }
+        }
+        i += 2;
+    }
+    let Ok(src) = std::fs::read_to_string(path) else {
+        eprintln!("error: cannot read {path}");
+        return 1;
+    };
+    let host = script::ScriptHost::new();
+    if let Err(e) = host
+        .load_script(path, &src)
+        .and_then(|()| host.run(ticks, dt))
+    {
+        eprintln!("error: {e}");
+        return 1;
+    }
+    for line in host.log_lines() {
+        println!("{line}");
+    }
+    0
 }

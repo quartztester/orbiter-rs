@@ -610,3 +610,32 @@ fn render_scenario_cli_and_unknown_class_warning() {
         "earth PNG magic missing"
     );
 }
+
+/// T26: `lua-run` end-to-end on the vendored fixture from crates/script
+/// (no GPU; repo-relative paths only).
+#[test]
+fn lua_run_fixture_ok() {
+    let lua =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../script/tests/fixtures/cli_demo.lua");
+    let (code, stdout, stderr) = run(&[
+        "lua-run",
+        lua.to_str().unwrap(),
+        "--ticks",
+        "2",
+        "--dt",
+        "60",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(
+        stdout.contains("hello from lua: GL-01L"),
+        "setup log missing:\n{stdout}"
+    );
+    assert!(stdout.contains("tick 60 s"), "tick log missing:\n{stdout}");
+    assert_eq!(stdout.matches("tick 60 s").count(), 2, "stdout: {stdout}");
+    // a broken script must exit nonzero with an `error:` line, not panic
+    let bad =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../script/tests/fixtures/bad_syntax.lua");
+    let (code, _stdout, stderr) = run(&["lua-run", bad.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(stderr.starts_with("error:"), "stderr: {stderr}");
+}
