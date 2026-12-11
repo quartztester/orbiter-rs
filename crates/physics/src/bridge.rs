@@ -29,10 +29,11 @@
 //!   nor RPOS/RVEL an `Orbiting` vessel falls back to a circular 300 km orbit
 //!   (documented shortcut, `ORBITING_FALLBACK_ALT_M`).
 //!
-//! shortcut: moons keep the static `planetary::sol()` treatment
-//! (`ephem::Ephemeris::heliocentric` is planets-only, VSOP87); moon-attached
-//! vessels stay body-centred point states until an SPK or simple
-//! circumlunar module lands and upgrades [`heliocentric_state`].
+//! T17: the Moon (base `Moon`/legacy `Luna`) is a real ephemeris body now
+//! (`ephem::Ephemeris::heliocentric` adds the ELP2000-82 geocentric vector
+//! to the VSOP Earth), so moon-attached vessels compose into the
+//! heliocentric frame like planets. Bases with no ephemeris at all still
+//! keep the static point-state treatment downstream.
 //!
 //! Vessels with none of the above are skipped.
 
@@ -59,10 +60,10 @@ pub fn initial_states(
         .collect()
 }
 
-/// Heliocentric ecliptic J2000 state (pos [m], vel [m/s]) of a planet or the
-/// Sun at `mjd` — VSOP87B position, ±1 s central-difference velocity
-/// (documented in `ephem::bodies`). Moons → `None` (static handling in
-/// `planetary::sol()` until an ephemeris for them lands).
+/// Heliocentric ecliptic J2000 state (pos [m], vel [m/s]) of a planet, the
+/// Sun or the Moon (T17) at `mjd` — VSOP87B position (+ ELP2000-82 geocentric
+/// for the Moon), ±1 s central-difference velocity (documented in
+/// `ephem::bodies`). Other moons → `None`.
 pub fn heliocentric_state(eph: &Ephemeris, name: &str, mjd: &Mjd) -> Option<BodyState> {
     let pos = eph.heliocentric(name, mjd)?;
     // Sun is static at the frame origin -> zero velocity (finite difference

@@ -508,8 +508,10 @@ fn render_scenario_cli_and_unknown_class_warning() {
         return;
     }
     // (d) unknown CLASSNAMEs must warn on stderr, loudly, and still render.
-    // Upstream Today.scn ships Wheel + DeltaGlider (no mapped mesh) and a
-    // Moon-orbiting vessel (no ephemeris) — three distinct warning paths.
+    // Upstream Today.scn ships Wheel + DeltaGlider (no mapped mesh). The
+    // T16-era third warning path (Luna-OB1 base Moon "no ephemeris") is DEAD
+    // since T17: ELP2000-82 gives the Moon a position, so the moon-base
+    // vessel composes like any planet and must NOT be skipped.
     let scn_path = fixture("upstream_solar_system.scn");
     let out = std::env::temp_dir().join("t16_cli_system.png");
     let (code, stdout, stderr) = run(&[
@@ -532,8 +534,8 @@ fn render_scenario_cli_and_unknown_class_warning() {
         "unresolved-class warning missing in stderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("Luna-OB1") && stderr.contains("no ephemeris"),
-        "moon-base skip warning missing in stderr:\n{stderr}"
+        !(stderr.contains("Luna-OB1") && stderr.contains("no ephemeris")),
+        "T17 regression: Luna-OB1 still skipped for missing ephemeris:\n{stderr}"
     );
     assert_eq!(
         &std::fs::read(&out).unwrap()[..8],

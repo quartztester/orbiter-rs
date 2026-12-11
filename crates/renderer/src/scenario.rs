@@ -12,9 +12,10 @@
 //! Coordinates: vessel states are primary-body-centred equatorial; they are
 //! carried into the heliocentric ecliptic render frame by
 //! `heliocentric(base) + Rx(obliquity)·pos` — the same transform
-//! `physics::bridge::heliocentric_surface_state` uses. Vessels whose base has
-//! no ephemeris position (moons: VSOP87 is planets-only) are skipped with a
-//! warning rather than drawn at a nonsense position.
+//! `physics::bridge::heliocentric_surface_state` uses. Since T17 the Moon
+//! composes like a planet (ELP2000-82 in `ephem`); a vessel whose base has
+//! no ephemeris at all is skipped with a warning rather than drawn at a
+//! nonsense position.
 //!
 //! Lighting shortcut: vessels use a studio light from the camera side
 //! (`light_override`) instead of the ephemeris sun, so the silhouette stays

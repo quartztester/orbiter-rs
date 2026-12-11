@@ -6,9 +6,15 @@
 //!
 //! Positions come from the embedded truncated VSOP87B series
 //! ([`crate::vsop87`]); the Sun sits at the origin of that frame, so
-//! `heliocentric("Sun")` is the zero vector. Moons are **not** covered —
-//! VSOP87 is planets-only; `heliocentric` returns `None` for them (call
-//! sites keep their existing moon handling until T10b integration).
+//! `heliocentric("Sun")` is the zero vector. The Moon (registry name `Moon`,
+//! legacy alias `Luna`) is T17: geocentric ELP2000-82 ([`crate::luna`])
+//! added to the VSOP Earth vector; every other moon stays `None` (no
+//! series shipped, call sites keep their no-ephemeris handling).
+//!
+//! shortcut: the VSOP87 "Earth" series is really the Earth-Moon barycentre
+//! (Vsop87B_ear.dat), and the geocentric lunar vector is added to it
+//! verbatim — the EMB->Earth offset (<= 4671 km, 1.2 % of the lunar
+//! distance) is intentionally not modelled (task T17 decision).
 //!
 //! Rotation angle convention (documented, matches the Celbody cfg data
 //! model): `angle(mjd) = SidRotOffset + 2*pi*(mjd - 51544.5)*86400 /
@@ -62,19 +68,23 @@ impl Ephemeris {
     }
 
     /// Heliocentric ecliptic J2000 position [m] at `mjd`.
-    /// Sun -> zero; 8 planets -> VSOP87B; moons -> `None`.
+    /// Sun -> zero; 8 planets -> VSOP87B; Moon (alias Luna) -> VSOP Earth
+    /// + ELP2000-82 geocentric vector (T17); other moons -> `None`.
     pub fn heliocentric(&self, name: &str, mjd: &Mjd) -> Option<Vec3> {
         let body = self.body(name)?;
-        if body.parent.is_none() {
+        let Some(parent) = body.parent else {
             return Some(Vec3::ZERO); // star sits at the frame origin
+        };
+        if parent.eq_ignore_ascii_case("Sun") {
+            return vsop87::solution(body.name).map(|s| s.heliocentric_m(mjd.0));
         }
-        if body
-            .parent
-            .map_or(false, |p| !p.eq_ignore_ascii_case("Sun"))
-        {
-            return None; // moon: no VSOP solution
+        if body.name.eq_ignore_ascii_case("Moon") {
+            // T17: real lunar ephemeris. See luna.rs module docs for the
+            // frame and the barycentre shortcut (documented, intended).
+            let earth = vsop87::solution("Earth")?.heliocentric_m(mjd.0);
+            return Some(earth + crate::luna::geocentric_ecliptic(mjd.0));
         }
-        vsop87::solution(body.name).map(|s| s.heliocentric_m(mjd.0))
+        None // moon with no series shipped
     }
 
     /// Heliocentric velocity [m/s] in the ecliptic J2000 frame at `mjd`.
@@ -119,7 +129,17 @@ mod tests {
         assert_eq!(eph.body("Earth").unwrap().mu, 3.986004418e14);
         assert_eq!(eph.body("Saturn").unwrap().radius, 5.8232e7);
         assert_eq!(eph.heliocentric("Sun", &Mjd(57492.669)), Some(Vec3::ZERO));
-        assert!(eph.heliocentric("Moon", &Mjd(57492.669)).is_none());
+        // T17: Moon/Luna resolve via ELP2000-82; registry alias holds.
+        let moon = eph.heliocentric("Moon", &Mjd(57492.669)).unwrap();
+        let luna = eph.heliocentric("Luna", &Mjd(57492.669)).unwrap();
+        assert_eq!(moon, luna);
+        let earth = eph.heliocentric("Earth", &Mjd(57492.669)).unwrap();
+        let d = (moon - earth).norm();
+        assert!(
+            (3.56e8..4.07e8).contains(&d),
+            "geocentric distance {d:.3e} m outside lunar range"
+        );
+        // no-ephemeris paths survive: unknown name + real moonless queries
         assert!(eph.heliocentric("Krypton", &Mjd(57492.669)).is_none());
     }
 }

@@ -251,4 +251,31 @@ fn solar_system_scene_stages() {
     }
     eprintln!("overview: max angular error {max_err:.3} deg");
     assert!(max_err < 2.0, "max angular error {max_err:.3} deg >= 2 deg");
+
+    // ---- (d) T17: the static-Luna shortcut is dead — view_items carries a
+    // real Moon item. Before T17 the count here was 9 (sun + 8 planets, no
+    // sky in overview_view); every other registry moon still lacks a series
+    // and must stay skipped. Note for centroid windows: the Moon dot sits
+    // < 1 px from Earth at this 3 AU overview scale (384 400 km vs ~45 m/px)
+    // and never leaves Earth's window, which is why the stage-(c) gate above
+    // still passes untouched.
+    let items = scene.view_items(&eph, &mjd, &view, EDGE);
+    eprintln!(
+        "view_items: {} items (T17: expect 10 = sun + 8 planets + Moon; was 9 pre-T17)",
+        items.len()
+    );
+    assert_eq!(items.len(), 10, "sun + 8 planets + Moon, sky off");
+    let s = view.scale;
+    let moon = eph.heliocentric("Moon", &mjd).expect("T17: Moon ephemeris");
+    let moon_scaled = moon * s;
+    assert!(
+        items
+            .iter()
+            .any(|it| it.transform.translation == moon_scaled),
+        "no view item at the ephemeris Moon position"
+    );
+    assert!(
+        eph.heliocentric("Io", &mjd).is_none(),
+        "Io must stay None (no series shipped)"
+    );
 }

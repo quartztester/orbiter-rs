@@ -91,10 +91,12 @@ pub fn uv_sphere(stacks: usize, slices: usize) -> msh::Mesh {
 
 /// Name -> albedo map under `assets/textures/planetary/` (CC-BY, Solar
 /// System Scope — attribution in assets/CREDITS.md, keep it shipped). All 11
-/// planetary maps + sun + starfield load via [`load_rgba`] once each.
-/// `EarthClouds`/`EarthNight`/`Moon` are uploaded but NOT drawn: no
-/// ephemeris position (moon) and no alpha-blend / emissive-night-lights
-/// pass in this pipeline yet. Earth draws `earth_daymap.jpg` only.
+/// planetary maps + sun + starfield load via [`load_rgba`] once each, the
+/// Moon map with them (T17: the Moon got an ephemeris, so the `Moon` item
+/// now draws in [`SolarSystemScene::view_items`] and in the golden tests).
+/// `EarthClouds`/`EarthNight` are uploaded but NOT drawn: no alpha-blend /
+/// emissive-night-lights pass in this pipeline yet. Earth draws
+/// `earth_daymap.jpg` only.
 pub const BODY_TEXTURES: &[(&str, &str)] = &[
     ("Sun", "sun.jpg"),
     ("Mercury", "mercury.jpg"),
@@ -220,7 +222,8 @@ impl SolarSystemScene {
                 continue; // registry body without a shipped map
             };
             let Some(pos) = eph.heliocentric(body.name, mjd) else {
-                continue; // moon / unknown: no VSOP position yet
+                continue; // registry moon with no shipped series (T17: the
+                          // Moon itself resolves via ELP2000-82)
             };
             let is_sun = body.parent.is_none();
             let mut radius = body.radius;
