@@ -57,6 +57,25 @@ fn spawn_server(dt: f64, rate: f64) -> (u16, mpsc::Receiver<()>) {
         port: 0,
         dt,
         telemetry_hz: rate,
+        udp: false,
+    };
+    let server = AgcServer::bind(&opts).unwrap();
+    let port = server.port();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        server.run(circ_sim(), 51545.0, &opts);
+        let _ = tx.send(());
+    });
+    (port, rx)
+}
+
+/// Same as [`spawn_server`] but in T21 native UDP wire-compat mode.
+fn spawn_udp(rate: f64) -> (u16, mpsc::Receiver<()>) {
+    let opts = ServerOptions {
+        port: 0,
+        dt: 0.1,
+        telemetry_hz: rate,
+        udp: true,
     };
     let server = AgcServer::bind(&opts).unwrap();
     let port = server.port();
@@ -463,5 +482,143 @@ fn disconnect_ends_session_cleanly_and_reaccepts() {
     assert!(
         done.recv_timeout(Duration::from_secs(5)).is_ok(),
         "server did not stop within 5 s"
+    );
+}
+
+// ------------------------------------------- T21 (a) native UDP datagram --
+//
+// Fixture built field-by-field from `SendNetworkPacketDSKY`
+// (`Orbitersdk/samples/ProjectApollo/src_sys/dsky.cpp` @ orbiternassp/NASSP
+// Orbiter2016), never from the T19 summary. Assembly at :1565 is
+// `"{" + compLight + prog + ... + integral + "}"`; each prefix at :1521-1533
+// is `"key": ` (quoted key, colon, ONE space) and each value segment at
+// :1535-1563 is `"` + value + `"` + `,` — the comma is glued to the value's
+// closing quote (NO space after it) and the final `integral` (:1563) has no
+// comma at all.
+
+/// One powered, reset-state DSKY: values from `DSKY::Reset()`
+/// (dsky.cpp:169-205) + power-on defaults (`IsStatusPowered`, :235-239).
+const NASSP_DGRAM_FIXTURE: &str = concat!(
+    "{",                                            // :1565 message = "{" + fields + "}"
+    "\"compLight\": \"0\",", // :1521 prefix + :1535 B2S(CompActy=false, Reset :172)
+    "\"prog\": \"  \",",     // :1522 + :1536 Prog = TwoSpace (dsky.cpp:151, strcpy :191)
+    "\"verb\": \"  \",",     // :1523 + :1537 Verb = TwoSpace (:192)
+    "\"noun\": \"  \",",     // :1524 + :1538 Noun = TwoSpace (:193)
+    "\"flashing\": \"0\",",  // :1525 + :1539 B2S(VerbFlashing=false, :198)
+    "\"r1\": \"      \",",   // :1526 + :1540 R1 = SixSpace (dsky.cpp:152, strcpy :194)
+    "\"r2\": \"      \",",   // :1527 + :1541 R2 = SixSpace (:195)
+    "\"r3\": \"      \",",   // :1528 + :1542 R3 = SixSpace (:196)
+    "\"alarms\": \"0 0 0 0 0 0 0 0 0 0 0 0 0 0\",", // :1529 + :1544-1547 14 B2S lights, space-joined, order Uplink NoAtt Stby KbRel OprErr Temp GimbalLock Prog Restart Tracker Vel Alt PrioDisp NoDAP; all false (Reset :173-186)
+    "\"powered\": \"1 1\",", // :1530 + :1551 B2S(IsStatusPowered()=true, :235) + " " + B2S(elPowered=true, :1549-1550)
+    "\"anun\": \"1.000000\",", // :1531 + :1557 sprintf("%lf", StatusPower->Voltage()/5.0), ratio 1.0
+    "\"numerics\": \"1.000000\",", // :1532 + :1558 sprintf("%lf", 250VAC/250.0), ratio 1.0
+    "\"integral\": \"1.000000\"", // :1533 + :1563 sprintf("%lf", integral/115.0), NO trailing comma
+    "}",                       // :1565 closing brace
+);
+
+#[test]
+fn udp_native_datagram_byte_exact() {
+    // encode: our shipped dsky_display() reproduces the upstream datagram
+    // byte-for-byte (field order = :1565 concatenation order)
+    let enc = protocol::encode_nassp(&protocol::dsky_display()).unwrap();
+    assert_eq!(enc, NASSP_DGRAM_FIXTURE, "byte-exact native datagram");
+    // decode -> identical field set, order, values; no msg discriminator
+    let back = protocol::decode_nassp(NASSP_DGRAM_FIXTURE).unwrap();
+    assert_eq!(back.msg, "");
+    assert_eq!(back.fields, protocol::dsky_display().fields);
+    // re-encode is byte-stable (round-trip)
+    assert_eq!(protocol::encode_nassp(&back).unwrap(), NASSP_DGRAM_FIXTURE);
+    // native datagrams carry no `msg` key, so the TCP-mode decoder rejects
+    // them (documented: decode() requires the discriminator)
+    assert!(protocol::decode(NASSP_DGRAM_FIXTURE).is_err());
+    // non-string values are rejected (all DSKYOut values are quoted strings)
+    let bad = protocol::Msg::new("x").num("anun", 1.0);
+    assert!(protocol::encode_nassp(&bad).is_err());
+    // raw keystroke datagrams parse through the shared vocabulary
+    // (dsky.cpp:283-323); 'e' ENTER:
+    assert_eq!(Command::parse("e").unwrap(), Command::Dsky('e'));
+}
+
+// ------------------------------------------------- T21 (b+c) UDP e2e ------
+
+#[test]
+fn udp_e2e_keystrokes_and_display_datagram() {
+    use std::net::UdpSocket;
+    let (port, done) = spawn_udp(20.0);
+    let sock = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    // attach: one keystroke datagram, 'v' = VERB (dsky.cpp:283-284)
+    sock.send_to(b"v", ("127.0.0.1", port)).unwrap();
+    let mut buf = [0u8; 1024];
+    let (n, from) = sock.recv_from(&mut buf).unwrap();
+    assert_eq!(from.port(), port, "emission attached to keystroke peer");
+    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+    assert_eq!(text, NASSP_DGRAM_FIXTURE, "wire bytes byte-exact");
+    let m = protocol::decode_nassp(&text).expect("native datagram parses");
+    // field count + order per the :1565 concatenation
+    let keys: Vec<&str> = m.fields.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "compLight",
+            "prog",
+            "verb",
+            "noun",
+            "flashing",
+            "r1",
+            "r2",
+            "r3",
+            "alarms",
+            "powered",
+            "anun",
+            "numerics",
+            "integral"
+        ]
+    );
+    // widths per source: B2S is 1 char (dsky.h:336-339); Prog/Verb/Noun are
+    // char[3] holding TwoSpace (dsky.h:260-262, dsky.cpp:191-193); R1..R3
+    // char[7] SixSpace (dsky.h:263-265, :194-196); alarms 14 flags
+    // (dsky.cpp:1544-1547); powered 2 flags (:1551); %lf = 6 decimals (:1557)
+    let s = |k: &str| m.get(k).unwrap().as_str().unwrap().to_string();
+    assert_eq!(s("compLight").chars().count(), 1);
+    assert_eq!(s("flashing").chars().count(), 1);
+    assert_eq!(s("prog").chars().count(), 2);
+    assert_eq!(s("verb").chars().count(), 2);
+    assert_eq!(s("noun").chars().count(), 2);
+    assert_eq!(s("r1").chars().count(), 6);
+    assert_eq!(s("r2").chars().count(), 6);
+    assert_eq!(s("r3").chars().count(), 6);
+    assert_eq!(s("alarms").split(' ').count(), 14);
+    assert_eq!(s("powered").split(' ').count(), 2);
+    assert_eq!(s("anun"), "1.000000");
+    // (c) full keystroke vocabulary accepted (dsky.cpp:283-323), then an
+    // unknown token + empty datagram: logged, ignored, server stays alive
+    for k in [
+        'v', 'n', '+', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'c', 'p', 'o', 'k',
+        'e', 'r',
+    ] {
+        sock.send_to(k.encode_utf8(&mut [0u8; 4]).as_bytes(), ("127.0.0.1", port))
+            .unwrap();
+    }
+    sock.send_to(b"z", ("127.0.0.1", port)).unwrap(); // not in vocabulary
+    sock.send_to(b"", ("127.0.0.1", port)).unwrap(); // empty datagram
+    sock.send_to(b"verb", ("127.0.0.1", port)).unwrap(); // not strcmp-exact (:283)
+                                                         // still emitting byte-exact datagrams afterwards
+    let (n2, _) = sock.recv_from(&mut buf).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&buf[..n2]).as_ref(),
+        NASSP_DGRAM_FIXTURE,
+        "server alive and byte-exact after unknown tokens"
+    );
+    // stop: JSON shutdown command also accepted on the UDP socket
+    sock.send_to(
+        protocol::encode(&Command::Shutdown.to_msg()).as_bytes(),
+        ("127.0.0.1", port),
+    )
+    .unwrap();
+    assert!(
+        done.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "UDP server did not stop within 5 s"
     );
 }

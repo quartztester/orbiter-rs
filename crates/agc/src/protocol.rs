@@ -41,9 +41,22 @@
 //!    `telemetry` flight-state message (extra keys after the NASSP ones,
 //!    never shadowing them) — these extension names are ours, not NASSP's.
 //!
-//! Omitted from the real protocol (documented): UDP transport (replaced by
-//! newline-delimited JSON over TCP — TCP is a stream, so a delimiter was
-//! mandatory; NASSP's datagrams are implicitly delimited), per-vessel
+//! # Native UDP wire-compat mode (T21)
+//!
+//! [`encode_nassp`] / [`decode_nassp`] implement the *byte-exact* upstream
+//! UDP datagram layout of `SendNetworkPacketDSKY` (`dsky.cpp:1521-1533`
+//! key prefixes, `:1535-1563` value assembly, `:1565` concatenation): each
+//! field is `"key": "value"` — quoted key, colon, **one space**, quoted
+//! value — followed by a comma glued to the value's closing quote, except
+//! the final `integral` field which carries no comma (`:1563`), all wrapped
+//! in `{`/`}` (`:1565`). No space follows the commas. One datagram per
+//! frame; no other framing. Keystroke datagrams in: the same raw
+//! single-token vocabulary as [`Command::parse`] (`dsky.cpp:283-323`).
+//!
+//! Omitted from the real protocol (documented; TCP/JSON mode only): TCP
+//! transport (native UDP mode above is the byte-exact one; the TCP JSON
+//! lines mode remains because TCP is a stream and needed a delimiter),
+//! per-vessel
 //! electrical model values (constant "powered" defaults shipped instead),
 //! keystroke action dispatch (no AGC emulator exists in this repo, so
 //! keystrokes are accepted and logged as no-ops).
@@ -150,8 +163,20 @@ fn push_str(s: &mut String, t: &str) {
     s.push('"');
 }
 
-/// Decode one flat JSON object line.
+/// Decode one flat JSON object line (TCP/JSON mode; `msg` discriminator
+/// required).
 pub fn decode(line: &str) -> Result<Msg, ProtoError> {
+    decode_inner(line, true)
+}
+
+/// Decode one native NASSP DSKYOut datagram (`dsky.cpp:1565`): same flat
+/// object, but **no** `msg` discriminator (NASSP datagrams are single-
+/// purpose per direction) — `Msg.msg` comes back empty.
+pub fn decode_nassp(line: &str) -> Result<Msg, ProtoError> {
+    decode_inner(line, false)
+}
+
+fn decode_inner(line: &str, require_msg: bool) -> Result<Msg, ProtoError> {
     let b: Vec<char> = line.chars().collect();
     let mut i = 0usize;
     skip_ws(&b, &mut i);
@@ -171,7 +196,7 @@ pub fn decode(line: &str) -> Result<Msg, ProtoError> {
                 if i != b.len() {
                     return Err(err_at("trailing data after '}'", i));
                 }
-                if msg.is_empty() {
+                if msg.is_empty() && require_msg {
                     return Err(ProtoError("missing \"msg\" key".into()));
                 }
                 return Ok(Msg { msg, fields });
@@ -302,6 +327,38 @@ fn parse_num(b: &[char], i: &mut usize) -> Result<Value, ProtoError> {
     txt.parse::<f64>()
         .map(Value::Num)
         .map_err(|_| ProtoError(format!("bad number '{txt}' at offset {start}")))
+}
+
+/// Encode one native NASSP DSKYOut datagram, byte-exact per
+/// `SendNetworkPacketDSKY`: per-field prefix `"key": ` (quoted key, colon,
+/// one space — `dsky.cpp:1521-1533`), then `"` + value + `"` + `,`
+/// (`:1535-1562`; the final `integral` field has **no** comma, `:1563`),
+/// everything concatenated inside `{`…`}` (`:1565`). Every DSKYOut value is
+/// a quoted string (`B2S` / display buffers / `sprintf("%lf")`), so
+/// non-string values are rejected.
+pub fn encode_nassp(m: &Msg) -> Result<String, ProtoError> {
+    let mut s = String::from("{");
+    let n = m.fields.len();
+    for (i, (k, v)) in m.fields.iter().enumerate() {
+        let Value::Str(t) = v else {
+            return Err(ProtoError(format!(
+                "field {k:?} is not a string; DSKYOut values are all quoted strings (dsky.cpp:1535-1563)"
+            )));
+        };
+        s.push('"');
+        s.push_str(k);
+        s.push_str("\": \"");
+        // shortcut: NASSP concatenates values raw with no escaping; every
+        // value here is a display buffer or sprintf output that never
+        // contains '"' or '\\'. Upgrade to escaping if a value source can.
+        s.push_str(t);
+        s.push('"');
+        if i + 1 < n {
+            s.push(',');
+        }
+    }
+    s.push('}');
+    Ok(s)
 }
 
 /// Command messages (server -> applied to `VesselSim`).

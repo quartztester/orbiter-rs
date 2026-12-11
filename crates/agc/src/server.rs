@@ -16,7 +16,7 @@
 use crate::protocol::{self, Command, Msg};
 use physics::{AttitudeMode, VesselSim};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -35,6 +35,9 @@ pub struct ServerOptions {
     pub dt: f64,
     /// Telemetry rate [Hz], sim-paced (default 10).
     pub telemetry_hz: f64,
+    /// T21 native wire-compat mode: UDP datagrams in the exact upstream
+    /// DSKYOut layout instead of TCP JSON lines (default false = TCP).
+    pub udp: bool,
 }
 
 impl Default for ServerOptions {
@@ -43,6 +46,7 @@ impl Default for ServerOptions {
             port: 3002, // NASSP DSKYOut default port, dsky.cpp:204
             dt: 0.1,
             telemetry_hz: 10.0,
+            udp: false,
         }
     }
 }
@@ -54,26 +58,53 @@ pub enum SessionEnd {
     Shutdown,
 }
 
+/// Bound transport for [`AgcServer`]: TCP JSON lines (T19 default) or the
+/// T21 native NASSP DSKYOut UDP datagram mode.
+enum Transport {
+    Tcp(TcpListener),
+    Udp(UdpSocket),
+}
+
 /// Bound bridge server. `run` consumes sim steps until [`stop`](Self::stop)
 /// or a `shutdown` command; intended to live on one thread.
 pub struct AgcServer {
-    listener: TcpListener,
+    transport: Transport,
     stop: Arc<AtomicBool>,
 }
 
 impl AgcServer {
     pub fn bind(opts: &ServerOptions) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", opts.port))?;
-        listener.set_nonblocking(true)?;
+        let transport = if opts.udp {
+            // Native mode: same default 127.0.0.1:3002 as NASSP's DSKYOut
+            // destination (dsky.cpp:203-204), non-blocking like NASSP's
+            // socket (dsky.cpp:268-269).
+            let sock = UdpSocket::bind(("127.0.0.1", opts.port))?;
+            sock.set_nonblocking(true)?;
+            Transport::Udp(sock)
+        } else {
+            let listener = TcpListener::bind(("127.0.0.1", opts.port))?;
+            listener.set_nonblocking(true)?;
+            Transport::Tcp(listener)
+        };
         Ok(AgcServer {
-            listener,
+            transport,
             stop: Arc::new(AtomicBool::new(false)),
         })
     }
 
     /// Actual bound port (use with `port: 0`).
     pub fn port(&self) -> u16 {
-        self.listener.local_addr().map(|a| a.port()).unwrap_or(0)
+        let addr = match &self.transport {
+            Transport::Tcp(l) => l.local_addr(),
+            Transport::Udp(s) => s.local_addr(),
+        };
+        addr.map(|a| a.port()).unwrap_or(0)
+    }
+
+    /// Shared stop flag (lets an owner thread stop a server it has already
+    /// moved into a worker; same semantics as [`stop`](Self::stop)).
+    pub fn stop_handle(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
     }
 
     /// Request the accept loop to exit (safe from any thread; a pending
@@ -85,11 +116,22 @@ impl AgcServer {
     /// Accept loop. The simulation advances only while a client is attached;
     /// time is frozen between sessions (shortcut: mirrors NASSP sending only
     /// while focused; upgrade when multi-client/replay needs wall-time pacing).
-    pub fn run(&self, mut sim: VesselSim, start_mjd: f64, opts: &ServerOptions) {
+    pub fn run(&self, sim: VesselSim, start_mjd: f64, opts: &ServerOptions) {
+        match &self.transport {
+            Transport::Tcp(_) => self.run_tcp(sim, start_mjd, opts),
+            Transport::Udp(_) => self.run_udp(sim, start_mjd, opts),
+        }
+    }
+
+    fn run_tcp(&self, mut sim: VesselSim, start_mjd: f64, opts: &ServerOptions) {
+        let listener = match &self.transport {
+            Transport::Tcp(l) => l,
+            Transport::Udp(_) => unreachable!("run_tcp on UDP transport"),
+        };
         let nominal_thrust = sim.config.thrust_n;
         let initial_fuel = sim.config.fuel_mass.max(f64::MIN_POSITIVE);
         while !self.stop.load(Ordering::SeqCst) {
-            match self.listener.accept() {
+            match listener.accept() {
                 Ok((stream, addr)) => {
                     eprintln!("[agc] client connected {}", addr);
                     // Windows hands accepted sockets the listener's
@@ -122,6 +164,98 @@ impl AgcServer {
             }
         }
         eprintln!("[agc] server stopped");
+    }
+
+    /// Native UDP wire-compat loop (T21). In: one datagram = one raw NASSP
+    /// keystroke token (`dsky.cpp:278-323`; JSON command lines are also
+    /// accepted as a documented extension). Out: one byte-exact DSKYOut
+    /// display datagram per report slot (`dsky.cpp:1565-1567`).
+    ///
+    /// shortcut: upstream gates emission on vessel keyboard focus
+    /// (`saturn.cpp:1643-1645`) and UDP has no connection — the peer is the
+    /// address of the last datagram received (`recvfrom` semantics), and
+    /// "attached" begins at the first datagram and lasts until stop/shutdown
+    /// (no idle timeout). Upgrade to an idle timeout + multi-peer fan-out if
+    /// real DSKY clients need it.
+    fn run_udp(&self, mut sim: VesselSim, _start_mjd: f64, opts: &ServerOptions) {
+        let sock = match &self.transport {
+            Transport::Udp(s) => s,
+            Transport::Tcp(_) => unreachable!("run_udp on TCP transport"),
+        };
+        let nominal_thrust = sim.config.thrust_n;
+        // NASSP recv buffer is char[512], dsky.cpp:276
+        let mut buf = [0u8; 512];
+        let interval = 1.0 / opts.telemetry_hz.max(1e-6);
+        let mut next_report = sim.t + interval;
+        let mut peer: Option<std::net::SocketAddr> = None;
+        let mut auto_cutoff: Option<f64> = None;
+        // Display content is static: no AGC emulator exists here, so every
+        // datagram equals `DSKY::Reset()` with power on (dsky.cpp:169-205,
+        // 235-239) — same bytes upstream would send for a powered, idle DSKY.
+        let display = protocol::encode_nassp(&protocol::dsky_display())
+            .expect("dsky_display() fields are all strings");
+        let mut shutdown = false;
+        while !shutdown && !self.stop.load(Ordering::SeqCst) {
+            // drain every pending keystroke/command datagram first
+            loop {
+                match sock.recv_from(&mut buf) {
+                    Ok((n, addr)) => {
+                        if peer != Some(addr) {
+                            eprintln!("[agc] UDP peer {addr} attached");
+                            peer = Some(addr);
+                        }
+                        let token = String::from_utf8_lossy(&buf[..n]);
+                        let cmd = match Command::parse(token.trim()) {
+                            Ok(c) => c,
+                            Err(e) => {
+                                // unknown token: logged + ignored (upstream
+                                // strcmp chain falls through, dsky.cpp:283-323)
+                                eprintln!("[agc] bad UDP datagram ignored: {e}");
+                                continue;
+                            }
+                        };
+                        if matches!(cmd, Command::Shutdown) {
+                            shutdown = true;
+                            break;
+                        }
+                        let _ = apply(&mut sim, cmd, nominal_thrust, &mut auto_cutoff);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => {
+                        eprintln!("[agc] UDP recv error: {e}");
+                        shutdown = true;
+                        break;
+                    }
+                }
+            }
+            let Some(target) = peer else {
+                // nobody attached yet: time frozen (same gate as TCP accept)
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            sim.step(opts.dt);
+            thread::yield_now();
+            if let Some(tc) = auto_cutoff {
+                if sim.t + 1e-9 >= tc {
+                    sim.burn = None;
+                    sim.config.thrust_n = 0.0;
+                    auto_cutoff = None;
+                    eprintln!("[agc] auto-cutoff (throttle-for) at t={:.1}", sim.t);
+                }
+            }
+            if sim.t + 1e-9 >= next_report {
+                if let Err(e) = sock.send_to(display.as_bytes(), target) {
+                    eprintln!("[agc] UDP send to {target} failed: {e}; detaching");
+                    peer = None;
+                }
+                // catch-up: skip missed slots instead of bursting
+                while next_report + interval <= sim.t + 1e-9 {
+                    next_report += interval;
+                }
+                next_report += interval;
+            }
+        }
+        eprintln!("[agc] UDP server stopped");
     }
 }
 

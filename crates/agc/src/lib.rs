@@ -11,5 +11,5 @@
 pub mod protocol;
 pub mod server;
 
-pub use protocol::{decode, encode, Command, Msg, ProtoError, Value};
+pub use protocol::{decode, decode_nassp, encode, encode_nassp, Command, Msg, ProtoError, Value};
 pub use server::{apogee_radius, perigee_radius, AgcServer, ServerOptions, SessionEnd};

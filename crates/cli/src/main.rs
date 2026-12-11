@@ -72,9 +72,10 @@ fn usage() {
          \x20                                             scenario PNG: planets at MJD + vessels by CLASSNAME mesh\n\
          \x20                                             (earth: 800 km over the limb, focus vessel centered-left;\n\
          \x20                                             system: ecliptic top-down; default 1280x720)\n\
-         \x20 agc-sim <file.scn> [--port N] [--headless-demo] [--dt S] [--rate HZ]\n\
+         \x20 agc-sim <file.scn> [--port N] [--headless-demo] [--udp] [--dt S] [--rate HZ]\n\
          \x20              [--mass kg] [--thrust N] [--isp s] [--burn-time S]\n\
          \x20                                             T19 AGC TCP bridge (NASSP DSKYOut-derived JSON-lines;\n\
+         \x20                                             --udp = T21 native byte-exact DSKYOut UDP datagrams;\n\
          \x20                                             headless-demo runs an in-process scripted client)\n\
          \x20 help                                        this text"
     );
@@ -606,13 +607,16 @@ fn cmd_simulate(args: &[String]) -> i32 {
     0
 }
 
-/// `agc-sim <scn> [--port N] [--headless-demo] [--dt S] [--rate HZ]
+/// `agc-sim <scn> [--port N] [--headless-demo] [--udp] [--dt S] [--rate HZ]
 /// [--mass kg] [--thrust N] [--isp s] [--burn-time S]` — T19 AGC TCP bridge:
 /// serve the first Orbit/Orbiting vessel's [`physics::VesselSim`] to one
 /// external client over the NASSP-derived JSON-lines protocol (agc crate).
+/// `--udp` switches to T21 native byte-exact NASSP DSKYOut UDP datagrams.
 /// `--headless-demo` binds an ephemeral port and runs an in-process scripted
 /// client (connect -> prograde -> throttle 0.5 -> burn -> cutoff ->
-/// retrograde -> shutdown), printing the final orbit line.
+/// retrograde -> shutdown), printing the final orbit line; under `--udp` it
+/// instead sends one keystroke datagram and prints the first DSKYOut
+/// display datagram back.
 fn cmd_agc_sim(args: &[String]) -> i32 {
     let Some(path) = args.first() else {
         eprintln!("error: agc-sim needs a .scn path");
@@ -629,6 +633,11 @@ fn cmd_agc_sim(args: &[String]) -> i32 {
         let (flag, val) = (args[i].as_str(), args.get(i + 1).cloned());
         if flag == "--headless-demo" {
             demo = true;
+            i += 1;
+            continue;
+        }
+        if flag == "--udp" {
+            opts.udp = true;
             i += 1;
             continue;
         }
@@ -735,9 +744,17 @@ fn cmd_agc_sim(args: &[String]) -> i32 {
     let port = server.port();
     let server_opts = opts.clone();
     let server_sim = sim.clone();
+    let stop_h = server.stop_handle();
     let handle = std::thread::spawn(move || server.run(server_sim, mjd0, &server_opts));
     let rc = if demo {
-        let rc = agc_demo_client(port, &sim, burn_time);
+        let rc = if opts.udp {
+            let rc = agc_udp_demo_client(port);
+            // UDP has no disconnect: stop the server after the demo exchange
+            stop_h.store(true, std::sync::atomic::Ordering::SeqCst);
+            rc
+        } else {
+            agc_demo_client(port, &sim, burn_time)
+        };
         let _ = handle.join();
         rc
     } else {
@@ -862,6 +879,60 @@ fn agc_demo_client(port: u16, sim: &physics::VesselSim, burn_time: f64) -> i32 {
         pe / 1e3,
         (ap - ap0) / 1e3,
         burn_time
+    );
+    0
+}
+
+/// In-process fake UDP client for `--headless-demo --udp` (T21): sends one
+/// raw NASSP keystroke datagram (`"v"` = VERB, `dsky.cpp:283-284`), reads
+/// the first native DSKYOut display datagram back (`dsky.cpp:1535-1567`),
+/// prints the parsed block field-by-field, then requests shutdown.
+fn agc_udp_demo_client(port: u16) -> i32 {
+    use std::net::UdpSocket;
+    use std::time::Duration;
+    let sock = match UdpSocket::bind(("127.0.0.1", 0)) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: UDP demo client bind: {e}");
+            return 1;
+        }
+    };
+    if sock
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .is_err()
+    {
+        eprintln!("error: UDP demo client set_read_timeout");
+        return 1;
+    }
+    if sock.send_to(b"v", ("127.0.0.1", port)).is_err() {
+        eprintln!("error: UDP demo client sendto port {port} failed");
+        return 1;
+    }
+    let mut buf = [0u8; 1024];
+    let (n, from) = match sock.recv_from(&mut buf) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: UDP demo client: no DSKYOut datagram within 10 s: {e}");
+            return 1;
+        }
+    };
+    let text = String::from_utf8_lossy(&buf[..n]);
+    let msg = match agc::decode_nassp(&text) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: undecodable DSKYOut datagram: {e}");
+            println!("{text}");
+            return 1;
+        }
+    };
+    println!("DSKYOUT {from} {} bytes, {} fields:", n, msg.fields.len());
+    println!("{text}");
+    for (k, v) in &msg.fields {
+        println!("  {k} = \"{}\"", v.as_str().unwrap_or("?"));
+    }
+    let _ = sock.send_to(
+        agc::encode(&agc::Command::Shutdown.to_msg()).as_bytes(),
+        ("127.0.0.1", port),
     );
     0
 }
