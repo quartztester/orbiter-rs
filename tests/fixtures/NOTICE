@@ -21,3 +21,8 @@ upstream_iss.scn is upstream Scenarios/Space Stations/ISS.scn trimmed to the
 first two vessels (ISS, STS-101), every kept line byte-identical; END_SHIPS
 restored as the block terminator. upstream_solar_system.scn is a verbatim copy
 of upstream Scenarios/The Solar System/Today.scn.
+
+ISS.msh, Mir.msh and ShuttlePB.msh are byte-identical copies of upstream
+Meshes/{ISS,Mir,ShuttlePB}.msh (orbiter-ref master, commit 10e3067,
+MIT License) vendored so scenario tests run without an orbiter-ref
+checkout (CI).

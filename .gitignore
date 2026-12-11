@@ -1,3 +1,4 @@
 /target
 *.rs.bk
 assets/textures/planetary/png/
+__pycache__/

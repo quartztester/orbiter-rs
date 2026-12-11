@@ -31,10 +31,12 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn meshes_dir() -> std::path::PathBuf {
-    std::env::var("ORBITER_REF")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("/root/workspace/orbiter-ref"))
-        .join("Meshes")
+    // ORBITER_REF (full upstream checkout) wins for local runs; otherwise the
+    // meshes vendored into tests/fixtures keep CI green without orbiter-ref.
+    if let Some(r) = std::env::var("ORBITER_REF").ok() {
+        return std::path::PathBuf::from(r).join("Meshes");
+    }
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
 }
 
 fn assets_dir() -> std::path::PathBuf {
