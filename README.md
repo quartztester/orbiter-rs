@@ -121,9 +121,12 @@ usage: orbiter-cli <command> [args]
   they are reached through the AGC/plugin bridges, not loaded in-process.
 - **No AGC emulation.** The link layer is byte-exact against upstream
   `dsky.cpp`; the computer itself is a separate project.
-- **Ephemeris floor.** Residual ~20,000 km (Uranus) is VSOP87B's own theory
-  class versus DE441; closing it needs IMCCE's VSOP87E tables (non-commercial
-  terms — user-supplied data path, not vendored here).
+- **Ephemeris floor.** Residual ~20,000 km (Uranus) versus DE441 is the
+  VSOP87 generation itself: every version (B through E5) shares integration
+  constants fitted to DE200 in 1977 — measured, IMCCE's newest E5 tables move
+  it by <1% (`crates/ephem/README.md` has the B-vs-E table). Closing it needs
+  numerical DE441 integration or VSOP2013-class constants, not more VSOP terms.
+  An optional runtime data path for E5 ships anyway (`--vsop87e DIR`).
 - **Lua is v0**: the API subset listed in `crates/script`, not the full
   upstream `oapi.*` surface.
 - Windowed mode is compile- and capture-verified under Xvfb CI; day-to-day
