@@ -347,4 +347,22 @@ impl Renderer {
         self.queue.present(frame.surface_texture);
         Ok(())
     }
+
+    /// T20 capture: render `items` with the current camera into the
+    /// COPY_SRC offscreen target (the one pixel-tested path), read it back
+    /// and write a PNG to `path`. Works on surface AND headless renderers.
+    ///
+    /// shortcut: the swapchain image carries no COPY_SRC usage (WebGPU
+    /// rule), so the capture re-renders the SAME items/camera offscreen
+    /// instead of copying the presented texture — pixel-identical scene,
+    /// HUD overlay excluded. Upgrade when a target allows swapchain copies.
+    pub fn surface_capture(
+        &mut self,
+        items: &[DrawItem],
+        clear_color: [f32; 4],
+        path: &std::path::Path,
+    ) -> Result<(), RendererError> {
+        let rgba = self.render_items(items, clear_color);
+        crate::save_png(path, self.width, self.height, &rgba)
+    }
 }

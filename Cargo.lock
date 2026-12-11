@@ -105,6 +105,7 @@ dependencies = [
  "ephem",
  "obcore",
  "physics",
+ "planetary",
  "renderer",
  "scn",
  "wgpu",

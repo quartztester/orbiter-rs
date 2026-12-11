@@ -59,3 +59,60 @@ fn fps_ema_converges_and_ignores_bad_dt() {
     h.frame(0.02);
     assert!((h.fps - expect).abs() < 1e-9, "EMA recurrence exact");
 }
+
+/// T20b: exact HUD strings for the upstream ISS fixture — name/focus/fps,
+/// bodies+vessels, and the alt/vel/warp line fed by the bridge state
+/// step-through seeding app.rs uses (no window, pure data).
+#[test]
+fn hud_lines_are_exact_for_upstream_iss_fixture() {
+    let sc = scn::parse_file(fixture("upstream_iss.scn")).expect("fixture parses");
+    let eph = ephem::Ephemeris::new();
+    let s = hud::summarize("upstream_iss", &sc, &eph);
+    let focus = s.focus.clone().expect("ISS fixture declares a focus ship");
+    // Seed alt/vel exactly like app.rs draw_frame: bridge initial state of
+    // the focus vessel, altitude above its primary's surface.
+    let mjd = sc.environment.date.unwrap_or(obcore::Mjd::new(51545.0));
+    let states = physics::bridge::initial_states(&sc, &eph.system, &mjd);
+    let (name, st) = states
+        .iter()
+        .find(|(n, _)| *n == focus)
+        .expect("focus vessel has a bridge state");
+    let vessel = sc.vessels.iter().find(|v| v.name == *name).unwrap();
+    let base = physics::bridge::primary_body(vessel, physics::bridge::focus_body(&sc).as_deref());
+    let radius = eph.body(base).expect("base body in registry").radius;
+    let alt_km = (st.distance() - radius) / 1.0e3;
+    let speed_km_s = st.speed() / 1.0e3;
+
+    let mut h = Hud::new(s.clone());
+    h.focused = Some(focus.clone());
+    h.alt_km = Some(alt_km);
+    h.speed_km_s = Some(speed_km_s);
+    h.frame(0.1); // one 100 ms frame from fps 0: EMA = 0.1 * 10 = 1
+    let lines = h.lines();
+    // T20 sibling may append flight/KEY_HELP lines; the first three are ours.
+    assert!(lines.len() >= 3);
+    assert_eq!(lines[0], format!("upstream_iss | focus {focus} | fps 1"));
+    assert_eq!(
+        lines[1],
+        format!(
+            "bodies {} | vessels [{}]",
+            eph.system.bodies.len(),
+            s.vessels.join(", ")
+        )
+    );
+    assert_eq!(
+        lines[2],
+        format!("alt {alt_km:.1} km | vel {speed_km_s:.3} km/s | warp 1x")
+    );
+    // ISS sanity: LEO altitude + orbital speed in the right ballpark, and
+    // warp shows in the same line.
+    assert!(alt_km > 300.0 && alt_km < 500.0, "ISS LEO alt km: {alt_km}");
+    assert!(
+        speed_km_s > 7.0 && speed_km_s < 8.0,
+        "ISS speed km/s: {speed_km_s}"
+    );
+    h.warp = 64.0;
+    h.alt_km = None;
+    h.speed_km_s = None;
+    assert_eq!(h.lines()[2], "alt - km | vel - km/s | warp 64x");
+}

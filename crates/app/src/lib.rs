@@ -7,9 +7,12 @@
 //!   pure, headless-testable (tests/hud.rs).
 //! - [`app`]     : the ONLY winit/wgpu-facing module: event loop, window,
 //!   surface renderer, scenario render loop, egui HUD overlay.
+//! - [`controls`]: T20 flight controls (`Controls` -> `KeyAction` effects),
+//!   pure, headless-testable (tests/controls.rs).
 //! The binary (`main.rs`) adds the no-display probe (exit(2) before any
 //! window call) around [`app::run`].
 
 pub mod app;
 pub mod camera;
+pub mod controls;
 pub mod hud;

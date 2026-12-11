@@ -28,11 +28,21 @@ fn main() {
     let args = match app::app::parse_args(&argv) {
         Ok(a) => a,
         Err(msg) => {
-            eprintln!("usage: orbiter-app [file.scn] [--vessel NAME] [--width N] [--height N]");
+            eprintln!(
+                "usage: orbiter-app [file.scn] [--vessel NAME] [--width N] [--height N] [--shot OUT.png]"
+            );
             eprintln!("error: {msg}");
             exit(2);
         }
     };
+    // --shot is the display-free path: one headless scenario_items frame.
+    if args.shot.is_some() {
+        if let Err(e) = app::app::shot(&args) {
+            eprintln!("error: {e}");
+            exit(1);
+        }
+        exit(0);
+    }
     if !display_available() {
         eprintln!("no display available (set DISPLAY or WAYLAND_DISPLAY)");
         exit(2);

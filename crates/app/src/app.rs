@@ -19,7 +19,8 @@
 //! Headless rule: everything that can touch a window lives behind [`run`];
 //! the logic it drives is in `camera.rs`/`hud.rs`, fully tested headless.
 
-use crate::camera::{self, CameraTarget, InputEvent, Key, OrbitCamera};
+use crate::camera::{self, CameraTarget, OrbitCamera};
+use crate::controls::{self, Attitude, Controls, Event as CEvent, KeyAction};
 use crate::hud::{self, Hud};
 use std::sync::Arc;
 use std::time::Instant;
@@ -29,13 +30,16 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-/// Parsed command line: `orbiter-app [scn] [--vessel NAME] [--width N] [--height N]`.
+/// Parsed command line:
+/// `orbiter-app [scn] [--vessel NAME] [--width N] [--height N] [--shot OUT.png]`.
 #[derive(Clone, Debug)]
 pub struct Args {
     pub scenario: std::path::PathBuf,
     pub vessel: Option<String>,
     pub width: u32,
     pub height: u32,
+    /// T20b: render one headless frame to this PNG and exit (no window).
+    pub shot: Option<std::path::PathBuf>,
 }
 
 fn repo_fixture(name: &str) -> std::path::PathBuf {
@@ -51,6 +55,7 @@ impl Default for Args {
             vessel: None,
             width: 1280,
             height: 720,
+            shot: None,
         }
     }
 }
@@ -68,6 +73,7 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
         };
         match flag {
             "--vessel" => a.vessel = Some(next("--vessel")?),
+            "--shot" => a.shot = Some(std::path::PathBuf::from(next("--shot")?)),
             "--width" => {
                 a.width = next("--width")?
                     .parse()
@@ -106,18 +112,33 @@ fn assets_dir() -> std::path::PathBuf {
         .unwrap_or_else(|_| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"))
 }
 
-/// Map a physical key to a camera action (WASD rotate, QE zoom).
-pub fn camera_key(key: &PhysicalKey) -> Option<Key> {
+/// Map a physical key to a logical action (T20b binding table; `None` =
+/// unbound key -> no event -> no effect). Camera actions feed
+/// [`crate::camera`], the rest [`crate::controls`].
+pub fn key_action(key: &PhysicalKey) -> Option<KeyAction> {
     let PhysicalKey::Code(code) = *key else {
         return None;
     };
     Some(match code {
-        KeyCode::KeyA => Key::YawLeft,
-        KeyCode::KeyD => Key::YawRight,
-        KeyCode::KeyW => Key::PitchUp,
-        KeyCode::KeyS => Key::PitchDown,
-        KeyCode::KeyQ => Key::ZoomIn,
-        KeyCode::KeyE => Key::ZoomOut,
+        // camera: WASD + arrows; wheel zooms (Q is quit, per T20b bindings)
+        KeyCode::KeyA | KeyCode::ArrowLeft => KeyAction::YawLeft,
+        KeyCode::KeyD | KeyCode::ArrowRight => KeyAction::YawRight,
+        KeyCode::KeyW | KeyCode::ArrowUp => KeyAction::PitchUp,
+        KeyCode::KeyS | KeyCode::ArrowDown => KeyAction::PitchDown,
+        KeyCode::KeyE => KeyAction::ZoomOut,
+        // flight
+        KeyCode::KeyT => KeyAction::ThrottleUp,
+        KeyCode::KeyG => KeyAction::ThrottleDown,
+        KeyCode::KeyX => KeyAction::Cutoff,
+        KeyCode::KeyP => KeyAction::AttitudePrograde,
+        KeyCode::KeyR => KeyAction::AttitudeRetrograde,
+        KeyCode::KeyH => KeyAction::AttitudeHold,
+        KeyCode::BracketLeft => KeyAction::WarpSlower,
+        KeyCode::BracketRight => KeyAction::WarpFaster,
+        KeyCode::KeyF => KeyAction::FocusNext,
+        // quit: q / Escape
+        KeyCode::KeyQ => KeyAction::Quit,
+        KeyCode::Escape => KeyAction::Quit,
         _ => return None,
     })
 }
@@ -544,6 +565,67 @@ struct Scene {
     models: renderer::VesselModels,
     camera: OrbitCamera,
     hud: Hud,
+    controls: Controls,
+    /// One bridge-seeded flight sim per simulatable vessel (name -> sim),
+    /// stepped each frame at `dt * warp` (T20b HUD telemetry source).
+    sims: Vec<(String, physics::VesselSim)>,
+    /// Index into `hud.summary.vessels` of the focused vessel.
+    focus_idx: Option<usize>,
+}
+
+/// Startup camera for `target`: the `render --cam earth` 800 km limb framing
+/// when the base body has an ephemeris, else `OrbitCamera` defaults. Shared
+/// by the windowed path and [`shot`] so both draw the same opening frame.
+fn startup_camera(
+    eph: &ephem::Ephemeris,
+    mjd: &obcore::Mjd,
+    scenario: &scn::Scenario,
+    target: &CameraTarget,
+) -> OrbitCamera {
+    let mut camera = OrbitCamera::new(target.clone());
+    if let Some(pos) = camera::resolve_target_pos(eph, mjd, scenario, target) {
+        if let Some(ev) = renderer::earth_view(eph, mjd, "Earth", &pos) {
+            camera = OrbitCamera::from_view(target.clone(), &ev);
+            camera.min_distance = 100.0;
+            camera.max_distance = 3.0e11;
+        }
+    }
+    camera
+}
+
+/// Startup focus target: `--vessel NAME` overrides the scenario focus,
+/// scenario vessels beat plain body names.
+fn startup_target(
+    scenario: &scn::Scenario,
+    summary: &hud::ScenarioSummary,
+    vessel: Option<&str>,
+) -> CameraTarget {
+    let focus = vessel
+        .map(str::to_string)
+        .or_else(|| summary.focus.clone())
+        .unwrap_or_else(|| "Earth".into());
+    if scenario.vessels.iter().any(|v| v.name == focus) {
+        CameraTarget::Vessel(focus)
+    } else {
+        CameraTarget::Body(focus)
+    }
+}
+
+/// Mirror the AGC bridge's throttle model (agc/server.rs `apply`): scale
+/// `config.thrust_n` from nominal, open an open-ended burn window when the
+/// throttle comes up, close it on cutoff.
+fn sync_flight(sim: &mut physics::VesselSim, throttle: f64, nominal_thrust: f64) {
+    sim.config.thrust_n = throttle * nominal_thrust;
+    if throttle <= 0.0 {
+        sim.burn = None;
+    } else if sim.burn.is_none() {
+        let dir = match sim.attitude {
+            Some(physics::AttitudeMode::Retrograde) => physics::BurnDir::Retrograde,
+            Some(physics::AttitudeMode::Radial) => physics::BurnDir::Radial,
+            _ => physics::BurnDir::Prograde,
+        };
+        sim.burn = Some((sim.t, f64::INFINITY, dir));
+    }
 }
 
 /// Windowed app state; `None` until winit's Resumed creates the window.
@@ -577,10 +659,12 @@ impl App {
     fn on_device_event(&mut self, event: &winit::event::DeviceEvent) {
         if let winit::event::DeviceEvent::MouseMotion { delta } = event {
             if let Some(scene) = self.scene.as_mut() {
-                scene.camera.apply(&InputEvent::MouseDelta {
+                let ev = CEvent::MouseDelta {
                     dx: delta.0,
                     dy: delta.1,
-                });
+                };
+                let cmd = scene.controls.apply(controls::classify(&ev));
+                Self::run_command(scene, cmd);
             }
         }
     }
@@ -595,13 +679,13 @@ impl App {
         let Some(scene) = self.scene.as_mut() else {
             return;
         };
-        match event {
+        let event = match event {
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y as f64,
                     MouseScrollDelta::PixelDelta(p) => p.y / 50.0,
                 };
-                scene.camera.apply(&InputEvent::Scroll(d));
+                Some(CEvent::Scroll(d))
             }
             WindowEvent::KeyboardInput {
                 event:
@@ -611,12 +695,57 @@ impl App {
                         ..
                     },
                 ..
-            } => {
-                if let Some(k) = camera_key(physical_key) {
-                    scene.camera.apply(&InputEvent::KeyPress(k));
+            } => key_action(physical_key).map(CEvent::Key),
+            _ => None,
+        };
+        if let Some(ev) = event {
+            let cmd = scene.controls.apply(controls::classify(&ev));
+            Self::run_command(scene, cmd);
+            if cmd == controls::Command::Quit {
+                self.exit = true;
+            }
+        }
+    }
+
+    /// Execute a controls command against the scene (+ quit flag).
+    fn run_command(scene: &mut Scene, cmd: controls::Command) {
+        match cmd {
+            controls::Command::Camera(ev) => scene.camera.apply(&ev),
+            controls::Command::SetAttitude(m) => {
+                let idx = scene.focus_idx.and_then(|i| {
+                    scene
+                        .hud
+                        .summary
+                        .vessels
+                        .get(i)
+                        .and_then(|n| scene.sims.iter().position(|(s, _)| s == n))
+                });
+                if let Some(i) = idx {
+                    scene.sims[i].1.attitude = Some(match m {
+                        Attitude::Prograde => physics::AttitudeMode::Prograde,
+                        Attitude::Retrograde => physics::AttitudeMode::Retrograde,
+                        // H latches the current attitude (agc "hold" rule)
+                        Attitude::Hold => physics::AttitudeMode::Hold(scene.sims[i].1.att()),
+                    });
                 }
             }
-            _ => {}
+            controls::Command::Focus => {
+                if let Some(i) = controls::next_focus(
+                    &scene.hud.summary.vessels,
+                    scene.focus_idx.or(scene
+                        .hud
+                        .summary
+                        .focus
+                        .as_ref()
+                        .and_then(|f| scene.hud.summary.vessels.iter().position(|v| v == f))),
+                ) {
+                    scene.focus_idx = Some(i);
+                    let name = scene.hud.summary.vessels[i].clone();
+                    scene.hud.focused = Some(name.clone());
+                    scene.camera.target = CameraTarget::Vessel(name);
+                }
+            }
+            controls::Command::Quit | controls::Command::None => (),
         }
     }
 
@@ -639,6 +768,40 @@ impl App {
         // Camera -> this frame's view; one scenario frame from the T16 path.
         scene.camera.update(dt.min(0.25));
         scene.hud.frame(dt);
+        // Time-warp: step every vessel sim dt*warp (10 s RK4 substeps) and
+        // advance the scene MJD with it — warp moves the whole solar system.
+        let dt_sim = dt.min(0.25) * scene.controls.warp;
+        let n_sub = (dt_sim / 10.0).ceil().max(1.0) as usize;
+        let nominal = physics::VesselConfig::default().thrust_n;
+        if let Some(i) = scene.focus_idx.and_then(|i| {
+            scene
+                .hud
+                .summary
+                .vessels
+                .get(i)
+                .and_then(|n| scene.sims.iter().position(|(s, _)| s == n))
+        }) {
+            sync_flight(&mut scene.sims[i].1, scene.controls.throttle, nominal);
+        }
+        for (_, sim) in scene.sims.iter_mut() {
+            for _ in 0..n_sub {
+                sim.step(dt_sim / n_sub as f64);
+            }
+        }
+        scene.mjd = obcore::Mjd(scene.mjd.0 + dt_sim / 86400.0);
+        // HUD telemetry from the stepped focus sim (bridge-seeded states).
+        scene.hud.warp = scene.controls.warp;
+        let focus_name = scene
+            .focus_idx
+            .and_then(|i| scene.hud.summary.vessels.get(i).cloned())
+            .or_else(|| scene.hud.summary.focus.clone());
+        scene.hud.focused = focus_name.clone();
+        let sim = focus_name
+            .as_deref()
+            .and_then(|n| scene.sims.iter().find(|(s, _)| s == n))
+            .map(|(_, s)| s);
+        scene.hud.alt_km = sim.map(|s| (s.state.distance() - s.primary.radius) / 1.0e3);
+        scene.hud.speed_km_s = sim.map(|s| s.state.speed() / 1.0e3);
         let target_pos = camera::resolve_target_pos(
             &scene.eph,
             &scene.mjd,
@@ -769,28 +932,33 @@ impl ApplicationHandler for App {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "scenario".into());
             let summary = hud::summarize(&name, &scenario, &eph);
-            let focus = self
-                .args
-                .vessel
-                .clone()
-                .or_else(|| summary.focus.clone())
-                .unwrap_or_else(|| "Earth".into());
-            // Vessel targets orbit the vessel; plain body names orbit the body.
-            let target = if scenario.vessels.iter().any(|v| v.name == focus) {
-                CameraTarget::Vessel(focus.clone())
-            } else {
-                CameraTarget::Body(focus.clone())
-            };
-            let mut camera = OrbitCamera::new(target.clone());
-            // Start like `render --cam earth`: the 800 km framing view from T16.
-            if let Some(pos) = camera::resolve_target_pos(&eph, &mjd, &scenario, &target) {
-                if let Some(ev) = renderer::earth_view(&eph, &mjd, "Earth", &pos) {
-                    camera = OrbitCamera::from_view(target.clone(), &ev);
-                    camera.min_distance = 100.0;
-                    camera.max_distance = 3.0e11;
-                }
+            let target = startup_target(&scenario, &summary, self.args.vessel.as_deref());
+            let camera = startup_camera(&eph, &mjd, &scenario, &target);
+            let mut hud = Hud::new(summary);
+            // Bridge-seed one flight sim per simulatable vessel (T20b HUD).
+            let focus_body = physics::bridge::focus_body(&scenario);
+            let sims: Vec<(String, physics::VesselSim)> =
+                physics::bridge::initial_states(&scenario, &eph.system, &mjd)
+                    .into_iter()
+                    .filter_map(|(vname, st)| {
+                        let v = scenario.vessels.iter().find(|x| x.name == vname)?;
+                        let base = physics::bridge::primary_body(v, focus_body.as_deref());
+                        let body = eph.system.lookup(base)?;
+                        let sim = physics::VesselSim::orbital(
+                            physics::VesselConfig::default(),
+                            physics::Primary::from_body(body),
+                            st,
+                        );
+                        Some((vname, sim))
+                    })
+                    .collect();
+            if let CameraTarget::Vessel(n) = &target {
+                hud.focused = Some(n.clone());
             }
-            let hud = Hud::new(summary);
+            let focus_idx = hud
+                .focused
+                .as_ref()
+                .and_then(|f| hud.summary.vessels.iter().position(|v| v == f));
             let egui_state = egui_winit::State::new(
                 self.egui_ctx.clone(),
                 egui::ViewportId::ROOT,
@@ -813,6 +981,9 @@ impl ApplicationHandler for App {
                 models,
                 camera,
                 hud,
+                controls: Controls::default(),
+                sims,
+                focus_idx,
             });
             Ok(())
         })();
@@ -862,5 +1033,64 @@ pub fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App::new(args);
     event_loop.run_app(&mut app)?;
+    Ok(())
+}
+
+/// `--shot OUT.png`: render ONE frame through the same `scenario_items`
+/// path `headless()`/`run` use, at `args.width x args.height` (default
+/// 1280x720), save the PNG, return. No window, no display — the CI-safe
+/// artifact proving the app render path (tests/controls.rs runs the bin).
+pub fn shot(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    let out = args
+        .shot
+        .as_ref()
+        .ok_or("shot() requires args.shot to be set")?;
+    let scenario = scn::parse_file(&args.scenario)?;
+    let eph = ephem::Ephemeris::new();
+    // shortcut: same no-Date epoch fallback as resumed()/the CLI.
+    let mjd = scenario
+        .environment
+        .date
+        .unwrap_or_else(|| obcore::Mjd::new(51545.0));
+    let mut renderer = renderer::Renderer::headless(args.width, args.height)?;
+    let scene =
+        renderer::SolarSystemScene::new(&renderer, &assets_dir().join("textures/planetary"))?;
+    let models = renderer::VesselModels::new(&renderer, &meshes_dir(), &scenario.vessels);
+    eprintln!(
+        "adapter: {} | scenario: {}",
+        renderer.adapter_name(),
+        args.scenario.display()
+    );
+    let name = args
+        .scenario
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "scenario".into());
+    let summary = hud::summarize(&name, &scenario, &eph);
+    let target = startup_target(&scenario, &summary, args.vessel.as_deref());
+    let camera = startup_camera(&eph, &mjd, &scenario, &target);
+    let target_pos =
+        camera::resolve_target_pos(&eph, &mjd, &scenario, &target).unwrap_or(obcore::Vec3::ZERO);
+    let view = camera.render_view(target_pos);
+    let items = renderer::scenario_items(
+        &scene,
+        &models,
+        &eph,
+        &mjd,
+        &scenario,
+        &view,
+        args.height,
+        Some(30.0),
+    );
+    renderer::apply_view(&mut renderer, &view);
+    let px = renderer.render_items(&items, [0.0, 0.0, 0.0, 1.0]);
+    renderer::save_png(out, args.width, args.height, &px)?;
+    println!(
+        "SHOT {} -> {} {}x{}",
+        args.scenario.display(),
+        out.display(),
+        args.width,
+        args.height
+    );
     Ok(())
 }

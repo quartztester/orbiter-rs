@@ -15,6 +15,7 @@ obcore = { path = "../obcore" }
 scn = { path = "../scn" }
 ephem = { path = "../ephem" }
 physics = { path = "../physics" }
+planetary = { path = "../planetary" }
 renderer = { path = "../renderer" }
 wgpu = { workspace = true }
 winit = { workspace = true }

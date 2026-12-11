@@ -268,3 +268,28 @@ pub fn resolve_target_pos(
         }
     }
 }
+
+/// T20 vessel follow-cam: like [`resolve_target_pos`], but when the camera
+/// targets the currently-simulated vessel, its LIVE [`obcore::BodyState`]
+/// from `VesselSim` wins over the bridge's scenario-seeded state (same
+/// `vessel_ecliptic_pos` rule, so camera and scene draws stay consistent).
+/// `live = Some((vessel_name, state))` for the focus vessel's sim; any
+/// other target (or no sim) falls back to the bridge path — Earth default
+/// included.
+pub fn live_target_pos(
+    eph: &ephem::Ephemeris,
+    mjd: &Mjd,
+    scenario: &scn::Scenario,
+    target: &CameraTarget,
+    live: Option<(&str, &obcore::BodyState)>,
+) -> Option<Vec3> {
+    if let (CameraTarget::Vessel(name), Some((lname, st))) = (target, live) {
+        if name == lname {
+            let v = scenario.vessels.iter().find(|x| &x.name == name)?;
+            let focus = physics::bridge::focus_body(scenario);
+            let base = physics::bridge::primary_body(v, focus.as_deref());
+            return renderer::vessel_ecliptic_pos(eph, mjd, base, &st.pos);
+        }
+    }
+    resolve_target_pos(eph, mjd, scenario, target)
+}

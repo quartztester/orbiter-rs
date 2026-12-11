@@ -38,6 +38,38 @@ pub struct Hud {
     pub fps: f64,
     pub summary: ScenarioSummary,
     pub focused: Option<String>,
+    /// Focus altitude above its primary's surface [km] (None = no vessel).
+    pub alt_km: Option<f64>,
+    /// Focus speed relative to its primary [km/s].
+    pub speed_km_s: Option<f64>,
+    /// Time-warp factor (sim s per real s), 1..1000.
+    pub warp: f64,
+    /// Focus-vessel flight telemetry from `VesselSim` (T20; None = no sim).
+    pub flight: Option<FlightReadout>,
+}
+
+/// Keybinding help line painted verbatim (T20 on-screen mapping; vessel
+/// keys in `input.rs`, camera keys mouse-drag + D/W/S/E).
+pub const KEY_HELP: &str = "A/B thr +/- | Z/X cut | F4 pro | F5 retro | R rcs-manual \
+                            | arrows rcs pitch/yaw | ,/. warp | T/G P/H [ ] F (T20b) \
+                            | drag+D/W/S/E cam | esc quit";
+
+/// Live flight telemetry for the focus vessel (T20; filled by
+/// `input::readout`, painted by [`Hud::lines`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlightReadout {
+    /// Altitude above the primary body surface [m].
+    pub alt_m: f64,
+    /// Speed in the primary frame [m/s].
+    pub vel_ms: f64,
+    /// Main-engine throttle, percent.
+    pub throttle_pct: f64,
+    /// Attitude mode label (PROGRADE / RCS-MANUAL / ...).
+    pub mode: String,
+    /// Current time-warp step [s/step].
+    pub warp_dt: f64,
+    /// Mission clock, MJD.
+    pub mjd: f64,
 }
 
 impl Hud {
@@ -47,6 +79,10 @@ impl Hud {
             fps: 0.0,
             summary,
             focused,
+            alt_km: None,
+            speed_km_s: None,
+            warp: 1.0,
+            flight: None,
         }
     }
 
@@ -60,7 +96,7 @@ impl Hud {
     /// Overlay text lines, top panel order.
     pub fn lines(&self) -> Vec<String> {
         let s = &self.summary;
-        vec![
+        let mut v = vec![
             format!(
                 "{} | focus {} | fps {:.0}",
                 s.name,
@@ -72,6 +108,21 @@ impl Hud {
                 s.body_count,
                 s.vessels.join(", ")
             ),
-        ]
+            format!(
+                "alt {} km | vel {} km/s | warp {:.0}x",
+                self.alt_km.map_or("-".into(), |v| format!("{v:.1}")),
+                self.speed_km_s.map_or("-".into(), |v| format!("{v:.3}")),
+                self.warp
+            ),
+        ];
+        // T20: throttle/mode/warp-dt/mission-clock line + on-screen key map.
+        if let Some(f) = &self.flight {
+            v.push(format!(
+                "thr {:.0}% | {} | warp {:.1} s/step | mjd {:.5}",
+                f.throttle_pct, f.mode, f.warp_dt, f.mjd
+            ));
+        }
+        v.push(KEY_HELP.to_string());
+        v
     }
 }

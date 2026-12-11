@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
+//! T20b control-binding tests: (a) winit key -> KeyAction -> Effect mapping
+//! incl. unknown-key no-op, (b) throttle/warp clamps + cutoff zeroing,
+//! (c) focus-cycle wrap incl. empty-vessel scenario, plus the (e) `--shot`
+//! integration run of the real binary (exit 0, PNG size/dims/non-black).
+//! Tests NEVER open a window: only the pure control layer and the bin's
+//! display-free `--shot` path are exercised.
+
+use app::app::key_action;
+use app::camera::{InputEvent, Key};
+use app::controls::{
+    self, Attitude, Command, Controls, Effect, Event, KeyAction, THROTTLE_STEP, WARP_MAX, WARP_MIN,
+};
+use winit::keyboard::{KeyCode, PhysicalKey};
+
+fn code(c: KeyCode) -> PhysicalKey {
+    PhysicalKey::Code(c)
+}
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+}
+
+/// (a) the full T20b binding table, and unbound keys are no-ops end to end.
+#[test]
+fn binding_table_maps_keys_to_effects_and_unknown_keys_noop() {
+    let table = [
+        (KeyCode::KeyA, KeyAction::YawLeft),
+        (KeyCode::ArrowLeft, KeyAction::YawLeft),
+        (KeyCode::KeyD, KeyAction::YawRight),
+        (KeyCode::ArrowRight, KeyAction::YawRight),
+        (KeyCode::KeyW, KeyAction::PitchUp),
+        (KeyCode::ArrowUp, KeyAction::PitchUp),
+        (KeyCode::KeyS, KeyAction::PitchDown),
+        (KeyCode::ArrowDown, KeyAction::PitchDown),
+        (KeyCode::KeyE, KeyAction::ZoomOut),
+        (KeyCode::KeyT, KeyAction::ThrottleUp),
+        (KeyCode::KeyG, KeyAction::ThrottleDown),
+        (KeyCode::KeyX, KeyAction::Cutoff),
+        (KeyCode::KeyP, KeyAction::AttitudePrograde),
+        (KeyCode::KeyR, KeyAction::AttitudeRetrograde),
+        (KeyCode::KeyH, KeyAction::AttitudeHold),
+        (KeyCode::BracketLeft, KeyAction::WarpSlower),
+        (KeyCode::BracketRight, KeyAction::WarpFaster),
+        (KeyCode::KeyF, KeyAction::FocusNext),
+        (KeyCode::KeyQ, KeyAction::Quit),
+        (KeyCode::Escape, KeyAction::Quit),
+    ];
+    for (key, action) in table {
+        assert_eq!(key_action(&code(key)), Some(action), "key {key:?}");
+    }
+    // unbound physical keys produce no action, no event, no effect
+    for key in [KeyCode::F1, KeyCode::Digit5, KeyCode::KeyV, KeyCode::Space] {
+        let action = key_action(&code(key));
+        assert_eq!(action, None, "{key:?} must be unbound");
+        let event = action.map(Event::Key);
+        assert!(event.and_then(|e| controls::classify(&e)).is_none());
+    }
+}
+
+/// (a) classify: every Event -> the documented Effect (camera passthrough).
+#[test]
+fn classify_maps_events_to_effects() {
+    use KeyAction::*;
+    let cases = [
+        (ThrottleUp, Effect::Throttle(THROTTLE_STEP)),
+        (ThrottleDown, Effect::Throttle(-THROTTLE_STEP)),
+        (Cutoff, Effect::Cutoff),
+        (AttitudePrograde, Effect::Attitude(Attitude::Prograde)),
+        (AttitudeRetrograde, Effect::Attitude(Attitude::Retrograde)),
+        (AttitudeHold, Effect::Attitude(Attitude::Hold)),
+        (WarpSlower, Effect::Warp(0.5)),
+        (WarpFaster, Effect::Warp(2.0)),
+        (FocusNext, Effect::Focus),
+        (Quit, Effect::Quit),
+        (YawLeft, Effect::Camera(InputEvent::KeyPress(Key::YawLeft))),
+        (
+            PitchDown,
+            Effect::Camera(InputEvent::KeyPress(Key::PitchDown)),
+        ),
+        (ZoomOut, Effect::Camera(InputEvent::KeyPress(Key::ZoomOut))),
+    ];
+    for (key, effect) in cases {
+        assert_eq!(controls::classify(&Event::Key(key)), Some(effect));
+    }
+    assert_eq!(
+        controls::classify(&Event::Scroll(1.5)),
+        Some(Effect::Camera(InputEvent::Scroll(1.5)))
+    );
+    assert_eq!(
+        controls::classify(&Event::MouseDelta { dx: 3.0, dy: -2.0 }),
+        Some(Effect::Camera(InputEvent::MouseDelta { dx: 3.0, dy: -2.0 }))
+    );
+}
+
+/// (b) throttle clamps 0..1 in 0.25 steps, cutoff zeroes, warp clamps
+/// 1..1000 by /2 and x2 factors; flight-state effects return no Command.
+#[test]
+fn throttle_warp_clamps_and_cutoff_zeroes() {
+    let mut c = Controls::default();
+    assert_eq!((c.throttle, c.warp), (0.0, WARP_MIN));
+    for _ in 0..5 {
+        assert_eq!(
+            c.apply(controls::classify(&Event::Key(KeyAction::ThrottleUp))),
+            Command::None
+        );
+    }
+    assert_eq!(c.throttle, 1.0, "T clamps at full after 4 steps");
+    for _ in 0..8 {
+        c.apply(controls::classify(&Event::Key(KeyAction::ThrottleDown)));
+    }
+    assert_eq!(c.throttle, 0.0, "G clamps at zero");
+    for _ in 0..3 {
+        c.apply(controls::classify(&Event::Key(KeyAction::ThrottleUp)));
+    }
+    assert_eq!(c.throttle, 0.75);
+    c.apply(controls::classify(&Event::Key(KeyAction::Cutoff)));
+    assert_eq!(c.throttle, 0.0, "X = cutoff zeroes throttle");
+    // warp: 1x -> 512x -> clamps 1000x; back down halves; never below 1x
+    for _ in 0..10 {
+        c.apply(controls::classify(&Event::Key(KeyAction::WarpFaster)));
+    }
+    assert_eq!(c.warp, WARP_MAX, "warp clamps at 1000 (2^10 = 1024)");
+    for _ in 0..15 {
+        c.apply(controls::classify(&Event::Key(KeyAction::WarpSlower)));
+    }
+    assert_eq!(c.warp, WARP_MIN, "warp clamps at 1x");
+    // non-flight effects come back as Commands
+    let mut d = Controls::default();
+    assert_eq!(
+        d.apply(controls::classify(&Event::Key(KeyAction::FocusNext))),
+        Command::Focus
+    );
+    assert_eq!(
+        d.apply(controls::classify(&Event::Key(KeyAction::AttitudeHold))),
+        Command::SetAttitude(Attitude::Hold)
+    );
+    assert_eq!(
+        d.apply(controls::classify(&Event::Key(KeyAction::Quit))),
+        Command::Quit
+    );
+    assert_eq!(
+        d.apply(controls::classify(&Event::Scroll(-1.0))),
+        Command::Camera(InputEvent::Scroll(-1.0))
+    );
+    assert_eq!(d.apply(None), Command::None, "no effect = no command");
+}
+
+/// (c) focus cycle wraps over the vessel list; empty scenarios stay `None`
+/// (no panic, focus simply unavailable).
+#[test]
+fn focus_cycle_wraps_including_empty_vessel_list() {
+    let vessels: Vec<String> = ["ISS", "Mir", "Shuttle"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(controls::next_focus(&vessels, None), Some(0));
+    assert_eq!(controls::next_focus(&vessels, Some(0)), Some(1));
+    assert_eq!(controls::next_focus(&vessels, Some(2)), Some(0), "wraps");
+    let one = vec!["ISS".to_string()];
+    assert_eq!(controls::next_focus(&one, Some(0)), Some(0));
+    let empty: Vec<String> = Vec::new();
+    assert_eq!(controls::next_focus(&empty, None), None);
+    assert_eq!(controls::next_focus(&empty, Some(7)), None, "no panic");
+}
+
+/// `--shot OUT.png` parses into Args (and defaults to None otherwise).
+#[test]
+fn shot_flag_parses() {
+    let a = app::app::parse_args(&[
+        "x.scn".into(),
+        "--shot".into(),
+        "out.png".into(),
+        "--width".into(),
+        "1280".into(),
+        "--height".into(),
+        "720".into(),
+    ])
+    .expect("parses");
+    assert_eq!(a.shot, Some(std::path::PathBuf::from("out.png")));
+    assert_eq!((a.width, a.height), (1280, 720));
+    let b = app::app::parse_args(&["x.scn".into()]).expect("parses");
+    assert_eq!(b.shot, None);
+    assert_eq!((b.width, b.height), (1280, 720), "default shot frame");
+}
+
+/// (e) integration: run the real bin with the ISS fixture + `--shot` with
+/// DISPLAY/WAYLAND_DISPLAY removed (proves the flag needs no display).
+/// Assert exit 0, file >= 100 KB, IHDR dims 1280x720 read straight from the
+/// bytes, then decode through `renderer::load_rgba` (the renderer's existing
+/// PNG loader — no new deps) and count > 10k non-black pixels. Skips (like
+/// the renderer GPU tests) when no adapter exists on this leg.
+#[test]
+fn shot_bin_writes_nonblack_png_without_display() {
+    if let Err(e) = renderer::Renderer::headless(8, 8) {
+        eprintln!("SKIP: no GPU adapter on this leg: {e}");
+        return;
+    }
+    let out = std::env::temp_dir().join(format!("orbiter-app-shot-{}.png", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_orbiter-app"))
+        .arg(fixture("upstream_iss.scn"))
+        .arg("--shot")
+        .arg(&out)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .expect("orbiter-app bin runs");
+    assert!(
+        output.status.success(),
+        "exit {:?}\nstderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bytes = std::fs::read(&out).expect("PNG written");
+    assert!(
+        bytes.len() >= 100_000,
+        "shot PNG must be >= 100 KB, got {} B",
+        bytes.len()
+    );
+    // IHDR straight from the bytes: signature + length + "IHDR" + BE dims
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "PNG signature");
+    assert_eq!(&bytes[12..16], b"IHDR");
+    let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+    let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    assert_eq!((w, h), (1280, 720), "IHDR frame size");
+    let img = renderer::load_rgba(&out).expect("decodes through renderer");
+    assert_eq!((img.width(), img.height()), (1280, 720));
+    let nonblack = img
+        .pixels()
+        .filter(|p| (p.0[0] as u32 + p.0[1] as u32 + p.0[2] as u32) > 24)
+        .count();
+    eprintln!("shot: {} B, nonblack pixels: {nonblack}", bytes.len());
+    assert!(
+        nonblack > 10_000,
+        "frame must show real content, {nonblack} lit px"
+    );
+    let _ = std::fs::remove_file(&out);
+}
