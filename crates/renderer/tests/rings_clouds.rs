@@ -34,6 +34,9 @@ const CLEAR_EPOCH: &str = "2016-04-14T16:00Z";
 /// flags n/a): per-adapter sha256 of the 1280x720 RGBA byte stream.
 /// Re-recorded at T28: VSOP87B full-series expansion moved fixture planet
 /// positions by real km -> legitimate pixel change (pre-T28 hashes in git).
+/// llvmpipe re-recorded again at T29: Atlantis resolved to the ShuttleA-hull
+/// mesh shifts a few locator-edge pixels on that rasterizer (NVIDIA bytes
+/// unchanged — the sub-pixel dot rasterizes identically there).
 const PRE_T24_SHA256: &[(&str, &str)] = &[
     // Exact adapter names only: byte-identity does NOT hold across mesa/WARP
     // builds, so substring keys silently asserted cross-machine equality
@@ -44,7 +47,7 @@ const PRE_T24_SHA256: &[(&str, &str)] = &[
     ),
     (
         "llvmpipe (llvm 15.0.6, 256 bits) [vulkan]",
-        "0ce58e074852c81083256e6374fefb9bc4ef4cd8ece4bad9147b16764730428b",
+        "ff7935c526d9fc9d07f7d61491069879007e0dda160110ad3a78de40c5ae1fd7",
     ),
 ];
 

@@ -8,9 +8,9 @@
 //!      two-pass diff silhouette (T16 precedent) must carry >= 8 distinct
 //!      quantized colours on the textured/material-coloured ProjectAlpha_ISS
 //!      mesh, versus the pre-T24 baseline (hardcoded ISS.msh, one flat tint,
-//!      no textures — re-rendered here as the "before" reference). Unresolved
-//!      classes (Atlantis: class .cfg without Meshname) must still land in
-//!      `VesselModels::unresolved` (stderr warning path asserted in cli).
+//!      no textures — re-rendered here as the "before" reference). Since T29
+//!      Atlantis resolves via the procedural ShuttleA-hull alias; the
+//!      unresolved/fallback path itself is asserted in cli (Wheel).
 //!      -> /tmp/t24_iss_earthcam.png
 //! (b2) closeup (camera 45 m from hull, < 200 m) of LDEF — a class whose
 //!      shipped .cfg names its mesh and whose .msh embeds real dds refs
@@ -135,8 +135,8 @@ fn t24_textured_vessel_headlines() {
         models.unresolved
     );
     assert!(
-        models.unresolved.iter().any(|c| c == "Atlantis"),
-        "Atlantis (.cfg without Meshname) must stay unresolved: {:?}",
+        !models.unresolved.iter().any(|c| c == "Atlantis"),
+        "Atlantis must resolve via procedural ShuttleA hull (T29): {:?}",
         models.unresolved
     );
     let states = physics::bridge::initial_states(&sc, &eph.system, &mjd);

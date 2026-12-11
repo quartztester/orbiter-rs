@@ -88,7 +88,12 @@ pub fn mesh_for_class(class: &str) -> Option<Mesh> {
         Some(delta_glider_mesh())
     } else if class.eq_ignore_ascii_case("DG-S") {
         Some(delta_glider_scramjet_mesh())
-    } else if class.eq_ignore_ascii_case("ShuttleA") {
+    } else if class.eq_ignore_ascii_case("ShuttleA")
+        // Atlantis is a ShuttleA-hull orbiter (the STS airframe); its own
+        // implementation ships only with NASSP, which is not in the ref
+        // tree — the geometry fact needs no code cite.
+        || class.eq_ignore_ascii_case("Atlantis")
+    {
         Some(shuttle_a_mesh())
     } else {
         None
@@ -131,6 +136,10 @@ mod tests {
         assert!(mesh_for_class("DG-S").is_some());
         assert!(mesh_for_class("shuttlea").is_some());
         assert!(mesh_for_class("ISS").is_none(), "ISS resolves via .cfg");
-        assert!(mesh_for_class("Atlantis").is_none(), "not vendored");
+        // T29: Atlantis is a ShuttleA-hull orbiter (NASSP ships no geometry
+        // here), so it aliases the vendored ShuttleA mesh.
+        let atlantis = mesh_for_class("Atlantis").expect("Atlantis aliases ShuttleA hull");
+        assert_eq!(atlantis.groups.len(), 67);
+        assert!(mesh_for_class("atlantis").is_some());
     }
 }

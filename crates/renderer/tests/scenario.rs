@@ -97,8 +97,8 @@ fn scenario_earth_and_system_stages() {
     let scene = SolarSystemScene::new(&r, &assets_dir()).expect("textures load");
     let models = renderer::VesselModels::new(&r, &asset_roots(), &sc.vessels);
     assert!(
-        models.unresolved.iter().any(|c| c == "Atlantis"),
-        "Atlantis is unmapped by design: {:?}",
+        !models.unresolved.iter().any(|c| c == "Atlantis"),
+        "Atlantis resolves via the procedural ShuttleA-hull alias since T29: {:?}",
         models.unresolved
     );
     assert!(
