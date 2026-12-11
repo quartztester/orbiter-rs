@@ -188,6 +188,7 @@ pub fn from_scn_text(
     let states = bridge::initial_states(&sc, system, &mjd);
     let eph = ephem::Ephemeris {
         system: system.clone(),
+        vsop87e: None,
     };
     let mut out = Vec::new();
     for (name, state) in states {

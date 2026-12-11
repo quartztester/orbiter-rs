@@ -45,9 +45,13 @@ const ROT_OFFSET: &[(&str, f64)] = &[
 ];
 
 /// Ephemeris over a body registry (typically `planetary::sol()`).
+/// `vsop87e: Some(table)` swaps the planet position source from the
+/// embedded VSOP87B series to user-supplied VSOP87E data (T34; see
+/// [`crate::vsop87e`] — the repo ships no E data, IMCCE terms).
 #[derive(Clone, Debug)]
 pub struct Ephemeris {
     pub system: PlanetarySystem,
+    pub vsop87e: Option<std::sync::Arc<crate::vsop87e::Vsop87Table>>,
 }
 
 impl Default for Ephemeris {
@@ -57,9 +61,29 @@ impl Default for Ephemeris {
 }
 
 impl Ephemeris {
-    /// Ephemeris over the built-in Sol registry.
+    /// Ephemeris over the built-in Sol registry (embedded VSOP87B data).
     pub fn new() -> Self {
-        Ephemeris { system: sol() }
+        Ephemeris {
+            system: sol(),
+            vsop87e: None,
+        }
+    }
+
+    /// Swap the planet position source to a user-supplied VSOP87E table
+    /// (T34; build with [`crate::vsop87e::load_vsop87e_dir`]). The Moon
+    /// keeps its ELP2000-82 geocentric series on top of the table's Earth.
+    pub fn with_vsop87e(mut self, table: crate::vsop87e::Vsop87Table) -> Self {
+        self.vsop87e = Some(std::sync::Arc::new(table));
+        self
+    }
+
+    /// Planet series source: user VSOP87E table when attached, else the
+    /// embedded VSOP87B arrays.
+    fn solution_for(&self, name: &str) -> Option<vsop87::VsopSolution<'_>> {
+        self.vsop87e
+            .as_ref()
+            .and_then(|t| t.solution(name))
+            .or_else(|| vsop87::solution(name))
     }
 
     /// Registry entry (radius/mu/period/obliquity passthrough).
@@ -76,12 +100,14 @@ impl Ephemeris {
             return Some(Vec3::ZERO); // star sits at the frame origin
         };
         if parent.eq_ignore_ascii_case("Sun") {
-            return vsop87::solution(body.name).map(|s| s.heliocentric_m(mjd.0));
+            return self
+                .solution_for(body.name)
+                .map(|s| s.heliocentric_m(mjd.0));
         }
         if body.name.eq_ignore_ascii_case("Moon") {
             // T17: real lunar ephemeris. See luna.rs module docs for the
             // frame and the barycentre shortcut (documented, intended).
-            let earth = vsop87::solution("Earth")?.heliocentric_m(mjd.0);
+            let earth = self.solution_for("Earth")?.heliocentric_m(mjd.0);
             return Some(earth + crate::luna::geocentric_ecliptic(mjd.0));
         }
         None // moon with no series shipped

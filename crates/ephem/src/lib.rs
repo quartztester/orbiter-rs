@@ -19,6 +19,7 @@ mod luna_data;
 #[rustfmt::skip]
 mod vsop87_data;
 pub mod vsop87;
+pub mod vsop87e;
 
 pub use bodies::Ephemeris;
 pub use vsop87::Term;

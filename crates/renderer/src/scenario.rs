@@ -674,7 +674,7 @@ pub fn scenario_items<'a>(
 ) -> Vec<DrawItem<'a>> {
     let focus = physics::bridge::focus_body(scenario);
     let focus = focus.as_deref();
-    let states = physics::bridge::initial_states(scenario, &eph.system, mjd);
+    let states = physics::bridge::initial_states_with(scenario, eph, mjd);
     let mut items = scene.view_items(eph, mjd, view, height_px);
     for (name, st) in &states {
         let Some(v) = scenario.vessels.iter().find(|x| &x.name == name) else {

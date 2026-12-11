@@ -60,15 +60,32 @@ pub const DAYS_PER_MILLENNIUM: f64 = 365250.0;
 pub const AU_M: f64 = 149_597_870_700.0;
 
 /// A complete VSOP87 solution: L/B/R series, indexed by power of tau.
-#[derive(Clone, Copy, Debug)]
-pub struct VsopSolution {
-    pub l: &'static [&'static [Term]; 6],
-    pub b: &'static [&'static [Term]; 6],
-    pub r: &'static [&'static [Term]; 6],
+/// Borrowed slices so both the embedded `'static` VSOP87B arrays and the
+/// runtime-loaded [`crate::vsop87e::Vsop87Table`] share one evaluator.
+#[derive(Clone, Debug)]
+pub struct VsopSolution<'a> {
+    pub l: Vec<&'a [Term]>,
+    pub b: Vec<&'a [Term]>,
+    pub r: Vec<&'a [Term]>,
+}
+
+impl<'a> VsopSolution<'a> {
+    /// View over fixed L/B/R order arrays (embedded static data).
+    pub fn from_arrays(
+        l: &'a [&'a [Term]; 6],
+        b: &'a [&'a [Term]; 6],
+        r: &'a [&'a [Term]; 6],
+    ) -> Self {
+        VsopSolution {
+            l: l.to_vec(),
+            b: b.to_vec(),
+            r: r.to_vec(),
+        }
+    }
 }
 
 /// Sum one series set at `tau`, per VsopEphem's triple loop.
-fn eval(series: &[&[Term]; 6], tau: f64) -> f64 {
+fn eval(series: &[&[Term]], tau: f64) -> f64 {
     let mut sum = 0.0;
     let mut tpow = 1.0;
     for order in series.iter() {
@@ -84,12 +101,12 @@ fn eval(series: &[&[Term]; 6], tau: f64) -> f64 {
     sum
 }
 
-impl VsopSolution {
+impl<'a> VsopSolution<'a> {
     /// Spherical heliocentric position at `mjd`: (longitude, latitude) rad,
     /// radius AU.
     pub fn spherical_au(&self, mjd: f64) -> (f64, f64, f64) {
         let tau = (mjd - (MJD_J2000 + DATA_EPOCH_SHIFT)) / DAYS_PER_MILLENNIUM;
-        (eval(self.l, tau), eval(self.b, tau), eval(self.r, tau))
+        (eval(&self.l, tau), eval(&self.b, tau), eval(&self.r, tau))
     }
 
     /// Heliocentric ecliptic J2000 position at `mjd`, in metres.
@@ -102,52 +119,20 @@ impl VsopSolution {
 
 /// Lookup a planet's embedded solution by name (case-insensitive;
 /// `Luna`-style aliases not resolved here — see `bodies::Ephemeris`).
-pub fn solution(name: &str) -> Option<VsopSolution> {
+pub fn solution(name: &str) -> Option<VsopSolution<'static>> {
     let n = name.to_ascii_lowercase();
-    let s = match n.as_str() {
-        "mercury" => VsopSolution {
-            l: &MERCURY_L,
-            b: &MERCURY_B,
-            r: &MERCURY_R,
-        },
-        "venus" => VsopSolution {
-            l: &VENUS_L,
-            b: &VENUS_B,
-            r: &VENUS_R,
-        },
-        "earth" => VsopSolution {
-            l: &EARTH_L,
-            b: &EARTH_B,
-            r: &EARTH_R,
-        },
-        "mars" => VsopSolution {
-            l: &MARS_L,
-            b: &MARS_B,
-            r: &MARS_R,
-        },
-        "jupiter" => VsopSolution {
-            l: &JUPITER_L,
-            b: &JUPITER_B,
-            r: &JUPITER_R,
-        },
-        "saturn" => VsopSolution {
-            l: &SATURN_L,
-            b: &SATURN_B,
-            r: &SATURN_R,
-        },
-        "uranus" => VsopSolution {
-            l: &URANUS_L,
-            b: &URANUS_B,
-            r: &URANUS_R,
-        },
-        "neptune" => VsopSolution {
-            l: &NEPTUNE_L,
-            b: &NEPTUNE_B,
-            r: &NEPTUNE_R,
-        },
+    let s: (&[_; 6], &[_; 6], &[_; 6]) = match n.as_str() {
+        "mercury" => (&MERCURY_L, &MERCURY_B, &MERCURY_R),
+        "venus" => (&VENUS_L, &VENUS_B, &VENUS_R),
+        "earth" => (&EARTH_L, &EARTH_B, &EARTH_R),
+        "mars" => (&MARS_L, &MARS_B, &MARS_R),
+        "jupiter" => (&JUPITER_L, &JUPITER_B, &JUPITER_R),
+        "saturn" => (&SATURN_L, &SATURN_B, &SATURN_R),
+        "uranus" => (&URANUS_L, &URANUS_B, &URANUS_R),
+        "neptune" => (&NEPTUNE_L, &NEPTUNE_B, &NEPTUNE_R),
         _ => return None,
     };
-    Some(s)
+    Some(VsopSolution::from_arrays(s.0, s.1, s.2))
 }
 
 #[cfg(test)]

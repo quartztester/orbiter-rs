@@ -52,11 +52,23 @@ pub fn initial_states(
 ) -> Vec<(String, BodyState)> {
     let eph = Ephemeris {
         system: system.clone(),
+        vsop87e: None,
     };
+    initial_states_with(scenario, &eph, mjd)
+}
+
+/// [`initial_states`] over a caller-built [`Ephemeris`] — use this to opt
+/// into user-supplied planet data (T34 `Ephemeris::with_vsop87e`) so
+/// vessel base-body states share the ephemeris the renderer draws.
+pub fn initial_states_with(
+    scenario: &Scenario,
+    eph: &Ephemeris,
+    mjd: &Mjd,
+) -> Vec<(String, BodyState)> {
     scenario
         .vessels
         .iter()
-        .filter_map(|v| vessel_state(v, &eph, mjd))
+        .filter_map(|v| vessel_state(v, eph, mjd))
         .collect()
 }
 

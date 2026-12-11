@@ -37,6 +37,7 @@ fn main() {
         Some("render-scene") => cmd_render_scene(&args[1..]),
         Some("render") => cmd_render(&args[1..]),
         Some("agc-sim") => cmd_agc_sim(&args[1..]),
+        Some("agc-yaagc") => cmd_agc_yaagc(&args[1..]),
         Some("lua-run") => cmd_lua_run(&args[1..]),
         Some("help") | Some("-h") | Some("--help") => {
             usage();
@@ -63,14 +64,15 @@ fn usage() {
          \x20              [--attitude prograde|retrograde|hold]  RCS attitude autopilot on first Orbit vessel\n\
          \x20              [--undock VESSEL]             break that vessel's dock link at t=0\n\
          \x20              [--save-out FILE.scn]                  write final states as scenario file\n\
+         \x20              [--vsop87e DIR]                   planets from user-downloaded VSOP87E data (T34)\n\
          \x20              [--mass kg] [--thrust N] [--isp s]        vessel params for --burn\n\
          \x20 bodies                                      list the Sol body registry\n\
          \x20 render-msh <file.msh> --out out.png [--texture <dds/png>] [--width N] [--height N]\n\
          \x20                                              offscreen lit+textured render (default 128x128)\n\
-         \x20 render-scene <ISO8601> [--focus Body] [--distance km] --out out.png [--width N] [--height N] [--all]\n\
+         \x20 render-scene <ISO8601> [--focus Body] [--distance km] --out out.png [--width N] [--height N] [--all] [--vsop87e DIR]\n\
          \x20                                             solar-system PNG (default Earth, 20000 km up, 512x512;\n\
          \x20                                             --all: ecliptic top-down of all planets from 3 AU)\n\
-         \x20 render <file.scn> --out out.png [--cam earth|system] [--width N] [--height N]\n\
+         \x20 render <file.scn> --out out.png [--cam earth|system] [--width N] [--height N] [--vsop87e DIR]\n\
          \x20                                             scenario PNG: planets at MJD + vessels by CLASSNAME mesh\n\
          \x20                                             (earth: 800 km over the limb, focus vessel centered-left;\n\
          \x20                                             system: ecliptic top-down; default 1280x720)\n\
@@ -79,6 +81,11 @@ fn usage() {
          \x20                                             T19 AGC TCP bridge (NASSP DSKYOut-derived JSON-lines;\n\
          \x20                                             --udp = T21 native byte-exact DSKYOut UDP datagrams;\n\
          \x20                                             headless-demo runs an in-process scripted client)\n\
+         \x20 agc-yaagc <file.scn> [--agc-host addr:port] [--demo]\n\
+         \x20                                             T33 yaAGC-compat DSKY client: connect to a\n\
+         \x20                                             running AGC emulator's DSKY socket (19697),\n\
+         \x20                                             print display each second (--demo scripts\n\
+         \x20                                             V16 N65 PRO then KEY REL)\n\
          \x20 lua-run  <file.lua> [--ticks N] [--dt S]\n\
          \x20                                             T26 scenario Lua host: run setup, step sim\n\
          \x20                                             N frames of dt s, print obiter.log lines\n\
@@ -223,6 +230,9 @@ struct SimOpts {
     save_out: Option<String>,
     /// `--undock VESSEL`: break that vessel's T30 dock link at t=0.
     undock: Option<String>,
+    /// `--vsop87e DIR` (T34): planet positions from user-downloaded
+    /// VSOP87E series files in DIR instead of the embedded VSOP87B.
+    vsop87e: Option<String>,
 }
 
 /// True for legacy `STATUS Landed <body>` grammar. Landed vessels are
@@ -283,6 +293,7 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
         attitude: None,
         save_out: None,
         undock: None,
+        vsop87e: None,
     };
     let mut i = 1;
     while i < args.len() {
@@ -339,6 +350,7 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
             },
             "--save-out" => opts.save_out = Some(v),
             "--undock" => opts.undock = Some(v),
+            "--vsop87e" => opts.vsop87e = Some(v),
             "--mass" | "--thrust" | "--isp" => match v.parse::<f64>() {
                 Ok(x) if x > 0.0 => match flag {
                     "--mass" => opts.mass = x,
@@ -360,6 +372,24 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
     Ok(opts)
 }
 
+/// T34: build an [`ephem::Ephemeris`], optionally swapping the embedded
+/// VSOP87B planet series for user-downloaded VSOP87E files in DIR
+/// (`--vsop87e DIR`; the repo ships no E data — IMCCE terms, see
+/// crates/ephem/README.md).
+fn build_eph(vsop87e: Option<&str>) -> Option<ephem::Ephemeris> {
+    let mut eph = ephem::Ephemeris::new();
+    if let Some(dir) = vsop87e {
+        match ephem::vsop87e::load_vsop87e_dir(dir) {
+            Ok(table) => eph = eph.with_vsop87e(table),
+            Err(e) => {
+                eprintln!("error: --vsop87e: {e}");
+                return None;
+            }
+        }
+    }
+    Some(eph)
+}
+
 fn cmd_simulate(args: &[String]) -> i32 {
     let Ok(opts) = parse_sim_opts(args) else {
         return 1;
@@ -368,9 +398,12 @@ fn cmd_simulate(args: &[String]) -> i32 {
         return 1;
     };
     let system = sol();
+    let Some(base_eph) = build_eph(opts.vsop87e.as_deref()) else {
+        return 1;
+    };
     let start_mjd = scenario.environment.date.unwrap_or(obcore::Mjd::new(0.0));
     let clock = SimTime::new(start_mjd);
-    let states = bridge::initial_states(&scenario, &system, &start_mjd);
+    let states = bridge::initial_states_with(&scenario, &base_eph, &start_mjd);
     // Frame body for BASE_STATE vessels = body of the focus ship (bridge::primary_body).
     let focus_body = physics::bridge::focus_body(&scenario);
     let focus_body = focus_body.as_deref();
@@ -495,6 +528,7 @@ fn cmd_simulate(args: &[String]) -> i32 {
         let body_name = primary_body(vessel, focus_body);
         let eph = ephem::Ephemeris {
             system: system.clone(),
+            vsop87e: base_eph.vsop87e.clone(),
         };
         let end_mjd = clock.advanced(opts.dt * opts.steps as f64).mjd;
         let start = bridge::landed_surface_state(&eph, body_name, lat, lon, 0.0, &start_mjd);
@@ -590,6 +624,7 @@ fn cmd_simulate(args: &[String]) -> i32 {
     // shared frame helpers for --save-out (final-time surface states)
     let eph_save = ephem::Ephemeris {
         system: system.clone(),
+        vsop87e: base_eph.vsop87e.clone(),
     };
     let end_mjd = clock.advanced(opts.dt * opts.steps as f64).mjd;
     for (name, state) in &states {
@@ -1183,6 +1218,7 @@ fn cmd_render_scene(args: &[String]) -> i32 {
     let mut out = String::new();
     let (mut width, mut height) = (512u32, 512u32);
     let mut all = false;
+    let mut vsop87e: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -1198,6 +1234,7 @@ fn cmd_render_scene(args: &[String]) -> i32 {
                 match flag {
                     "--focus" => focus = v.clone(),
                     "--out" => out = v.clone(),
+                    "--vsop87e" => vsop87e = Some(v.clone()),
                     "--distance" => match v.parse() {
                         Ok(d) if d > 0.0 => dist_km = d,
                         _ => {
@@ -1231,7 +1268,9 @@ fn cmd_render_scene(args: &[String]) -> i32 {
         eprintln!("error: render-scene needs --out out.png");
         return 1;
     }
-    let eph = ephem::Ephemeris::new();
+    let Some(eph) = build_eph(vsop87e.as_deref()) else {
+        return 1;
+    };
     if !all && !renderer::focus_ok(&eph, &focus) {
         eprintln!("error: --focus {focus:?} has no ephemeris position + texture map");
         return 1;
@@ -1293,6 +1332,7 @@ fn cmd_render(args: &[String]) -> i32 {
     let Ok(scenario) = load(path) else { return 1 };
     let mut out = String::new();
     let mut cam = "earth".to_string();
+    let mut vsop87e: Option<String> = None;
     let (mut width, mut height) = (1280u32, 720u32);
     let mut i = 1;
     while i < args.len() {
@@ -1303,6 +1343,7 @@ fn cmd_render(args: &[String]) -> i32 {
         };
         match flag {
             "--out" => out = v,
+            "--vsop87e" => vsop87e = Some(v),
             "--cam" => {
                 if v != "earth" && v != "system" {
                     eprintln!("error: --cam must be earth|system, got {v:?}");
@@ -1343,7 +1384,9 @@ fn cmd_render(args: &[String]) -> i32 {
     if scenario.environment.date.is_none() {
         println!("NOTE: scenario has no Date — rendering at J2000 MJD 51545.0");
     }
-    let eph = ephem::Ephemeris::new();
+    let Some(eph) = build_eph(vsop87e.as_deref()) else {
+        return 1;
+    };
     let mut r = match renderer::Renderer::headless(width, height) {
         Ok(r) => r,
         Err(e) => {
@@ -1516,4 +1559,120 @@ fn cmd_lua_run(args: &[String]) -> i32 {
         println!("{line}");
     }
     0
+}
+
+/// T33 — `agc-yaagc <file.scn> [--agc-host addr:port] [--demo]`: connect to
+/// a RUNNING AGC emulator's yaAGC-compat DSKY socket (we are the TCP client;
+/// ragc/yaAGC are the servers on 127.0.0.1:19697 — see `agc::yaagc` module
+/// docs) and print the decoded VERB/NOUN/PROG + lamps once per second.
+/// Deliberately never spawns an emulator: the CLI stays pure. `--demo`
+/// scripts the keystrokes V 1 6 N 6 5 PRO (yaDSKY key codes,
+/// `agc::yaagc::keys`), waits for VERB 16 / NOUN 65 on the display, sends
+/// KEY REL, then keeps printing the resulting display. The `<scn>` names
+/// the console's vessel context, shown for identification only.
+fn cmd_agc_yaagc(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        eprintln!("error: agc-yaagc needs a .scn path");
+        return 1;
+    };
+    let mut host = agc::DEFAULT_DSKY_ADDR.to_string();
+    let mut demo = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--demo" => {
+                demo = true;
+                i += 1;
+            }
+            "--agc-host" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --agc-host needs a value");
+                    return 1;
+                };
+                host = v.clone();
+                i += 2;
+            }
+            f => {
+                eprintln!("error: unknown flag {f}");
+                return 1;
+            }
+        }
+    }
+    let scenario = load(path);
+    let vessel = scenario
+        .as_ref()
+        .ok()
+        .and_then(|s| s.vessels.first())
+        .map(|v| v.name.clone())
+        .unwrap_or_else(|| "-".into());
+    let Ok(mut link) = agc::AgcYaagcLink::connect(host.as_str()) else {
+        eprintln!("error: cannot connect to AGC DSKY at {host} (is the emulator running?)");
+        return 1;
+    };
+    println!("AGC-YAAGC {path} console-vessel={vessel} -> DSKY {host}");
+
+    if demo {
+        // Scripted V16 N65 PRO + KEY REL. Keys are sent one at a time with
+        // ticks between, so the V/N entry phase is observable BEFORE the
+        // PRO packet is processed (after execution the pinball game clears
+        // the VERB/NOUN fields, so polling only post-PRO would race).
+        use agc::yaagc::keys;
+        for k in [
+            keys::VERB,
+            keys::digit(1),
+            keys::digit(6),
+            keys::NOUN,
+            keys::digit(6),
+            keys::digit(5),
+        ] {
+            if link.press_key(k).is_err() {
+                eprintln!("error: AGC dropped the connection");
+                return 1;
+            }
+            let _ = link.tick();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        let seen = link
+            .wait_display(16, 65, std::time::Duration::from_secs(60))
+            .unwrap_or(false);
+        let d = link.display().clone();
+        print_dsky("entry", &d);
+        if !seen {
+            eprintln!("error: VERB 16 / NOUN 65 not displayed within 60 s");
+            return 1;
+        }
+        let _ = link.press_pro();
+        let _ = link.press_key(keys::KEY_REL);
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            let _ = link.tick();
+            print_dsky("post-PRO", link.display());
+        }
+        println!(
+            "AGC-YAAGC demo OK: verb={} noun={}",
+            fmt_opt(d.verb),
+            fmt_opt(d.noun)
+        );
+        return 0;
+    }
+
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let _ = link.tick();
+        print_dsky("display", link.display());
+    }
+}
+
+fn fmt_opt(v: Option<u8>) -> String {
+    v.map(|x| format!("{x:02}")).unwrap_or_else(|| "--".into())
+}
+
+fn print_dsky(tag: &str, d: &agc::DskyDisplay) {
+    println!(
+        "{tag}: verb={} noun={} prog={} lamps=[{}]",
+        fmt_opt(d.verb),
+        fmt_opt(d.noun),
+        fmt_opt(d.prog),
+        d.lamp_names().join(", ")
+    );
 }
