@@ -23,12 +23,24 @@
 //! `DOCKINFO` record for each side of a pair, and [`from_scn_text`]
 //! re-applies the rigid link through [`crate::bridge::dock_links`].
 //!
-//! shortcut: attitude (quat) and RCS state are not part of the scn grammar
-//! we emit — parsed vessels start at rest attitude like upstream legacy
-//! restores without an ATTITUDE block.
+//! Attitude round-trips through the upstream `AROT`/`VROT` records
+//! (degrees): writer mirrors `Vessel::WriteDefault` (orbiter-ref
+//! `Src/Orbiter/Vessel.cpp:8331-8352` — `AROT` written unconditionally in
+//! both the landed and freeflight arms, `VROT` only in freeflight and only
+//! while `|omega|^2 > 1e-8 rad^2/s^2`); reader mirrors
+//! `Vesselstatus.cpp:92-97,316-321` (degrees → radians, absent = identity
+//! attitude and zero rate, as upstream's zero-initialised `VESSELSTATUS`).
+//! Euler↔quat conversions are upstream's exact formulas (`Util.h:51-56` /
+//! `Vecmat.cpp:96-105`), applied to our body→inertial quat — see
+//! [`obcore::Quat::to_euler_arot`]. For landed vessels upstream's AROT are
+//! the euler angles of the *horizon-local* `land_rot`; we store them on the
+//! vessel quat verbatim (self-consistent; upstream only interprets them
+//! when the `arot.x <= 4.0` "extended info" flag passes,
+//! `Vesselstatus.cpp:587-590`).
+//! shortcut: RCS fuel state is not part of the grammar we emit.
 
 use crate::{bridge, vessel::VesselSim};
-use obcore::{BodyState, Mjd};
+use obcore::{BodyState, Mjd, Vec3};
 use planetary::PlanetarySystem;
 use scn::{Scenario, ScnError, Vessel};
 
@@ -75,6 +87,10 @@ pub fn to_scn_text(vessels: &[ScnVessel<'_>], mjd: Mjd, focus: Option<&str>) -> 
                     lon.to_degrees(),
                     lat.to_degrees()
                 ));
+                // AROT written unconditionally, like upstream's landed arm
+                // (Vessel.cpp:8338-8340); no VROT landed (VROT's slot
+                // doubles as ALT there, Vesselstatus.cpp:322).
+                push_arot(&mut out, sim);
             }
             _ => {
                 out.push_str("  STATUS\n  {\n");
@@ -89,6 +105,18 @@ pub fn to_scn_text(vessels: &[ScnVessel<'_>], mjd: Mjd, focus: Option<&str>) -> 
                     sim.state.vel.x, sim.state.vel.y, sim.state.vel.z
                 ));
                 out.push_str("    }\n  }\n");
+                push_arot(&mut out, sim);
+                // VROT only while spinning, upstream threshold
+                // `omega.length2() > 1e-8` rad^2/s^2 (Vessel.cpp:8349-8351).
+                if sim.omega.length_sqr() > 1e-8 {
+                    let w = sim.omega;
+                    out.push_str(&format!(
+                        "  VROT {:.12} {:.12} {:.12}\n",
+                        w.x.to_degrees(),
+                        w.y.to_degrees(),
+                        w.z.to_degrees()
+                    ));
+                }
             }
         }
         // Docked vessels get the upstream record `own:partner,Name`
@@ -113,6 +141,20 @@ impl VesselSim {
     pub fn to_scn_text(&self, name: &str, body: &str, mjd: Mjd) -> String {
         to_scn_text(&[(name, body, self)], mjd, Some(name))
     }
+}
+
+/// Emit the upstream `AROT` record (degrees) for one vessel. Upstream
+/// writes it unconditionally in both status arms (`Vessel.cpp:8338,8347`);
+/// `{:.12}` deg keeps the round-trip quat error ~1e-14 rad (vs upstream's
+/// display precision of 3 decimals).
+fn push_arot(out: &mut String, sim: &VesselSim) {
+    let e = sim.att().to_euler_arot();
+    out.push_str(&format!(
+        "  AROT {:.12} {:.12} {:.12}\n",
+        e.x.to_degrees(),
+        e.y.to_degrees(),
+        e.z.to_degrees()
+    ));
 }
 
 /// Frame-body name for an scn vessel: `STATUS <kind> <body>` second word,
@@ -154,6 +196,15 @@ pub fn from_scn_text(
             let body_name = vessel_body_name(v)?;
             let body = eph.body(&body_name)?;
             let primary = crate::vessel::Primary::from_body(body);
+            // T32: AROT/VROT (degrees) → quat/omega, upstream read semantics
+            // (Vesselstatus.cpp:92-97): absent = identity + zero rate.
+            let arot = v
+                .arot
+                .map(|d| Vec3::new(d[0].to_radians(), d[1].to_radians(), d[2].to_radians()));
+            let vrot = v
+                .vrot
+                .map(|d| Vec3::new(d[0].to_radians(), d[1].to_radians(), d[2].to_radians()));
+            let quat = arot.map(obcore::Quat::from_euler_arot).unwrap_or_default();
             let landed = v
                 .status
                 .as_ref()
@@ -181,19 +232,27 @@ pub fn from_scn_text(
                 s.state = BodyState {
                     pos: state.pos,
                     vel: state.vel,
-                    quat: Some(obcore::Quat::IDENTITY),
+                    // landed AROT is only honoured upstream when the
+                    // extended-info flag passes (Vesselstatus.cpp:587-590;
+                    // unset legacy files carry arot.x = 10, line 147)
+                    quat: Some(match arot {
+                        Some(a) if a.x <= 4.0 => obcore::Quat::from_euler_arot(a),
+                        _ => obcore::Quat::IDENTITY,
+                    }),
                 };
                 s
             } else {
-                VesselSim::orbital(
+                let mut s = VesselSim::orbital(
                     config,
                     primary,
                     BodyState {
                         pos: state.pos,
                         vel: state.vel,
-                        quat: Some(obcore::Quat::IDENTITY),
+                        quat: Some(quat),
                     },
-                )
+                );
+                s.omega = vrot.unwrap_or(Vec3::ZERO);
+                s
             })
         };
         if let Some(sim) = built() {

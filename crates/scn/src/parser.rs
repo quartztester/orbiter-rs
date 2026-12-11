@@ -518,6 +518,23 @@ fn set_val(v: &mut Vessel, key: &str, rest: &str) {
             }
             v.unknown.push((key.to_string(), rest.to_string()));
         }
+        "arot" | "vrot" => {
+            // Upstream `sscanf (line+4, "%lf%lf%lf")` of degrees
+            // (Vesselstatus.cpp:92-97). Like DOCKINFO above, the raw line
+            // stays in `unknown` either way; malformed input only ever
+            // lands there.
+            let nums: Vec<f64> = rest
+                .split_whitespace()
+                .take(3)
+                .filter_map(|t| t.parse().ok())
+                .collect();
+            match (nums.len(), key.to_lowercase().as_str()) {
+                (3, "arot") => v.arot = Some([nums[0], nums[1], nums[2]]),
+                (3, _) => v.vrot = Some([nums[0], nums[1], nums[2]]),
+                _ => {}
+            }
+            v.unknown.push((key.to_string(), rest.to_string()));
+        }
         "fuel" => v
             .fuel
             .get_or_insert_with(Fuel::default)

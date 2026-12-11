@@ -150,6 +150,14 @@ pub struct Vessel {
     pub thrust: Option<Thrust>,
     /// First `DOCKINFO` record of the vessel block (T30 docking).
     pub dock_info: Option<DockInfo>,
+    /// `AROT` triple: attitude Euler angles in **degrees** as written,
+    /// upstream `Vessel::WriteStatus` (Vessel.cpp:8346) /
+    /// `Vesselstatus.cpp:92-94,316-318` (which multiply by RAD on read).
+    pub arot: Option<[f64; 3]>,
+    /// `VROT` triple: body-frame angular rate in **degrees/s**
+    /// (Vessel.cpp:8349-8351; the third slot doubles as ALT for landed
+    /// vessels, Vesselstatus.cpp:322 — physics only applies it in free flight).
+    pub vrot: Option<[f64; 3]>,
     /// `ARRAY <name>` sections, generic (body lines when brace-delimited).
     pub arrays: Vec<ExtraBlock>,
     /// Every key scn does not model, preserved as (key, value) verbatim.

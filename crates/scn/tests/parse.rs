@@ -269,6 +269,27 @@ fn direction_attitude_and_navmode_legacy_ship() {
     assert_eq!((d.x, d.y, d.z), (0.0, 1.0, 0.0));
 }
 
+// --- (T32) AROT/VROT attitude parsing ---------------------------------------
+
+#[test]
+fn arot_vrot_parsed_and_fixture_attitude() {
+    let sc = scn::parse_str(
+        "BEGIN_VESSEL ShipA\n  STATUS\n  {\n    BASE Earth\n  }\n  AROT -110.5 12.25 -84.0\n  VROT 0.1 -0.2 30.0\nEND_VESSEL\n",
+    )
+    .expect("parse");
+    assert_eq!(sc.vessels[0].arot, Some([-110.5, 12.25, -84.0]));
+    assert_eq!(sc.vessels[0].vrot, Some([0.1, -0.2, 30.0]));
+    // malformed line: nothing modelled, raw line still preserved
+    let sc = scn::parse_str("BEGIN_VESSEL B\n  AROT 1 2\nEND_VESSEL\n").unwrap();
+    assert_eq!(sc.vessels[0].arot, None);
+    assert_eq!(sc.vessels[0].unknown[0].0, "AROT");
+    // upstream fixture values (degrees, verbatim)
+    let sc = scn::parse_str(&fixture("upstream_iss.scn")).unwrap();
+    assert_eq!(sc.vessels[0].arot, Some([110.0, -10.0, 80.0]));
+    assert_eq!(sc.vessels[1].arot, Some([-70.0, 10.0, 100.0]));
+    assert_eq!(sc.vessels[0].vrot, None);
+}
+
 #[test]
 fn calendar_date_string() {
     let sc = scn::parse_str("BEGIN_ENVIRONMENT\n Date 08 Feb 2016 07:10:08\nEND_ENVIRONMENT")

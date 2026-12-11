@@ -315,48 +315,10 @@ impl Primary {
 }
 
 /// Quaternion (obcore convention, vector part + scalar `s`) reproducing a
-/// rotation matrix. Shepperd's trace method, all four branches.
+/// rotation matrix. Delegates to [`Quat::from_mat3`] (single Shepperd
+/// implementation, T32).
 pub fn quat_from_rot(m: Mat3) -> Quat {
-    let a = m.m;
-    let tr = a[0][0] + a[1][1] + a[2][2];
-    let (x, y, z, s) = if tr > 0.0 {
-        let s = (1.0 + tr).sqrt() * 0.5;
-        let q = 0.25 / s;
-        (
-            (a[2][1] - a[1][2]) * q,
-            (a[0][2] - a[2][0]) * q,
-            (a[1][0] - a[0][1]) * q,
-            s,
-        )
-    } else if a[0][0] > a[1][1] && a[0][0] > a[2][2] {
-        let x = (1.0 + a[0][0] - a[1][1] - a[2][2]).sqrt() * 0.5;
-        let q = 0.25 / x;
-        (
-            x,
-            (a[1][0] + a[0][1]) * q,
-            (a[0][2] + a[2][0]) * q,
-            (a[2][1] - a[1][2]) * q,
-        )
-    } else if a[1][1] > a[2][2] {
-        let y = (1.0 + a[1][1] - a[0][0] - a[2][2]).sqrt() * 0.5;
-        let q = 0.25 / y;
-        (
-            (a[1][0] + a[0][1]) * q,
-            y,
-            (a[2][1] + a[1][2]) * q,
-            (a[0][2] - a[2][0]) * q,
-        )
-    } else {
-        let z = (1.0 + a[2][2] - a[0][0] - a[1][1]).sqrt() * 0.5;
-        let q = 0.25 / z;
-        (
-            (a[0][2] + a[2][0]) * q,
-            (a[2][1] + a[1][2]) * q,
-            z,
-            (a[1][0] - a[0][1]) * q,
-        )
-    };
-    Quat::new(x, y, z, s).normalized()
+    Quat::from_mat3(m)
 }
 
 /// Right-handed body→inertial rotation matrix with body **+Z along `fwd`**
