@@ -15,6 +15,16 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// NVIDIA driver floor: the 3rd concurrent wgpu device in the session
+/// SIGSEGVs (PLAN T13 note). The test harness runs tests in parallel
+/// threads, so every GPU-spawning test must share one mutex.
+fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 fn run(args: &[&str]) -> (i32, String, String) {
     let out = cli().args(args).output().expect("binary did not run");
     (
@@ -142,6 +152,7 @@ fn help_exits_zero() {
 
 #[test]
 fn render_msh_writes_textured_png() {
+    let _gpu = gpu_lock();
     let out = std::env::temp_dir().join("orbiter_cli_render_msh.png");
     let _ = std::fs::remove_file(&out);
     let (code, stdout, stderr) = run(&[
@@ -390,6 +401,7 @@ fn simulate_vessel_at_shows_surface_rotation_speed() {
 /// JPEG decoder; PNG needs one only via extra features, so count in RAM).
 #[test]
 fn render_scene_cli_writes_pngs() {
+    let _gpu = gpu_lock();
     // Probe the adapter first: without a driver the CLI exits 1 by design,
     // and this test must SKIP (pattern of the renderer GPU tests), not fail.
     if renderer::Renderer::headless(16, 16).is_err() {
@@ -503,6 +515,7 @@ fn base_state_vessel_without_focus_uses_own_base() {
 
 #[test]
 fn render_scenario_cli_and_unknown_class_warning() {
+    let _gpu = gpu_lock();
     if renderer::Renderer::headless(16, 16).is_err() {
         eprintln!("SKIP: no GPU adapter on this leg");
         return;
