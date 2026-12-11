@@ -35,6 +35,7 @@ fn main() {
         Some("bodies") => cmd_bodies(),
         Some("render-msh") => cmd_render_msh(&args[1..]),
         Some("render-scene") => cmd_render_scene(&args[1..]),
+        Some("render") => cmd_render(&args[1..]),
         Some("help") | Some("-h") | Some("--help") => {
             usage();
             0
@@ -64,8 +65,12 @@ fn usage() {
          \x20 render-msh <file.msh> --out out.png [--texture <dds/png>] [--width N] [--height N]\n\
          \x20                                              offscreen lit+textured render (default 128x128)\n\
          \x20 render-scene <ISO8601> [--focus Body] [--distance km] --out out.png [--width N] [--height N] [--all]\n\
-         \x20                                              solar-system PNG (default Earth, 20000 km up, 512x512;\n\
-         \x20                                              --all: ecliptic top-down of all planets from 3 AU)\n\
+         \x20                                             solar-system PNG (default Earth, 20000 km up, 512x512;\n\
+         \x20                                             --all: ecliptic top-down of all planets from 3 AU)\n\
+         \x20 render <file.scn> --out out.png [--cam earth|system] [--width N] [--height N]\n\
+         \x20                                             scenario PNG: planets at MJD + vessels by CLASSNAME mesh\n\
+         \x20                                             (earth: 800 km over the limb, focus vessel centered-left;\n\
+         \x20                                             system: ecliptic top-down; default 1280x720)\n\
          \x20 help                                        this text"
     );
 }
@@ -351,26 +356,9 @@ fn cmd_simulate(args: &[String]) -> i32 {
     let start_mjd = scenario.environment.date.unwrap_or(obcore::Mjd::new(0.0));
     let clock = SimTime::new(start_mjd);
     let states = bridge::initial_states(&scenario, &system, &start_mjd);
-    // Frame body for BASE_STATE vessels = body of the focus ship (see primary_body).
-    let focus_body_name: Option<String> = scenario
-        .focus
-        .as_ref()
-        .and_then(|f| f.ship.as_deref())
-        .and_then(|ship| scenario.vessels.iter().find(|v| v.name == ship))
-        .and_then(|v| v.status.as_ref())
-        .and_then(|s| {
-            s.fields
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("BASE"))
-                .map(|(_, val)| val.trim().to_string())
-                .or_else(|| {
-                    s.text
-                        .as_deref()
-                        .and_then(|t| t.split_whitespace().nth(1))
-                        .map(str::to_string)
-                })
-        });
-    let focus_body = focus_body_name.as_deref();
+    // Frame body for BASE_STATE vessels = body of the focus ship (bridge::primary_body).
+    let focus_body = physics::bridge::focus_body(&scenario);
+    let focus_body = focus_body.as_deref();
     println!(
         "SIMULATE {path} dt={dt}s steps={steps} (RK4, primary-body gravity, T11 surface frames)",
         path = opts.path,
@@ -378,14 +366,15 @@ fn cmd_simulate(args: &[String]) -> i32 {
         steps = opts.steps
     );
     println!("START MJD {:.7} ({})", start_mjd.0, start_mjd.to_iso8601());
-    // --burn/--attitude target: first legacy `STATUS Orbit <body> <alt>`
-    // vessel (one sim instance so both features share the vessel).
+    // --burn/--attitude target: first legacy `STATUS Orbit <body> <alt>` or
+    // upstream `STATUS Orbiting <body>` vessel (one sim instance so both
+    // features share the vessel).
     let want_orbit_sim = opts.burn.is_some() || opts.attitude.is_some();
     let burn_target: Option<String> = if want_orbit_sim {
         scenario
             .vessels
             .iter()
-            .find(|v| status_kind(v).as_deref() == Some("orbit"))
+            .find(|v| matches!(status_kind(v).as_deref(), Some("orbit") | Some("orbiting")))
             .map(|v| v.name.clone())
     } else {
         None
@@ -612,39 +601,11 @@ fn cmd_simulate(args: &[String]) -> i32 {
     0
 }
 
-/// Body whose centre-frame the bridge placed this vessel in. Legacy
-/// `STATUS <kind> <body>` names it directly; BASE_STATE vessels are
-/// base-relative upstream: use the vessel's OWN `BASE <body>` field first,
-/// then the scenario focus body (kept for old scenarios without BASE),
-/// then Sun — never Sun when a real base is named.
+/// Body whose centre-frame the bridge placed this vessel in — see
+/// [`physics::bridge::primary_body`] (moved there in T16 so the scenario
+/// renderer shares the one rule).
 fn primary_body(v: &Vessel, focus_body: Option<&str>) -> &'static str {
-    if let Some(status) = v.status.as_ref() {
-        if let Some(body) = status
-            .fields
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("BASE"))
-            .map(|(_, val)| val.trim())
-        {
-            if let Some(b) = sol().lookup(body) {
-                return b.name;
-            }
-        }
-        if let Some(text) = status.text.as_deref() {
-            let mut words = text.split_whitespace();
-            let _kind = words.next();
-            if let Some(body) = words.next() {
-                if let Some(b) = sol().lookup(body) {
-                    return b.name;
-                }
-            }
-        }
-    }
-    if let Some(name) = focus_body {
-        if let Some(b) = sol().lookup(name) {
-            return b.name;
-        }
-    }
-    "Sun"
+    physics::bridge::primary_body(v, focus_body)
 }
 
 fn print_state(label: &str, s: &BodyState) {
@@ -889,6 +850,152 @@ fn cmd_render_scene(args: &[String]) -> i32 {
         out,
         width,
         height
+    );
+    0
+}
+
+/// T16: render a real upstream scenario end-to-end:
+/// `render <file.scn> --out X.png [--cam earth|system] [--width N] [--height N]`
+/// (default 1280x720). `--cam earth` (default): camera 800 km above the focus
+/// vessel's base-body limb, focus vessel centered-left
+/// ([`renderer::earth_view`]); `--cam system`: T13 `--all`-style ecliptic
+/// top-down from 3 AU. Scenarios without `Date` render at the J2000 epoch
+/// MJD 51545.0 (noted on stdout). Vessel meshes resolve by CLASSNAME from
+/// `<ORBITER_REF>/Meshes` (unresolved classes warn to stderr and draw a
+/// fallback sphere).
+fn cmd_render(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        eprintln!("error: render needs a .scn path");
+        return 1;
+    };
+    let Ok(scenario) = load(path) else { return 1 };
+    let mut out = String::new();
+    let mut cam = "earth".to_string();
+    let (mut width, mut height) = (1280u32, 720u32);
+    let mut i = 1;
+    while i < args.len() {
+        let (flag, val) = (args[i].as_str(), args.get(i + 1).cloned());
+        let Some(v) = val else {
+            eprintln!("error: {flag} needs a value");
+            return 1;
+        };
+        match flag {
+            "--out" => out = v,
+            "--cam" => {
+                if v != "earth" && v != "system" {
+                    eprintln!("error: --cam must be earth|system, got {v:?}");
+                    return 1;
+                }
+                cam = v;
+            }
+            "--width" | "--height" => match v.parse::<u32>() {
+                Ok(n) if n > 0 && n <= 4096 => {
+                    if flag == "--width" {
+                        width = n
+                    } else {
+                        height = n
+                    }
+                }
+                _ => {
+                    eprintln!("error: {flag} must be 1..=4096, got {v:?}");
+                    return 1;
+                }
+            },
+            other => {
+                eprintln!("error: unknown option {other:?}");
+                return 1;
+            }
+        }
+        i += 2;
+    }
+    if out.is_empty() {
+        eprintln!("error: render needs --out out.png");
+        return 1;
+    }
+    // shortcut: scenarios without a Date (upstream "The Solar System" ones)
+    // render at the VSOP87 data epoch; upgrade when scenario defaults land.
+    let mjd = scenario
+        .environment
+        .date
+        .unwrap_or_else(|| obcore::Mjd::new(51545.0));
+    if scenario.environment.date.is_none() {
+        println!("NOTE: scenario has no Date — rendering at J2000 MJD 51545.0");
+    }
+    let eph = ephem::Ephemeris::new();
+    let mut r = match renderer::Renderer::headless(width, height) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    println!("ADAPTER: {}", r.adapter_name());
+    let dir = std::env::var("ORBITER_ASSETS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
+    let scene = match renderer::SolarSystemScene::new(&r, &dir.join("textures/planetary")) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e} (set ORBITER_ASSETS if the asset tree lives elsewhere)");
+            return 1;
+        }
+    };
+    let models = renderer::VesselModels::new(&r, &ref_root().join("Meshes"), &scenario.vessels);
+    let view = if cam == "system" {
+        renderer::overview_view(&eph, &mjd, 3.0 * renderer::AU, width, height)
+    } else {
+        let focus_name = scenario
+            .focus
+            .as_ref()
+            .and_then(|f| f.ship.clone())
+            .or_else(|| scenario.vessels.first().map(|v| v.name.clone()));
+        let states = physics::bridge::initial_states(&scenario, &eph.system, &mjd);
+        let Some((name, state)) = focus_name
+            .as_ref()
+            .and_then(|f| states.iter().find(|(n, _)| n == f))
+            .or_else(|| states.first())
+        else {
+            eprintln!("error: no vessel in {path} has a simulatable state for --cam earth");
+            return 1;
+        };
+        let vessel = scenario.vessels.iter().find(|v| v.name == *name).unwrap();
+        let focus_body = physics::bridge::focus_body(&scenario);
+        let base = physics::bridge::primary_body(vessel, focus_body.as_deref());
+        let Some(pos) = renderer::vessel_ecliptic_pos(&eph, &mjd, base, &state.pos) else {
+            eprintln!("error: focus vessel {name} base {base} has no ephemeris position");
+            return 1;
+        };
+        match renderer::earth_view(&eph, &mjd, base, &pos) {
+            Some(v) => v,
+            None => {
+                eprintln!("error: earth camera needs base {base} with an ephemeris position");
+                return 1;
+            }
+        }
+    };
+    // earth = locator render (vessels need pixels); system = true scale.
+    let vessel_min_px = if cam == "earth" { Some(30.0) } else { None };
+    let items = renderer::scenario_items(
+        &scene,
+        &models,
+        &eph,
+        &mjd,
+        &scenario,
+        &view,
+        height,
+        vessel_min_px,
+    );
+    renderer::apply_view(&mut r, &view);
+    let px = r.render_items(&items, [0.0, 0.0, 0.0, 1.0]);
+    if let Err(e) = renderer::save_png(&out, width, height, &px) {
+        eprintln!("error: {e}");
+        return 1;
+    }
+    println!(
+        "RENDERED scenario {path} {} cam={cam} vessels={} unresolved_classes={} -> {out} {width}x{height}",
+        mjd.to_iso8601(),
+        scenario.vessels.len(),
+        models.unresolved.len()
     );
     0
 }

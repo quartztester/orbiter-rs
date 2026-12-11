@@ -8,11 +8,16 @@
 
 pub mod bodies;
 pub mod camera;
+pub mod scenario;
 pub mod texture;
 
 pub use bodies::{
-    closeup_view, focus_ok, overview_view, uv_sphere, RenderView, SolarSystemScene, AU,
+    apply_view, closeup_view, focus_ok, overview_view, uv_sphere, RenderView, SolarSystemScene, AU,
     BODY_TEXTURES,
+};
+pub use scenario::{
+    class_mesh_file, class_tint, earth_view, mesh_radius, scenario_items, vessel_ecliptic_pos,
+    VesselModels, FALLBACK_RADIUS_M,
 };
 pub use texture::{load_rgba, GpuTexture, RgbaImage, TextureSet};
 

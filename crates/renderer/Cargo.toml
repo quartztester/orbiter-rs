@@ -10,6 +10,10 @@ msh = { path = "../msh" }
 # bodies.rs scene assembly needs ephemeris positions; ephem pulls only
 # obcore + planetary, so there is no dependency cycle with renderer.
 ephem = { path = "../ephem" }
+# scenario.rs (T16) assembles draw items from parsed scenarios and needs the
+# bridge for initial states; scn/physics never depend on renderer.
+scn = { path = "../scn" }
+physics = { path = "../physics" }
 wgpu = { workspace = true }
 png = { workspace = true }
 image = { workspace = true }

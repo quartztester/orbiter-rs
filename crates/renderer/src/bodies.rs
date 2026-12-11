@@ -180,11 +180,26 @@ impl SolarSystemScene {
         mjd: &Mjd,
         view: &RenderView,
     ) -> Vec<u8> {
+        let height = renderer.extent().1;
+        let items = self.view_items(eph, mjd, view, height);
+        apply_view(renderer, view);
+        renderer.render_items(&items, [0.0, 0.0, 0.0, 1.0])
+    }
+
+    /// Planets + sun (+ sky dome) as draw items for `view`, without issuing
+    /// any draw call — the scenario renderer (T16) appends vessel items and
+    /// submits the whole list itself. `height_px` drives the dot-radius floor.
+    /// The caller sets the camera via [`apply_view`].
+    pub fn view_items<'a>(
+        &'a self,
+        eph: &ephem::Ephemeris,
+        mjd: &Mjd,
+        view: &RenderView,
+        height_px: u32,
+    ) -> Vec<DrawItem<'a>> {
         let s = view.scale;
         let eye = view.eye * s;
-        let target = view.target * s;
-        renderer.set_camera_full(eye, target, view.up, view.near, view.far, view.fov_y);
-        let (_w, height) = renderer.extent();
+        let height = height_px as f64;
         let tan_half = (view.fov_y as f64 * 0.5).tan();
         let mut items: Vec<DrawItem> = Vec::new();
 
@@ -215,7 +230,17 @@ impl SolarSystemScene {
                 // sun dot, and a sun dot at the floor falls inside their
                 // centroid windows and drags the measured direction ~6°.
                 if !is_sun {
-                    let dot = (pos - view.eye).norm() * px * tan_half * 2.0 / height as f64;
+                    // View-axis DEPTH (not Euclidean distance): the pinhole
+                    // divides by z_view, and off-axis planets sit at depth ~
+                    // height while Euclidean dist is ~10x that — using dist
+                    // inflated the floored dots ~10x (the T16 cigar).
+                    // shortcut: at >80 deg off-axis the floored dots still
+                    // read ~5x the px floor with mild radial stretch (fisheye
+                    // locator view, positions verified <1 deg); fix with a
+                    // screen-space billboard pass when this view ships.
+                    let fwd = (view.target - view.eye).normalized();
+                    let depth = (pos - view.eye).dot(fwd).max(1e-9);
+                    let dot = depth * px * tan_half * 2.0 / height;
                     radius = radius.max(dot);
                 }
             }
@@ -237,9 +262,21 @@ impl SolarSystemScene {
                 light_override: !is_sun,
             });
         }
-
-        renderer.render_items(&items, [0.0, 0.0, 0.0, 1.0])
+        items
     }
+}
+
+/// Point the renderer's camera at `view` (metres -> render units applied).
+pub fn apply_view(renderer: &mut Renderer, view: &RenderView) {
+    let s = view.scale;
+    renderer.set_camera_full(
+        view.eye * s,
+        view.target * s,
+        view.up,
+        view.near,
+        view.far,
+        view.fov_y,
+    );
 }
 
 /// Close-up camera: `distance_m` from the focus body CENTRE, offset 110°
@@ -315,9 +352,11 @@ pub fn overview_view(
         target: Vec3::ZERO,
         up: Vec3::X,
         scale,
-        // Nothing is closer than ~height (planets are >= height away from
-        // the mast); near/far bracket [0.8*height*scale, 1.35*dist_max*scale].
-        near: (0.8 * height_m * scale) as f32,
+        // The dot floor inflates each planet toward the camera by up to
+        // r_floor (measured: outer-planet floored spheres reach depth ~0.5
+        // render units while near sat at 0.8 -> front caps clipped = the
+        // cigar artifact). near must sit inside every floored sphere.
+        near: (0.1 * height_m * scale) as f32,
         far: (1.35 * dist_max * scale) as f32,
         fov_y,
         sky: false, // starfield specks would pollute the centroid windows

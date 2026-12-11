@@ -17,3 +17,7 @@ body_sample.cfg is NOT an upstream file: it is a synthetic legacy Body.cfg
 Celbody cfg constants (source lines cited in the file). It becomes golden
 only if replaced by a real 2016 Body.cfg.
 
+upstream_iss.scn is upstream Scenarios/Space Stations/ISS.scn trimmed to the
+first two vessels (ISS, STS-101), every kept line byte-identical; END_SHIPS
+restored as the block terminator. upstream_solar_system.scn is a verbatim copy
+of upstream Scenarios/The Solar System/Today.scn.

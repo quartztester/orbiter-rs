@@ -700,7 +700,9 @@ dependencies = [
  "image",
  "msh",
  "obcore",
+ "physics",
  "png",
+ "scn",
  "wgpu",
 ]
 

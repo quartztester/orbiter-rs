@@ -500,3 +500,65 @@ fn base_state_vessel_without_focus_uses_own_base() {
         );
     }
 }
+
+#[test]
+fn render_scenario_cli_and_unknown_class_warning() {
+    if renderer::Renderer::headless(16, 16).is_err() {
+        eprintln!("SKIP: no GPU adapter on this leg");
+        return;
+    }
+    // (d) unknown CLASSNAMEs must warn on stderr, loudly, and still render.
+    // Upstream Today.scn ships Wheel + DeltaGlider (no mapped mesh) and a
+    // Moon-orbiting vessel (no ephemeris) — three distinct warning paths.
+    let scn_path = fixture("upstream_solar_system.scn");
+    let out = std::env::temp_dir().join("t16_cli_system.png");
+    let (code, stdout, stderr) = run(&[
+        "render",
+        scn_path.to_str().unwrap(),
+        "--cam",
+        "system",
+        "--out",
+        out.to_str().unwrap(),
+        "--width",
+        "512",
+        "--height",
+        "512",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(
+        stderr.contains("unresolved CLASSNAME(s)")
+            && stderr.contains("Wheel")
+            && stderr.contains("DeltaGlider"),
+        "unresolved-class warning missing in stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("Luna-OB1") && stderr.contains("no ephemeris"),
+        "moon-base skip warning missing in stderr:\n{stderr}"
+    );
+    assert_eq!(
+        &std::fs::read(&out).unwrap()[..8],
+        b"\x89PNG\r\n\x1a\n",
+        "system PNG magic missing"
+    );
+    // earth cam smoke on the verbatim ISS fixture.
+    let out2 = std::env::temp_dir().join("t16_cli_earth.png");
+    let (code2, stdout2, stderr2) = run(&[
+        "render",
+        fixture("upstream_iss.scn").to_str().unwrap(),
+        "--cam",
+        "earth",
+        "--out",
+        out2.to_str().unwrap(),
+        "--width",
+        "640",
+        "--height",
+        "360",
+    ]);
+    assert_eq!(code2, 0, "stderr: {stderr2}\nstdout: {stdout2}");
+    assert!(stdout2.contains("cam=earth"), "stdout: {stdout2}");
+    assert_eq!(
+        &std::fs::read(&out2).unwrap()[..8],
+        b"\x89PNG\r\n\x1a\n",
+        "earth PNG magic missing"
+    );
+}

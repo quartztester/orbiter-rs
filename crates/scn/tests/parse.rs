@@ -286,3 +286,85 @@ fn calendar_date_string() {
     );
     assert_eq!(m.to_iso8601(), "2016-02-08T07:10:08Z");
 }
+
+// --- (T16) upstream legacy `STATUS Orbiting <body>` compat ------------------
+
+#[test]
+fn upstream_iss_verbatim_fixture() {
+    // Fixture is upstream Scenarios/Space Stations/ISS.scn trimmed to its
+    // first two vessels, every kept line byte-identical.
+    let sc = scn::parse_file(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/upstream_iss.scn"
+    ))
+    .expect("upstream scenario must parse");
+    assert_eq!(sc.environment.date, Some(Mjd(51982.0304054282)));
+    assert_eq!(sc.focus.as_ref().unwrap().ship.as_deref(), Some("ISS"));
+    assert_eq!(sc.vessels.len(), 2);
+    let iss = &sc.vessels[0];
+    assert_eq!(iss.name, "ISS");
+    assert_eq!(iss.class_name.as_deref(), Some("ProjectAlpha_ISS"));
+    // Legacy one-line status: word "Orbiting" + base body "Earth".
+    let st = iss.status.as_ref().unwrap();
+    assert_eq!(st.text.as_deref(), Some("Orbiting Earth"));
+    assert!(st.base_state.is_none());
+    // Unknown legacy keys survive verbatim (RPOS/RVEL carry the state).
+    let keys: Vec<&str> = iss.unknown.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["RPOS", "RVEL", "AROT", "PRPLEVEL", "DOCKINFO", "NAVFREQ", "XPDR"]
+    );
+    let rpos = &iss.unknown.iter().find(|(k, _)| k == "RPOS").unwrap().1;
+    assert_eq!(rpos, "6604547.60 32785.98 -1288983.25");
+    let sts = &sc.vessels[1];
+    assert_eq!(sts.name, "STS-101");
+    assert_eq!(sts.class_name.as_deref(), Some("Atlantis"));
+    assert_eq!(
+        sts.status.as_ref().unwrap().text.as_deref(),
+        Some("Orbiting Earth")
+    );
+}
+
+#[test]
+fn tolerates_flightparams_and_modern_blocks() {
+    // FLIGHTPARAMS uses the inline-brace form seen in modern .scn files; scn
+    // must tolerate it (and its sibling unknown keys), never error.
+    let sc = scn::parse_str(concat!(
+        "BEGIN_VESSEL ShipX\n",
+        "  CLASSNAME ShuttleA\n",
+        "  FLIGHTPARAMS 2\n",
+        "    3.0e7 0.5\n",
+        "    1.0e6 1.0\n",
+        "  STATUS\n",
+        "  {\n",
+        "    BASE Earth\n",
+        "    BASE_STATE\n",
+        "    {\n",
+        "      Pos 7e6 0 0\n",
+        "      Vel 0 7.5e3 0\n",
+        "    }\n",
+        "  }\n",
+        "  NAVMODE 4\n",
+        "END_VESSEL\n",
+    ))
+    .expect("unknown keys must never be an error");
+    let v = &sc.vessels[0];
+    assert_eq!(
+        v.status
+            .as_ref()
+            .unwrap()
+            .base_state
+            .unwrap()
+            .vel
+            .unwrap()
+            .y,
+        7.5e3
+    );
+    let base = &v.status.as_ref().unwrap().fields;
+    assert_eq!(base[0], ("BASE".to_string(), "Earth".to_string()));
+    let keys: Vec<&str> = v.unknown.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(
+        keys.contains(&"FLIGHTPARAMS"),
+        "FLIGHTPARAMS lost: {keys:?}"
+    );
+}

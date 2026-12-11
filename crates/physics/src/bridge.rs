@@ -23,6 +23,11 @@
 //!   defaults to 0 (documented, still rotating).
 //! - legacy `STATUS Orbit <body> <altitude>`: circular prograde equatorial
 //!   orbit at `radius + altitude` in the same primary-centred frame.
+//! - upstream legacy `STATUS Orbiting <body>` (T16 compat): the same Orbit
+//!   path. Real state comes from the sibling `RPOS`/`RVEL` keys (primary-body
+//!   centred, taken verbatim — see `vessel_state`); with neither BASE_STATE
+//!   nor RPOS/RVEL an `Orbiting` vessel falls back to a circular 300 km orbit
+//!   (documented shortcut, `ORBITING_FALLBACK_ALT_M`).
 //!
 //! shortcut: moons keep the static `planetary::sol()` treatment
 //! (`ephem::Ephemeris::heliocentric` is planets-only, VSOP87); moon-attached
@@ -115,6 +120,88 @@ pub fn heliocentric_surface_state(
     ))
 }
 
+/// Fallback circular-orbit altitude [m] for upstream
+/// `STATUS Orbiting <body>` vessels that carry no BASE_STATE and no
+/// RPOS/RVEL (ISS-class LEO). shortcut: fixed 300 km; see `vessel_state`.
+pub const ORBITING_FALLBACK_ALT_M: f64 = 300_000.0;
+
+/// Body whose centre-frame the bridge places this vessel in (T16: moved here
+/// from the CLI so the scenario renderer and `simulate` share one rule).
+/// Legacy `STATUS <kind> <body>` names it directly; BASE_STATE vessels are
+/// base-relative upstream: use the vessel's OWN `BASE <body>` field first,
+/// then the scenario focus body (kept for old scenarios without BASE),
+/// then Sun — never Sun when a real base is named.
+pub fn primary_body(v: &Vessel, focus_body: Option<&str>) -> &'static str {
+    if let Some(status) = v.status.as_ref() {
+        if let Some(body) = status
+            .fields
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("BASE"))
+            .map(|(_, val)| val.trim())
+        {
+            if let Some(b) = planetary::sol().lookup(body) {
+                return b.name;
+            }
+        }
+        if let Some(text) = status.text.as_deref() {
+            let mut words = text.split_whitespace();
+            let _kind = words.next();
+            if let Some(body) = words.next() {
+                if let Some(b) = planetary::sol().lookup(body) {
+                    return b.name;
+                }
+            }
+        }
+    }
+    if let Some(name) = focus_body {
+        if let Some(b) = planetary::sol().lookup(name) {
+            return b.name;
+        }
+    }
+    "Sun"
+}
+
+/// Frame body named by the scenario's focus ship (BASE field first, then the
+/// legacy `STATUS <kind> <body>` word), raw as spelled. Moved from the CLI
+/// together with [`primary_body`] so both consumers agree.
+pub fn focus_body(scenario: &Scenario) -> Option<String> {
+    scenario
+        .focus
+        .as_ref()
+        .and_then(|f| f.ship.as_deref())
+        .and_then(|ship| scenario.vessels.iter().find(|v| v.name == ship))
+        .and_then(|v| v.status.as_ref())
+        .and_then(|s| {
+            s.fields
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("BASE"))
+                .map(|(_, val)| val.trim().to_string())
+                .or_else(|| {
+                    s.text
+                        .as_deref()
+                        .and_then(|t| t.split_whitespace().nth(1))
+                        .map(str::to_string)
+                })
+        })
+}
+
+/// Case-insensitive V3 lookup in vessel `unknown` keys (legacy `RPOS`/`RVEL`
+/// end up there).
+fn vec3_unknown(v: &Vessel, key: &str) -> Option<Vec3> {
+    let raw = v
+        .unknown
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))?
+        .1
+        .clone();
+    let mut w = raw.split_whitespace();
+    Some(Vec3::new(
+        w.next()?.parse().ok()?,
+        w.next()?.parse().ok()?,
+        w.next()?.parse().ok()?,
+    ))
+}
+
 fn vessel_state(v: &Vessel, eph: &Ephemeris, mjd: &Mjd) -> Option<(String, BodyState)> {
     let status = v.status.as_ref()?;
     if let Some(bs) = status.base_state {
@@ -134,8 +221,22 @@ fn vessel_state(v: &Vessel, eph: &Ephemeris, mjd: &Mjd) -> Option<(String, BodyS
             let s = landed_surface_state(eph, body.name, lat, lon, alt, mjd)?;
             Some((v.name.clone(), s))
         }
-        "orbit" => {
-            let alt: f64 = words.next()?.parse().ok()?;
+        "orbit" | "orbiting" => {
+            // T16 compat: upstream legacy `STATUS Orbiting <body>` carries its
+            // real state in sibling `RPOS`/`RVEL` keys (primary-body centred).
+            // shortcut: RPOS/RVEL are the Orbiter vessel global frame; taken
+            // verbatim as primary-body ECI until frame transforms exist.
+            if let (Some(pos), Some(vel)) = (vec3_unknown(v, "rpos"), vec3_unknown(v, "rvel")) {
+                return Some((v.name.clone(), BodyState::new(pos, vel)));
+            }
+            // `Orbit <body> <alt>` names the altitude; upstream
+            // `Orbiting <body>` does not.
+            // shortcut: circular 300 km fallback when no state source exists
+            // (ISS-class LEO); upgrade when scenario grammar carries altitude.
+            let alt: f64 = match words.next() {
+                Some(a) => a.parse().ok()?,
+                None => ORBITING_FALLBACK_ALT_M,
+            };
             let r = body.radius + alt;
             let v_circ = (body.mu / r).sqrt();
             Some((
