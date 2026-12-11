@@ -96,12 +96,19 @@ fn fixture_luna_ob1_orbiting_moon_gets_moon_frame_state() {
         .expect("Luna-OB1 (STATUS Orbiting Moon) must get a state");
     let eph = ephem::Ephemeris::new();
     let body = eph.body("Moon").unwrap();
-    // No RPOS/RVEL in the fixture: 300 km documented fallback circle.
-    let expect = body.radius + physics::bridge::ORBITING_FALLBACK_ALT_M;
+    // T37: the fixture's ELEMENTS line (a = 2237991.6 m, e = 1e-5) now
+    // resolves instead of the old 300 km fallback circle — |r| must sit on
+    // the ELEMENTS ellipse, clearly away from radius+300 km.
+    let a = 2237991.6f64;
+    let r = st.pos.norm();
     assert!(
-        (st.pos.norm() - expect).abs() < 1.0,
-        "|pos| = {:.1} vs fallback circle {expect:.1}",
-        st.pos.norm()
+        (r - a).abs() / a < 1e-4,
+        "|pos| = {r:.1} not on ELEMENTS ellipse (a = {a})"
+    );
+    let fallback = body.radius + physics::bridge::ORBITING_FALLBACK_ALT_M;
+    assert!(
+        (r - fallback).abs() > 1.0e3,
+        "|pos| = {r:.1} still the fallback circle {fallback:.1}"
     );
     // The composition the scenario renderer performs must succeed now.
     let helio_moon = eph
@@ -109,7 +116,7 @@ fn fixture_luna_ob1_orbiting_moon_gets_moon_frame_state() {
         .expect("no more skip warning path for Moon");
     let vessel = helio_moon + Mat3::rotation_x(body.obliquity) * st.pos;
     assert!(
-        (vessel - helio_moon).norm() <= body.radius + 5.0e5,
-        "Luna-OB1 farther than radius+500 km from Luna"
+        (vessel - helio_moon).norm() <= a + 5.0e5,
+        "Luna-OB1 farther than a+500 km from Luna"
     );
 }

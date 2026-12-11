@@ -17,7 +17,7 @@ pub mod state;
 pub mod time;
 pub mod vec3;
 
-pub use kepler::KeplerElements;
+pub use kepler::{KeplerElements, StateError};
 pub use mat3::Mat3;
 pub use state::{BodyState, Quat};
 pub use time::Mjd;

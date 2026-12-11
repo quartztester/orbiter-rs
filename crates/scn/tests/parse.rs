@@ -432,3 +432,78 @@ fn dockinfo_fields_exact() {
     assert_eq!(bad.vessels[0].dock_info, None);
     assert_eq!(bad.vessels[0].unknown[0].0, "DOCKINFO");
 }
+
+// --- (9) T37: ELEMENTS lines + bare-name ship headers -------------------------
+
+#[test]
+fn elements_line_parsed_to_structured_form() {
+    // Line transcribed verbatim from the 2024 demo `Demo__Earth.scn` ISS entry.
+    let sc = scn::parse_str(concat!(
+        "BEGIN_SHIPS\n",
+        "ISS:ProjectAlpha_ISS\n",
+        "  STATUS Orbiting Earth\n",
+        "  ELEMENTS 6734918.9 0.00090 74.51300 169.03400 328.27205 361.47656 51982.10678799\n",
+        "END\n",
+        "END_SHIPS\n",
+    ))
+    .unwrap();
+    let el = sc.vessels[0].elements.expect("ELEMENTS parsed");
+    assert_eq!(el.a, 6734918.9);
+    assert!((el.e - 0.00090).abs() < 1e-12);
+    assert!((el.inc - 74.513f64.to_radians()).abs() < 1e-12);
+    assert!((el.node - 169.034f64.to_radians()).abs() < 1e-12);
+    assert!((el.lon_peri - 328.27205f64.to_radians()).abs() < 1e-12);
+    // field 6 > 360 deg proves it is mean LONGITUDE, not an anomaly: keep
+    // unwrapped (upstream Vesselstatus.cpp:82-85 hands it to el->Set as L).
+    assert!((el.mean_lon - 361.47656f64.to_radians()).abs() < 1e-12);
+    assert!((el.epoch.0 - 51982.10678799).abs() < 1e-9);
+    // to_kepler: omega = lPeri - node, M = l - lPeri (Element.cpp:141).
+    let ke = el.to_kepler();
+    assert!((ke.arg_peri - (328.27205f64 - 169.034).to_radians()).abs() < 1e-12);
+    let m = ke.mean_anom.rem_euclid(std::f64::consts::TAU);
+    assert!((m - (361.47656f64 - 328.27205).to_radians()).abs() < 1e-12);
+    // Raw line stays in `unknown` too (nothing is lost, DOCKINFO convention).
+    assert!(sc.vessels[0].unknown.iter().any(|(k, _)| k == "ELEMENTS"));
+}
+
+#[test]
+fn bare_name_ship_line_defaults_class_to_none_name_matches() {
+    // `Smack!`-style bare `ISS` header: Psys.cpp:77-79 yields classname = 0,
+    // Vessel.cpp:89 defaults it to the name — scn keeps class_name None and
+    // the name itself; consumers fall back (`unwrap_or(name)`).
+    let sc = scn::parse_str(concat!(
+        "BEGIN_SHIPS\n",
+        "ISS\n",
+        "  STATUS Orbiting Earth\n",
+        "  ELEMENTS 6752092.4 0.00095 74.51282 169.03388 332.51046 341.56613 51982.80410458\n",
+        "END\n",
+        "END_SHIPS\n",
+    ))
+    .unwrap();
+    assert_eq!(sc.vessels.len(), 1);
+    assert_eq!(sc.vessels[0].name, "ISS");
+    assert_eq!(sc.vessels[0].class_name, None);
+    assert!(sc.vessels[0].elements.is_some(), "ELEMENTS on bare-name ship");
+}
+
+#[test]
+fn elements_malformed_line_tolerated() {
+    let sc = scn::parse_str(concat!(
+        "BEGIN_SHIPS\n",
+        "X:ShuttleA\n",
+        "  ELEMENTS 1 2 3\n",
+        "  ELEMENTS a b c d e f g\n",
+        "END\n",
+        "END_SHIPS\n",
+    ))
+    .unwrap();
+    assert_eq!(sc.vessels[0].elements, None);
+    assert_eq!(
+        sc.vessels[0]
+            .unknown
+            .iter()
+            .filter(|(k, _)| k == "ELEMENTS")
+            .count(),
+        2
+    );
+}

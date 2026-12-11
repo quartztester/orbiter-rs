@@ -4,7 +4,7 @@
 
 use crate::{
     Attitude, BaseState, DescKind, Description, DockInfo, Environment, ExtraBlock, Focus, Fuel,
-    Scenario, ScnError, Status, Thrust, Vessel,
+    Scenario, ScnElements, ScnError, Status, Thrust, Vessel,
 };
 use obcore::{Mjd, Vec3};
 use std::collections::HashSet;
@@ -406,13 +406,23 @@ fn parse_ships(
                 Kind::Begin { name, arg } if ci(name, "VESSEL") => {
                     vessels.push(parse_vessel_stream(p, arg, tk.no)?);
                 }
-                Kind::Key { key, rest } if rest.is_empty() && key.contains(':') => {
-                    break (tk.no, key)
+                Kind::Key { key, rest } if rest.is_empty() => {
+                    // Vessel header line: `NAME:CLASS` or bare `NAME`.
+                    // Upstream `PlanetarySystem::Read` (Psys.cpp:72-82)
+                    // splits the line at ':' and passes pd = 0 as classname
+                    // when there is none; `Vessel::Vessel` (Vessel.cpp:89)
+                    // then defaults classname to the vessel NAME.
+                    break (tk.no, key.to_string());
                 }
                 _ => {}
             }
         };
-        let (vname, class) = hdr.1.split_once(':').expect("checked contains(':')");
+        let (vname, class) = match hdr.1.split_once(':') {
+            Some((n, c)) => (n, Some(c)),
+            // bare-name header: class defaults to the name (upstream
+            // `Vessel::Vessel`, Vessel.cpp:89) — class_name stays None.
+            None => (hdr.1.as_str(), None),
+        };
         let mut buf: Vec<Tok<'_>> = Vec::new();
         loop {
             match p.peek() {
@@ -440,7 +450,7 @@ fn parse_ships(
                 _ => {}
             }
         }
-        vessels.push(build_vessel(vname, Some(class), items));
+        vessels.push(build_vessel(vname, class, items));
     }
 }
 
@@ -532,6 +542,28 @@ fn set_val(v: &mut Vessel, key: &str, rest: &str) {
                 (3, "arot") => v.arot = Some([nums[0], nums[1], nums[2]]),
                 (3, _) => v.vrot = Some([nums[0], nums[1], nums[2]]),
                 _ => {}
+            }
+            v.unknown.push((key.to_string(), rest.to_string()));
+        }
+        "elements" => {
+            // Upstream scans exactly 7 `%lf` (Vesselstatus.cpp:82-85); a
+            // malformed line leaves the key in `unknown` only, but the raw
+            // line always stays there too, like DOCKINFO/AROT above.
+            let w: Vec<&str> = rest.split_whitespace().collect();
+            if w.len() >= 7 {
+                let nums: Option<Vec<f64>> =
+                    w.iter().take(6).map(|t| t.parse::<f64>().ok()).collect();
+                if let (Some(n), Ok(epoch)) = (nums, w[6].parse::<f64>()) {
+                    v.elements = Some(ScnElements {
+                        a: n[0],
+                        e: n[1],
+                        inc: n[2].to_radians(),
+                        node: n[3].to_radians(),
+                        lon_peri: n[4].to_radians(),
+                        mean_lon: n[5].to_radians(),
+                        epoch: Mjd::new(epoch),
+                    });
+                }
             }
             v.unknown.push((key.to_string(), rest.to_string()));
         }

@@ -131,6 +131,54 @@ pub struct DockInfo {
     pub partner_name: String,
 }
 
+/// One `ELEMENTS a e inc node lPeri meanLng epoch` line (T37), angles kept
+/// in **radians, unwrapped**, as read from degrees. Upstream grammar:
+/// `Vessel::ParseStatus` / `ParseStatusEx`
+/// (`orbiter-ref/Src/Orbiter/Vesselstatus.cpp:80-90` and `324-335`) scans 7
+/// `%lf` and calls `el->Set(a, e, i*RAD, theta*RAD, omegab*RAD, L*RAD, elmjd)`
+/// where (per `Element.cpp:106-144` `Setup` and the Developer Manual
+/// `Doc/Orbiter Developer Manual/SCENARIO.tex:418-426`)
+/// - field 5 `omegab` is the **longitude of periapsis** (ϖ): `Setup` derives
+///   the argument of periapsis as `omega = omegab - theta`;
+/// - field 6 `L` is the **mean longitude at epoch** (l = ϖ + M), *not* the
+///   mean or true anomaly — real 2024 scenarios carry values > 360° (e.g.
+///   `Demo__Earth.scn` ISS line: 361.47656), impossible for an anomaly.
+/// `mean_anom = l - lPeri` (the unwrapped value is fine: every consumer
+/// takes it mod 2π).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScnElements {
+    /// Semi-major axis [m].
+    pub a: f64,
+    /// Eccentricity.
+    pub e: f64,
+    /// Inclination [rad].
+    pub inc: f64,
+    /// Longitude of ascending node [rad].
+    pub node: f64,
+    /// Longitude of periapsis [rad, unwrapped].
+    pub lon_peri: f64,
+    /// Mean longitude at epoch [rad, unwrapped].
+    pub mean_lon: f64,
+    /// Element epoch [MJD] — may differ from the scenario date.
+    pub epoch: Mjd,
+}
+
+impl ScnElements {
+    /// Convert to `obcore` Kepler elements: argument of periapsis
+    /// `omega = lPeri - node`, mean anomaly `M = l - lPeri` (upstream
+    /// `Element.cpp:141` `priv_omega = omegab - theta`).
+    pub fn to_kepler(&self) -> obcore::KeplerElements {
+        obcore::KeplerElements::new(
+            self.a,
+            self.e,
+            self.inc,
+            self.node,
+            self.lon_peri - self.node,
+            self.mean_lon - self.lon_peri,
+        )
+    }
+}
+
 /// One vessel (legacy `name:class` entry or modern `BEGIN_VESSEL` block).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Vessel {
@@ -150,6 +198,9 @@ pub struct Vessel {
     pub thrust: Option<Thrust>,
     /// First `DOCKINFO` record of the vessel block (T30 docking).
     pub dock_info: Option<DockInfo>,
+    /// `ELEMENTS` line (T37): alternative to RPOS/RVEL for `Orbiting`
+    /// vessels; see [`ScnElements`] for the field semantics.
+    pub elements: Option<ScnElements>,
     /// `AROT` triple: attitude Euler angles in **degrees** as written,
     /// upstream `Vessel::WriteStatus` (Vessel.cpp:8346) /
     /// `Vesselstatus.cpp:92-94,316-318` (which multiply by RAD on read).

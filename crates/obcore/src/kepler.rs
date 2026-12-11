@@ -2,6 +2,8 @@
 // Copyright (c) 2026 orbiter-rs contributors
 //! Keplerian orbital elements.
 
+use crate::mat3::Mat3;
+use crate::state::BodyState;
 use crate::vec3::Vec3;
 
 /// Classical Keplerian elements. Angles in radians, `a` in metres (or any
@@ -83,7 +85,63 @@ impl KeplerElements {
             0.0,
         )
     }
+
+    /// Full state vector (pos [m], vel [m/s]) `dt` time-units past the
+    /// element epoch, around a body with gravitational parameter `mu`.
+    /// Elliptic orbits only (`0 <= e < 1`); e = 0 and small e are stable
+    /// (no singularity: `b = a`, Edot finite). See body for formula cites.
+    pub fn to_state_vector(&self, mu: f64, dt: f64) -> Result<BodyState, StateError> {
+        if !(self.e >= 0.0) || self.e >= 1.0 {
+            return Err(StateError::Unbound { e: self.e });
+        }
+        if !(self.a > 0.0) || !(mu > 0.0) {
+            return Err(StateError::Unbound { e: self.e });
+        }
+        // Mean anomaly at dt past epoch, then solve Kepler's equation
+        // M = E - e sin E with the existing Newton solver.
+        let m = self.mean_anom + self.mean_motion(mu) * dt;
+        let e_anom = self.eccentric_anomaly(m);
+        // Perifocal state (Vallado, "Fundamental Elements", Eqs. 1-5/1-11:
+        // r_pq = [a(cosE - e), b sinE, 0], b = a*sqrt(1-e^2), with
+        // Edot = n a / r, r = a(1 - e cosE) — the exact time derivative):
+        let n = self.mean_motion(mu);
+        let b = self.a * (1.0 - self.e * self.e).sqrt();
+        let r = self.a * (1.0 - self.e * e_anom.cos());
+        let edot = n * self.a / r;
+        let pos_p = Vec3::new(self.a * (e_anom.cos() - self.e), b * e_anom.sin(), 0.0);
+        let vel_p = Vec3::new(-edot * self.a * e_anom.sin(), edot * b * e_anom.cos(), 0.0);
+        // Perifocal -> ECI: R = Rz(Omega) * Rx(i) * Rz(omega)
+        // (Vallado Eq. 1-11; identical rotation chain as the upstream
+        // Elements::Pol2Crt/PosVel, orbiter-ref Src/Orbiter/Element.cpp:272-296).
+        let rot = Mat3::rotation_z(self.omega_asc)
+            .mat_mul(Mat3::rotation_x(self.i))
+            .mat_mul(Mat3::rotation_z(self.arg_peri));
+        Ok(BodyState::new(rot * pos_p, rot * vel_p))
+    }
 }
+
+/// Invalid orbit for state-vector conversion (elliptic two-body only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StateError {
+    /// `e` outside `[0, 1)` or non-positive `a`/`mu`: parabolic/hyperbolic
+    /// or degenerate orbits are not supported (no Barker-equation path).
+    Unbound { e: f64 },
+}
+
+impl std::fmt::Display for StateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StateError::Unbound { e } => {
+                write!(
+                    f,
+                    "only elliptic orbits (0 <= e < 1, a > 0) convert to state; got e = {e}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for StateError {}
 
 #[cfg(test)]
 mod tests {
@@ -153,5 +211,46 @@ mod tests {
         let el = KeplerElements::new(1.0, 0.1, 0.0, 0.0, 0.0, 6.0);
         let m = el.mean_anomaly_at(1.0, 0.0);
         assert!((0.0..std::f64::consts::TAU).contains(&m));
+    }
+
+    #[test]
+    fn to_state_vector_circular() {
+        // e = 0 stability: circular LEO, dt = quarter period -> same radius,
+        // |v| = sqrt(mu/r), pos . vel = 0.
+        let el = KeplerElements::new(7.0e6, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let t = el.period(MU_EARTH);
+        let s0 = el.to_state_vector(MU_EARTH, 0.0).unwrap();
+        let s1 = el.to_state_vector(MU_EARTH, t / 4.0).unwrap();
+        assert!((s0.pos.norm() - 7.0e6).abs() < 1e-6);
+        assert!((s1.pos.norm() - 7.0e6).abs() < 1e-3);
+        let v_circ = (MU_EARTH / 7.0e6).sqrt();
+        assert!((s1.speed() - v_circ).abs() / v_circ < 1e-10);
+        assert!(s1.pos.dot(s1.vel).abs() / (s1.pos.norm() * s1.speed()) < 1e-10);
+    }
+
+    #[test]
+    fn to_state_vector_ignores_unwrapped_mean_anomaly_offset() {
+        // mean_anom may carry unwrapped values (e.g. mean-longitude-derived);
+        // result must equal the wrapped-anomaly result.
+        let el = KeplerElements::new(7.0e6, 0.3, 0.5, 1.0, 2.0, 0.4);
+        let a = el.to_state_vector(MU_EARTH, 1000.0).unwrap();
+        let el2 = KeplerElements::new(7.0e6, 0.3, 0.5, 1.0, 2.0, 0.4 + std::f64::consts::TAU);
+        let b = el2.to_state_vector(MU_EARTH, 1000.0).unwrap();
+        assert!((a.pos - b.pos).norm() < 1e-6);
+        assert!((a.vel - b.vel).norm() < 1e-6);
+    }
+
+    #[test]
+    fn to_state_vector_rejects_non_elliptic() {
+        for e in [1.0, 1.5, -0.1] {
+            let el = KeplerElements::new(7.0e6, e, 0.0, 0.0, 0.0, 0.0);
+            assert_eq!(
+                el.to_state_vector(MU_EARTH, 0.0),
+                Err(StateError::Unbound { e }),
+                "e = {e} must be rejected"
+            );
+        }
+        let el = KeplerElements::new(7.0e6, f64::NAN, 0.0, 0.0, 0.0, 0.0);
+        assert!(el.to_state_vector(MU_EARTH, 0.0).is_err(), "NaN e rejected");
     }
 }

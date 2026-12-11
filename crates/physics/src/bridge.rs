@@ -28,6 +28,13 @@
 //!   centred, taken verbatim — see `vessel_state`); with neither BASE_STATE
 //!   nor RPOS/RVEL an `Orbiting` vessel falls back to a circular 300 km orbit
 //!   (documented shortcut, `ORBITING_FALLBACK_ALT_M`).
+//! - legacy `ELEMENTS a e inc node lPeri meanLng epoch` (T37): when no
+//!   RPOS/RVEL is present, resolved through
+//!   [`obcore::KeplerElements::to_state_vector`] around the status body.
+//!   Field semantics per upstream (mean longitude at epoch, longitude of
+//!   periapsis — see `scn::ScnElements`); an element epoch different from
+//!   the scenario date is advanced by the unperturbed Kepler mean-anomaly
+//!   rate (no J2; see `vessel_state`).
 //!
 //! T17: the Moon (base `Moon`/legacy `Luna`) is a real ephemeris body now
 //! (`ephem::Ephemeris::heliocentric` adds the ELP2000-82 geocentric vector
@@ -304,6 +311,22 @@ fn vessel_state(v: &Vessel, eph: &Ephemeris, mjd: &Mjd) -> Option<(String, BodyS
             // verbatim as primary-body ECI until frame transforms exist.
             if let (Some(pos), Some(vel)) = (vec3_unknown(v, "rpos"), vec3_unknown(v, "rvel")) {
                 return Some((v.name.clone(), BodyState::new(pos, vel)));
+            }
+            // T37: no RPOS/RVEL — an `ELEMENTS` line resolves at the
+            // scenario date. Upstream does the same at load
+            // (`Vesselstatus.cpp:80-90`: `el->Set(...); el->Update(rpos, rvel)`
+            // with the element epoch rebased to the scenario MJD,
+            // `Element.cpp:129-131`).
+            // shortcut: unperturbed Kepler propagation only — the epoch
+            // offset is applied as a mean-anomaly advance
+            // (`mean_anomaly_at`: M += n*dt, i.e. `Element.cpp:130`'s
+            // `L += (mjd-mjd_epoch)*86400*n` in disguise). No J2 or other
+            // perturbations; upgrade when a perturbation model exists.
+            if let Some(el) = v.elements {
+                let dt = (mjd.0 - el.epoch.0) * 86400.0;
+                if let Ok(s) = el.to_kepler().to_state_vector(body.mu, dt) {
+                    return Some((v.name.clone(), s));
+                }
             }
             // `Orbit <body> <alt>` names the altitude; upstream
             // `Orbiting <body>` does not.
