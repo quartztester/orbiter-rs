@@ -33,7 +33,10 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Classes our vessel resolution knows (same set the vendor script selects
-/// on; anything else lists fine but flies as a placeholder).
+/// on; anything else lists fine but flies as a placeholder). T40 added the
+/// vendored-registry classes (fixtures cfg scan: Mir/Wheel/Carina/HST/
+/// Leonardo_mplm/LDEF; procedural registry: ShuttleA_pl/Atlantis_Tank/
+/// Atlantis_SRB/SolarSail) — the vendor script's selection rule is unchanged.
 const KNOWN: &[&str] = &[
     "ProjectAlpha_ISS",
     "LDEF",
@@ -46,6 +49,15 @@ const KNOWN: &[&str] = &[
     "ShuttleB",
     "ShuttlePB",
     "Atlantis",
+    "Mir",
+    "Wheel",
+    "Carina",
+    "HST",
+    "Leonardo_mplm",
+    "ShuttleA_pl",
+    "Atlantis_Tank",
+    "Atlantis_SRB",
+    "SolarSail",
 ];
 
 #[test]

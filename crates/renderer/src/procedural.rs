@@ -18,6 +18,13 @@
 //!   (DeltaGlider.cpp:1219, non-scramjet branch of the ternary)
 //! - `DG-S` (Scramjet = TRUE) → `deltaglider.msh`
 //! - `ShuttleA` → `ShuttleA.msh` (ShuttleA.cpp:1231)
+//!
+//! T40 extends the same mechanism to the 2024-pack code-loaded classes
+//! `ShuttleA_pl` (ShuttleA_pl.cpp:221), `Atlantis_Tank` (Atlantis_Tank.cpp:48),
+//! `Atlantis_SRB` (Atlantis_SRB.cpp:48) and `SolarSail` (Solarsail.cpp:66).
+//! Cfg-declared classes (Mir/Wheel/Carina/HST/Leonardo_mplm/LDEF) need no
+//! entry here — their vendored `.cfg` + `.msh` pairs under `tests/fixtures`
+//! resolve through the generic T24 scan.
 //! Texture group mapping needs no code here: the vendored meshes carry their
 //! own `TEXTURES` tables (`DG\DGMK4_*.dds`, `ShuttleA\SHA1TX*.dds`, ...), and
 //! [`crate::texture::texture_name_for`] + `VesselModels::split_parts` resolve
@@ -42,6 +49,10 @@ fn embedded(name: &str) -> Mesh {
             (DG_NS, "deltaglider_ns"),
             (DG_SCRAM, "deltaglider"),
             (SHUTTLEA, "ShuttleA"),
+            (SHUTTLEA_PL, "ShuttleA_pl"),
+            (ATLANTIS_TANK, "Atlantis_tank"),
+            (ATLANTIS_SRB, "Atlantis_SRB"),
+            (SOLARSAIL, "SolarSail"),
         ]
         .map(|(b, n)| {
             let mut m = msh::parse_bytes(b)
@@ -63,6 +74,14 @@ const DG_NS: &'static [u8] = include_bytes!("../assets/vessels/deltaglider_ns.ms
 const DG_SCRAM: &'static [u8] = include_bytes!("../assets/vessels/deltaglider.msh");
 /// `Src/Vessel/ShuttleA/Meshes/ShuttleA.msh` (MSHX1, 67 groups).
 const SHUTTLEA: &'static [u8] = include_bytes!("../assets/vessels/ShuttleA.msh");
+/// `Src/Vessel/ShuttleA/ShuttleA_PL/Meshes/ShuttleA_pl.msh` (payload bay).
+const SHUTTLEA_PL: &'static [u8] = include_bytes!("../assets/vessels/ShuttleA_pl.msh");
+/// `Src/Vessel/Atlantis/Atlantis_Tank/Meshes/Atlantis_tank.msh` (external tank).
+const ATLANTIS_TANK: &'static [u8] = include_bytes!("../assets/vessels/Atlantis_tank.msh");
+/// `Src/Vessel/Atlantis/Atlantis_SRB/Meshes/Atlantis_SRB.msh` (solid booster).
+const ATLANTIS_SRB: &'static [u8] = include_bytes!("../assets/vessels/Atlantis_SRB.msh");
+/// `Src/Vessel/Solarsail/Meshes/SolarSail.msh` (solar demonstrator).
+const SOLARSAIL: &'static [u8] = include_bytes!("../assets/vessels/SolarSail.msh");
 
 /// The DeltaGlider Mk.IV exterior mesh (non-scramjet variant, the one the
 /// `DeltaGlider`/`DeltaGliders` classes load at DeltaGlider.cpp:1219).
@@ -95,6 +114,21 @@ pub fn mesh_for_class(class: &str) -> Option<Mesh> {
         || class.eq_ignore_ascii_case("Atlantis")
     {
         Some(shuttle_a_mesh())
+    } else if class.eq_ignore_ascii_case("ShuttleA_pl") {
+        // ShuttleA payload-bay door assembly: ShuttleA_pl.cpp:221
+        // `oapiLoadMeshGlobal("ShuttleA\\ShuttleA_pl")`. The drogue/main
+        // parachute meshes (_chpr/_chmain, :222-223) are deploy-state only.
+        Some(embedded("ShuttleA_pl"))
+    } else if class.eq_ignore_ascii_case("Atlantis_Tank") {
+        // Atlantis_Tank.cpp:48 `oapiLoadMeshGlobal("Atlantis\\Atlantis_tank")`.
+        Some(embedded("Atlantis_tank"))
+    } else if class.eq_ignore_ascii_case("Atlantis_SRB") {
+        // Atlantis_SRB.cpp:48 `oapiLoadMeshGlobal("Atlantis\\Atlantis_srb")`.
+        Some(embedded("Atlantis_SRB"))
+    } else if class.eq_ignore_ascii_case("SolarSail") {
+        // Solarsail.cpp:66 `oapiLoadMeshGlobal("SolarSail")`; the class cfg
+        // (Src/Vessel/Solarsail/Config/SolarSail.cfg) carries no Meshname.
+        Some(embedded("SolarSail"))
     } else {
         None
     }

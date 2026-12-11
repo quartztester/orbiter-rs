@@ -35,3 +35,14 @@ retargeted to the vendored ISS.msh. t24_ldef.scn is a synthetic minimal
 scenario (class LDEF per upstream LDEF.cfg). These T24 fixtures keep the
 .cfg-driven vessel scan working in CI fallback mode (no textures vendored:
 parts then draw with their mesh material colours).
+
+T40 registry expansion — byte-identical copies of upstream (MIT) files,
+each pair wiring one fallback-sphere class from the 2024 scenario pack:
+  Wheel.cfg + Wheel.msh            Config/Vessels/Wheel.cfg + Meshes/Wheel.msh
+  Carina.cfg + Carina.msh          Src/Vessel/Carina/{Config,Meshes}/
+  HST.cfg + HST_STS-109.msh        Src/Vessel/HST/{Config,Meshes}/
+  Leonardo_mplm.cfg + .msh         Src/Vessel/Leonardo/{Config,Meshes}/
+  LDEF.cfg + LDEF.msh              Src/Vessel/LDEF/{Config,Meshes}/
+Code-loaded classes (ShuttleA_pl, Atlantis_Tank, Atlantis_SRB, SolarSail)
+are vendored under crates/renderer/assets/vessels/ instead (embedded via
+include_bytes!, see the README there).
