@@ -38,6 +38,8 @@ pub enum KeyAction {
     WarpSlower,
     WarpFaster,
     FocusNext,
+    /// T27: persist the live sim to a `.scn` (F9).
+    Save,
     Quit,
 }
 
@@ -76,6 +78,8 @@ pub enum Effect {
     Warp(f64),
     /// F: cycle camera focus to the next scenario vessel.
     Focus,
+    /// F9: save the live scenario (T27).
+    Save,
     /// q/ESC: leave the event loop.
     Quit,
     /// Everything the orbit/fly camera consumes, verbatim.
@@ -112,6 +116,7 @@ pub fn classify(ev: &Event) -> Option<Effect> {
             KeyAction::WarpSlower => Effect::Warp(1.0 / WARP_FACTOR),
             KeyAction::WarpFaster => Effect::Warp(WARP_FACTOR),
             KeyAction::FocusNext => Effect::Focus,
+            KeyAction::Save => Effect::Save,
             KeyAction::Quit => Effect::Quit,
         },
         Event::MouseDelta { dx, dy } => Effect::Camera(camera::InputEvent::MouseDelta { dx, dy }),
@@ -130,6 +135,8 @@ pub enum Command {
     SetAttitude(Attitude),
     /// Advance the focus to the next vessel.
     Focus,
+    /// Write the live sim to a `.scn` (F9, T27).
+    Save,
     /// Exit the event loop.
     Quit,
 }
@@ -173,6 +180,7 @@ impl Controls {
             Some(Effect::Camera(ev)) => Command::Camera(ev),
             Some(Effect::Attitude(m)) => Command::SetAttitude(m),
             Some(Effect::Focus) => Command::Focus,
+            Some(Effect::Save) => Command::Save,
             Some(Effect::Quit) => Command::Quit,
         }
     }

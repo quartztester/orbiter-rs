@@ -32,7 +32,7 @@ use winit::window::{Window, WindowId};
 
 /// Parsed command line:
 /// `orbiter-app [scn] [--vessel NAME] [--width N] [--height N] [--shot OUT.png]
-/// [--frames N] [--capture OUT.png]`.
+/// [--frames N] [--capture OUT.png] [--save-dir DIR]`.
 #[derive(Clone, Debug)]
 pub struct Args {
     pub scenario: std::path::PathBuf,
@@ -46,6 +46,9 @@ pub struct Args {
     /// T22: on the last frame, read back the surface frame incl. the egui
     /// HUD to this PNG (windowed path only; pairs with `--frames`).
     pub capture: Option<std::path::PathBuf>,
+    /// T27: F9 scenario saves land here (default: directory of the loaded
+    /// scenario, filename `<stem>_saved_<unixts>.scn`).
+    pub save_dir: Option<std::path::PathBuf>,
 }
 
 fn repo_fixture(name: &str) -> std::path::PathBuf {
@@ -64,6 +67,7 @@ impl Default for Args {
             shot: None,
             frames: None,
             capture: None,
+            save_dir: None,
         }
     }
 }
@@ -83,6 +87,7 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--vessel" => a.vessel = Some(next("--vessel")?),
             "--shot" => a.shot = Some(std::path::PathBuf::from(next("--shot")?)),
             "--capture" => a.capture = Some(std::path::PathBuf::from(next("--capture")?)),
+            "--save-dir" => a.save_dir = Some(std::path::PathBuf::from(next("--save-dir")?)),
             "--frames" => {
                 a.frames = Some(
                     next("--frames")?
@@ -156,6 +161,8 @@ pub fn key_action(key: &PhysicalKey) -> Option<KeyAction> {
         KeyCode::BracketLeft => KeyAction::WarpSlower,
         KeyCode::BracketRight => KeyAction::WarpFaster,
         KeyCode::KeyF => KeyAction::FocusNext,
+        // T27: F9 saves the live sim to a .scn (F1..F8/F10.. unbound)
+        KeyCode::F9 => KeyAction::Save,
         // quit: q / Escape
         KeyCode::KeyQ => KeyAction::Quit,
         KeyCode::Escape => KeyAction::Quit,
@@ -590,6 +597,8 @@ struct Scene {
     eph: ephem::Ephemeris,
     mjd: obcore::Mjd,
     scenario: scn::Scenario,
+    /// T27: where the scenario came from (save-dir default + file stem).
+    scenario_path: std::path::PathBuf,
     scene: renderer::SolarSystemScene,
     models: renderer::VesselModels,
     camera: OrbitCamera,
@@ -657,6 +666,78 @@ fn sync_flight(sim: &mut physics::VesselSim, throttle: f64, nominal_thrust: f64)
     }
 }
 
+/// Unix seconds (std-only timestamp for save filenames; 1970 clock, so
+/// always > 0 on any sane post-2001 system).
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// T27: persist the live sim to `<dir>/<stem>_saved_<unixts>.scn` (dir
+/// default: the loaded scenario's directory) via `physics::persist::
+/// to_scn_text` — the same writer the CLI `--save-out` uses. Same-second
+/// collisions get `_1`, `_2`, … suffixes (`create_new` loop, race-free).
+/// The F9 keybinding (`Command::Save`) calls exactly this function.
+pub fn save_scenario(
+    scenario: &scn::Scenario,
+    scenario_path: &std::path::Path,
+    sims: &[(String, physics::VesselSim)],
+    mjd: obcore::Mjd,
+    focus: Option<&str>,
+    save_dir: Option<&std::path::Path>,
+) -> Result<std::path::PathBuf, String> {
+    let dir = match save_dir {
+        Some(d) => d.to_path_buf(),
+        None => scenario_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from(".")),
+    };
+    let stem = scenario_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "scenario".into());
+    let focus_body = physics::bridge::focus_body(scenario);
+    let list: Vec<physics::persist::ScnVessel> = sims
+        .iter()
+        .map(|(name, sim)| {
+            let body = scenario
+                .vessels
+                .iter()
+                .find(|v| v.name == *name)
+                .map(|v| physics::bridge::primary_body(v, focus_body.as_deref()))
+                .unwrap_or("Sol");
+            (name.as_str(), body, sim)
+        })
+        .collect();
+    let text = physics::persist::to_scn_text(&list, mjd, focus);
+    let ts = unix_seconds();
+    for n in 0u32.. {
+        let fname = if n == 0 {
+            format!("{stem}_saved_{ts}.scn")
+        } else {
+            format!("{stem}_saved_{ts}_{n}.scn")
+        };
+        let path = dir.join(fname);
+        // shortcut: probe-and-create loop (collisions are per-second rare);
+        // upgrade to O_EXCL temp+rename if saves ever get concurrent.
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .is_ok()
+        {
+            std::fs::write(&path, text.as_bytes())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            return Ok(path);
+        }
+    }
+    unreachable!()
+}
+
 /// Windowed app state; `None` until winit's Resumed creates the window.
 pub struct App {
     args: Args,
@@ -702,7 +783,8 @@ impl App {
                     dy: delta.1,
                 };
                 let cmd = scene.controls.apply(controls::classify(&ev));
-                Self::run_command(scene, cmd);
+                let dir = self.args.save_dir.clone();
+                Self::run_command(scene, cmd, dir.as_deref());
             }
         }
     }
@@ -738,7 +820,8 @@ impl App {
         };
         if let Some(ev) = event {
             let cmd = scene.controls.apply(controls::classify(&ev));
-            Self::run_command(scene, cmd);
+            let dir = self.args.save_dir.clone();
+            Self::run_command(scene, cmd, dir.as_deref());
             if cmd == controls::Command::Quit {
                 self.exit = true;
             }
@@ -746,7 +829,7 @@ impl App {
     }
 
     /// Execute a controls command against the scene (+ quit flag).
-    fn run_command(scene: &mut Scene, cmd: controls::Command) {
+    fn run_command(scene: &mut Scene, cmd: controls::Command, save_dir: Option<&std::path::Path>) {
         match cmd {
             controls::Command::Camera(ev) => scene.camera.apply(&ev),
             controls::Command::SetAttitude(m) => {
@@ -781,6 +864,20 @@ impl App {
                     let name = scene.hud.summary.vessels[i].clone();
                     scene.hud.focused = Some(name.clone());
                     scene.camera.target = CameraTarget::Vessel(name);
+                }
+            }
+            controls::Command::Save => {
+                let focus = scene.hud.focused.clone();
+                match save_scenario(
+                    &scene.scenario,
+                    &scene.scenario_path,
+                    &scene.sims,
+                    scene.mjd,
+                    focus.as_deref(),
+                    save_dir,
+                ) {
+                    Ok(p) => println!("saved scenario: {}", p.display()),
+                    Err(e) => eprintln!("error: save: {e}"),
                 }
             }
             controls::Command::Quit | controls::Command::None => (),
@@ -1126,6 +1223,7 @@ impl ApplicationHandler for App {
                 renderer,
                 eph,
                 mjd,
+                scenario_path: self.args.scenario.clone(),
                 scenario,
                 scene,
                 models,

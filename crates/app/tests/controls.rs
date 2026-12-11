@@ -46,6 +46,7 @@ fn binding_table_maps_keys_to_effects_and_unknown_keys_noop() {
         (KeyCode::BracketLeft, KeyAction::WarpSlower),
         (KeyCode::BracketRight, KeyAction::WarpFaster),
         (KeyCode::KeyF, KeyAction::FocusNext),
+        (KeyCode::F9, KeyAction::Save),
         (KeyCode::KeyQ, KeyAction::Quit),
         (KeyCode::Escape, KeyAction::Quit),
     ];
@@ -75,6 +76,7 @@ fn classify_maps_events_to_effects() {
         (WarpSlower, Effect::Warp(0.5)),
         (WarpFaster, Effect::Warp(2.0)),
         (FocusNext, Effect::Focus),
+        (Save, Effect::Save),
         (Quit, Effect::Quit),
         (YawLeft, Effect::Camera(InputEvent::KeyPress(Key::YawLeft))),
         (
@@ -133,6 +135,12 @@ fn throttle_warp_clamps_and_cutoff_zeroes() {
     assert_eq!(
         d.apply(controls::classify(&Event::Key(KeyAction::FocusNext))),
         Command::Focus
+    );
+    // T27: F9 press -> Save command (pure mapping, no window)
+    assert_eq!(key_action(&code(KeyCode::F9)), Some(KeyAction::Save));
+    assert_eq!(
+        d.apply(controls::classify(&Event::Key(KeyAction::Save))),
+        Command::Save
     );
     assert_eq!(
         d.apply(controls::classify(&Event::Key(KeyAction::AttitudeHold))),
@@ -213,6 +221,21 @@ fn frames_and_capture_flags_parse() {
     );
     assert!(
         app::app::parse_args(&["--frames".into()]).is_err(),
+        "missing value"
+    );
+}
+
+/// T27: `--save-dir DIR` parses into Args, defaults to None, missing value
+/// is a usage error.
+#[test]
+fn save_dir_flag_parses() {
+    let a =
+        app::app::parse_args(&["s.scn".into(), "--save-dir".into(), "out".into()]).expect("parses");
+    assert_eq!(a.save_dir, Some(std::path::PathBuf::from("out")));
+    let d = app::app::parse_args(&["s.scn".into()]).expect("defaults");
+    assert_eq!(d.save_dir, None);
+    assert!(
+        app::app::parse_args(&["--save-dir".into()]).is_err(),
         "missing value"
     );
 }

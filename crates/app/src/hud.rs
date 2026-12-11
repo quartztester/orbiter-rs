@@ -57,7 +57,7 @@ pub struct Hud {
 /// keys in `input.rs`, camera keys mouse-drag + D/W/S/E).
 pub const KEY_HELP: &str = "A/B thr +/- | Z/X cut | F4 pro | F5 retro | R rcs-manual \
                             | arrows rcs pitch/yaw | ,/. warp | T/G P/H [ ] F (T20b) \
-                            | drag+D/W/S/E cam | esc quit";
+                            | F9 save scn | drag+D/W/S/E cam | esc quit";
 
 /// Live flight telemetry for the focus vessel (T20; filled by
 /// `input::readout`, painted by [`Hud::lines`]).
