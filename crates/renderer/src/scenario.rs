@@ -419,7 +419,10 @@ impl VesselModels {
         let mut models: Vec<(String, Vec<VesselPart>, f64)> = Vec::new();
         let mut unresolved: Vec<String> = Vec::new();
         for v in vessels {
-            let class = v.class_name.clone().unwrap_or_default();
+            // Upstream defaults a bare-name BEGIN_SHIPS entry's classname to
+            // the vessel name (Vessel.cpp:89); mirror that so `Mir` resolves
+            // (or warns) as `Mir`, not as `<none>`.
+            let class = v.class_name.clone().unwrap_or_else(|| v.name.clone());
             let known = models
                 .iter()
                 .any(|(c, _, _)| c.eq_ignore_ascii_case(&class))

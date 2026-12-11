@@ -569,9 +569,20 @@ fn render_scenario_cli_and_unknown_class_warning() {
         }
     }
     if wheel_resolvable {
+        // The verbatim fixture carries a bare `Mir`; its class defaults to the
+        // name (Vessel.cpp:89) and the Mir mesh shipped in a DLL add-on absent
+        // from the ref tree, so EXACTLY Mir may warn. Everything else must resolve.
+        let leftovers: Vec<&str> = unresolved
+            .as_deref()
+            .map(|l| l.split(", ").collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| *c != "Mir" && !c.is_empty())
+            .collect();
         assert!(
-            unresolved.is_none(),
-            "every class in this scn resolves with the ref tree present (ISS/Wheel via .cfg, DG/ShuttleA procedurally) but a warning fired:\n{stderr}"
+            leftovers.is_empty(),
+            "every class except the fixture's DLL-only Mir resolves with the ref \
+             tree present (ISS/Wheel via .cfg, DG/ShuttleA procedurally) but these warned: {leftovers:?}\n{stderr}"
         );
     } else {
         assert!(
