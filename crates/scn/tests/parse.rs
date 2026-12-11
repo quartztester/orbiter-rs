@@ -483,7 +483,10 @@ fn bare_name_ship_line_defaults_class_to_none_name_matches() {
     assert_eq!(sc.vessels.len(), 1);
     assert_eq!(sc.vessels[0].name, "ISS");
     assert_eq!(sc.vessels[0].class_name, None);
-    assert!(sc.vessels[0].elements.is_some(), "ELEMENTS on bare-name ship");
+    assert!(
+        sc.vessels[0].elements.is_some(),
+        "ELEMENTS on bare-name ship"
+    );
 }
 
 #[test]
