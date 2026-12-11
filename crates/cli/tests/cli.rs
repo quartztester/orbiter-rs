@@ -521,10 +521,12 @@ fn render_scenario_cli_and_unknown_class_warning() {
         return;
     }
     // (d) unknown CLASSNAMEs must warn on stderr, loudly, and still render.
-    // Upstream Today.scn ships Wheel + DeltaGlider (no mapped mesh). The
-    // T16-era third warning path (Luna-OB1 base Moon "no ephemeris") is DEAD
-    // since T17: ELP2000-82 gives the Moon a position, so the moon-base
-    // vessel composes like any planet and must NOT be skipped.
+    // Upstream Today.scn ships DeltaGlider + ShuttleA (class configs without
+    // Meshname — their meshes are code-loaded upstream) so they stay
+    // unresolved; Wheel now RESOLVES via T24 (Config/Vessels/Wheel.cfg ->
+    // Meshes/Wheel.msh). The T16-era third warning path (Luna-OB1 base Moon
+    // "no ephemeris") is DEAD since T17: ELP2000-82 gives the Moon a
+    // position, so the moon-base vessel composes like any planet.
     let scn_path = fixture("upstream_solar_system.scn");
     let out = std::env::temp_dir().join("t16_cli_system.png");
     let (code, stdout, stderr) = run(&[
@@ -542,8 +544,9 @@ fn render_scenario_cli_and_unknown_class_warning() {
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(
         stderr.contains("unresolved CLASSNAME(s)")
-            && stderr.contains("Wheel")
-            && stderr.contains("DeltaGlider"),
+            && stderr.contains("DeltaGlider")
+            && stderr.contains("ShuttleA")
+            && !stderr.replace("ShuttleA", "").contains("Wheel"),
         "unresolved-class warning missing in stderr:\n{stderr}"
     );
     assert!(

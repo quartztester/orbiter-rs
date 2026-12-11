@@ -49,6 +49,9 @@ pub const AU: f64 = 1.495_978_707e11;
 pub const SPHERE_STACKS: usize = 32;
 pub const SPHERE_SLICES: usize = 64;
 
+/// Segment count of the T24 Saturn ring annulus.
+pub const RING_SEGMENTS: usize = 128;
+
 /// Canonical latitude/longitude UV sphere (unit radius), promoted from the
 /// T8 example/test copies (single source of truth). Rows `i` = latitude
 /// bands (pole-to-pole, v = 0 at the north pole), columns `j` = longitude
@@ -94,9 +97,9 @@ pub fn uv_sphere(stacks: usize, slices: usize) -> msh::Mesh {
 /// planetary maps + sun + starfield load via [`load_rgba`] once each, the
 /// Moon map with them (T17: the Moon got an ephemeris, so the `Moon` item
 /// now draws in [`SolarSystemScene::view_items`] and in the golden tests).
-/// `EarthClouds`/`EarthNight` are uploaded but NOT drawn: no alpha-blend /
-/// emissive-night-lights pass in this pipeline yet. Earth draws
-/// `earth_daymap.jpg` only.
+/// `EarthNight` is uploaded but NOT drawn: no emissive-night-lights pass in
+/// this pipeline yet. T24: `EarthClouds` now draws — see
+/// [`SolarSystemScene`] (alpha=luminance baked at load, JPEG ships no alpha).
 pub const BODY_TEXTURES: &[(&str, &str)] = &[
     ("Sun", "sun.jpg"),
     ("Mercury", "mercury.jpg"),
@@ -138,11 +141,35 @@ pub struct RenderView {
     pub min_dot_px: Option<f64>,
 }
 
-/// The solar-system scene: ONE shared 32x64 UV sphere, one upload per map.
+/// The solar-system scene: ONE shared 32x64 UV sphere, one upload per map,
+/// plus the T24 Saturn ring annulus + procedural ring texture.
 pub struct SolarSystemScene {
     sphere: GpuMesh,
+    /// T24: Saturn ring annulus in Saturn-radius units (scaled per draw).
+    ring: GpuMesh,
+    ring_set: TextureSet,
     sets: Vec<TextureSet>,
     names: Vec<&'static str>,
+    /// T24: draw the Saturn ring item (tests toggle it for rings-off frames).
+    pub show_rings: bool,
+    /// T24: draw the Earth cloud shell item (tests toggle it for clouds-off
+    /// frames).
+    pub show_clouds: bool,
+}
+
+/// T24 shortcut: `earth_clouds.jpg` is a JPEG, and JPEG carries no alpha
+/// channel — so cloud opacity is baked at load: alpha = pixel luminance,
+/// rgb = the same luminance tinted slightly blue (daylight-scattered white).
+/// This replaces a scattering/coverage model (upgrade when one ships); the
+/// night side stays dark because the shell is Lambert-lit like the globe.
+fn bake_cloud_alpha(img: &mut RgbaImage) {
+    for px in img.pixels_mut() {
+        let l = 0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32;
+        px[0] = (l * 0.90).min(255.0) as u8;
+        px[1] = (l * 0.97).min(255.0) as u8;
+        px[2] = l.min(255.0) as u8;
+        px[3] = l.min(255.0) as u8;
+    }
 }
 
 impl SolarSystemScene {
@@ -153,17 +180,36 @@ impl SolarSystemScene {
         let mut sets = Vec::with_capacity(BODY_TEXTURES.len());
         let mut names = Vec::with_capacity(BODY_TEXTURES.len());
         for (name, file) in BODY_TEXTURES {
-            let img: RgbaImage = load_rgba(asset_dir.join(file))?;
+            let mut img: RgbaImage = load_rgba(asset_dir.join(file))?;
+            if *name == "EarthClouds" {
+                bake_cloud_alpha(&mut img);
+            }
             sets.push(TextureSet {
                 textures: vec![renderer.upload_image(&img)],
                 group_texture: vec![Some(0)],
             });
             names.push(*name);
         }
+        // T24: Saturn ring — flat annulus sized in Saturn radii, procedural
+        // radial profile generated in rings.rs (no asset file ships).
+        let ring = renderer.upload_mesh(&crate::rings::ring_mesh(
+            crate::rings::SATURN_RING_MIN_R,
+            crate::rings::SATURN_RING_MAX_R,
+            RING_SEGMENTS,
+        ));
+        let ring_img = crate::rings::ring_texture();
+        let ring_set = TextureSet {
+            textures: vec![renderer.upload_image(&ring_img)],
+            group_texture: vec![Some(0)],
+        };
         Ok(SolarSystemScene {
             sphere,
+            ring,
+            ring_set,
             sets,
             names,
+            show_rings: true,
+            show_clouds: true,
         })
     }
 
@@ -214,6 +260,7 @@ impl SolarSystemScene {
                 light_dir: [0.0; 3],
                 lit: false, // emissive: the star texture IS the light
                 light_override: false,
+                transparent: false,
             });
         }
 
@@ -227,6 +274,7 @@ impl SolarSystemScene {
             };
             let is_sun = body.parent.is_none();
             let mut radius = body.radius;
+            let true_radius = body.radius; // T24: shells never get the dot floor
             if let Some(px) = view.min_dot_px {
                 // Dot floor for PLANETS only — never the sun: at 3 AU the
                 // inner planets sit 20-60 px from the (true-scale, 0.2 px)
@@ -263,7 +311,41 @@ impl SolarSystemScene {
                 light_dir: [ldir.x as f32, ldir.y as f32, ldir.z as f32],
                 lit: !is_sun, // sun disk = emissive
                 light_override: !is_sun,
+                transparent: false,
             });
+            // T24 Earth cloud shell: sphere at 1.012 x TRUE radius (never
+            // the locator dot floor), same spin, alpha from the baked
+            // earth_clouds variant, lit by the same real sun dir.
+            if self.show_clouds && body.name.eq_ignore_ascii_case("Earth") {
+                if let Some(cl) = self.set("EarthClouds") {
+                    items.push(DrawItem {
+                        mesh: &self.sphere,
+                        transform: ModelTransform::scaled(rot, pos * s, true_radius * s * 1.012),
+                        albedo: WHITE,
+                        textures: Some(cl),
+                        light_dir: [ldir.x as f32, ldir.y as f32, ldir.z as f32],
+                        lit: true,
+                        light_override: true,
+                        transparent: true,
+                    });
+                }
+            }
+            // T24 Saturn ring: annulus in the body's equator plane (same rot
+            // matrix -> obliquity + spin), TRUE radius (see cloud note),
+            // unlit — the procedural profile bakes the band luminance
+            // (module rings.rs). cull_mode=None makes it double-sided.
+            if self.show_rings && body.name.eq_ignore_ascii_case("Saturn") {
+                items.push(DrawItem {
+                    mesh: &self.ring,
+                    transform: ModelTransform::scaled(rot, pos * s, true_radius * s),
+                    albedo: WHITE,
+                    textures: Some(&self.ring_set),
+                    light_dir: [ldir.x as f32, ldir.y as f32, ldir.z as f32],
+                    lit: false,
+                    light_override: false,
+                    transparent: true,
+                });
+            }
         }
         items
     }

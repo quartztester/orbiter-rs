@@ -103,6 +103,7 @@ fn dds_fixture_decodes_and_textures_quad() {
         light_dir: [0.0; 3],
         lit: true,
         light_override: false,
+        transparent: false,
     }];
     let frame = r.render_items(&items, CLEAR);
     let colors = distinct_colors(&frame);
@@ -136,6 +137,7 @@ fn untextured_quad_is_single_albedo() {
         light_dir: [0.0; 3],
         lit: true,
         light_override: false,
+        transparent: false,
     }];
     let frame = r.render_items(&items, CLEAR);
     let colors = distinct_colors(&frame);
@@ -171,6 +173,7 @@ fn textured_sphere_luminance_differs() {
             light_dir: [0.0; 3],
             lit: true,
             light_override: false,
+            transparent: false,
         }],
         CLEAR,
     );
@@ -183,6 +186,7 @@ fn textured_sphere_luminance_differs() {
             light_dir: [0.0; 3],
             lit: true,
             light_override: false,
+            transparent: false,
         }],
         CLEAR,
     );
@@ -290,6 +294,7 @@ fn legacy_path_unchanged() {
             light_dir: [0.0; 3],
             lit: true,
             light_override: false,
+            transparent: false,
         }],
         CLEAR,
     );

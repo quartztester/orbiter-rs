@@ -158,6 +158,8 @@ impl Renderer {
             adapter_name,
             pipeline: core.pipeline.clone(), // headless-format pipeline unused here
             offscreen_pipeline: core.offscreen_pipeline,
+            transparent_pipeline: core.transparent_pipeline,
+            transparent_offscreen_pipeline: core.transparent_offscreen_pipeline,
             mesh_bgl: core.mesh_bgl,
             sampler: core.sampler,
             default_texture: core.default_texture,
@@ -309,7 +311,7 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_pipeline(&s.pipeline);
-        self.encode_items(&mut pass, items);
+        self.encode_items(&mut pass, items, &self.transparent_pipeline);
         drop(pass);
     }
 
@@ -397,7 +399,11 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_pipeline(self.offscreen_pipeline.as_ref().unwrap_or(&self.pipeline));
-            self.encode_items(&mut pass, items);
+            let blend = self
+                .transparent_offscreen_pipeline
+                .as_ref()
+                .unwrap_or(&self.transparent_pipeline);
+            self.encode_items(&mut pass, items, blend);
         }
         {
             // Same Load-op overlay contract as surface_overlay_pass, just

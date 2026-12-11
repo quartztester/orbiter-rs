@@ -261,10 +261,14 @@ fn solar_system_scene_stages() {
     // still passes untouched.
     let items = scene.view_items(&eph, &mjd, &view, EDGE);
     eprintln!(
-        "view_items: {} items (T17: expect 10 = sun + 8 planets + Moon; was 9 pre-T17)",
+        "view_items: {} items (T24: expect 12 = sun + 8 planets + Moon + ring + cloud shell; was 10 pre-T24)",
         items.len()
     );
-    assert_eq!(items.len(), 10, "sun + 8 planets + Moon, sky off");
+    assert_eq!(
+        items.len(),
+        12,
+        "sun + 8 planets + Moon + Saturn ring + Earth cloud shell, sky off"
+    );
     let s = view.scale;
     let moon = eph.heliocentric("Moon", &mjd).expect("T17: Moon ephemeris");
     let moon_scaled = moon * s;

@@ -5,9 +5,17 @@
 //! at the scenario MJD + the shipped planetary maps); vessels come from
 //! [`physics::bridge::initial_states`] in their own BASE-body frame (same
 //! `primary_body` rule the CLI simulate path uses), posed with their ATTITUDE
-//! Euler angles (or legacy `AROT`, or identity), resolved to a real upstream
-//! mesh by CLASSNAME and shaded with a flat per-class tint (no vessel
-//! textures are resolved yet).
+//! Euler angles (or legacy `AROT`, or identity).
+//!
+//! T24: vessel meshes resolve by scanning the real upstream class-config
+//! grammar (see [`ClassAssets`]) under caller-provided asset roots instead of
+//! the old hardcoded CLASSNAME map. Each class's mesh is split into
+//! per-(texture, material-diffuse) parts ([`VesselPart`]) drawn through the
+//! T8 [`TextureSet`] binding; groups whose embedded texture does not resolve
+//! keep a flat tint — the part's own material diffuse (the fallback sphere
+//! still uses [`class_tint`]). No upstream scn VESSEL block carries a MESH
+//! override (verified against crates/scn + several real .scn files): the mesh
+//! name comes only from the class .cfg.
 //!
 //! Coordinates: vessel states are primary-body-centred equatorial; they are
 //! carried into the heliocentric ecliptic render frame by
@@ -22,37 +30,25 @@
 //! readable at any phase — this is a locator render, not a photograph.
 
 use crate::bodies::{RenderView, SolarSystemScene};
+use crate::texture::{load_rgba, texture_name_for, RgbaImage, TextureSet};
 use crate::{DrawItem, GpuMesh, ModelTransform, Renderer};
 use obcore::{Mat3, Mjd, Vec3};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// Default fallback radius [m] for classes with no resolvable mesh (a visible
 /// sphere so a mis-mapped vessel still shows up in the frame).
 pub const FALLBACK_RADIUS_M: f64 = 30.0;
 
-/// CLASSNAME -> mesh file under `<ORBITER_REF>/Meshes`.
-/// shortcut: hardcoded hand-rolled map for the classes shipped in the real
-/// upstream scenarios we test against; upgrade when `.mmf` module→mesh
-/// parsing exists. `Hyperion.msh` exists upstream but is a 0-byte stub — it
-/// maps here and lands in the unresolved/fallback path via its parse failure.
-pub fn class_mesh_file(class: &str) -> Option<&'static str> {
-    Some(
-        if class.eq_ignore_ascii_case("ISS") || class.eq_ignore_ascii_case("ProjectAlpha_ISS") {
-            "ISS.msh"
-        } else if class.eq_ignore_ascii_case("Mir") {
-            "Mir.msh"
-        } else if class.eq_ignore_ascii_case("ShuttleA") || class.eq_ignore_ascii_case("ShuttlePB")
-        {
-            "ShuttlePB.msh"
-        } else if class.eq_ignore_ascii_case("Hyperion") {
-            "Hyperion.msh"
-        } else {
-            return None;
-        },
-    )
-}
+/// Cap on the locator min-px scale factor: `metre_scale <=
+/// LOCATOR_SCALE_CAP * mesh_radius`. The unit fallback sphere (radius 1.0)
+/// is therefore drawn at <= 20 m even at 1e15 m distance, so a locator blob
+/// for an unresolved class can never swallow the real geometry near it.
+/// Resolved meshes keep their min-px locator presence within the cap.
+pub const LOCATOR_SCALE_CAP: f64 = 20.0;
 
-/// Flat untextured tint per class (task: ISS light grey, Mir white/red,
-/// Shuttle white). Unknown/mapped-other classes get neutral grey.
+/// Flat untextured tint for the fallback sphere (task: ISS light grey, Mir
+/// white/red, Shuttle white). Unknown classes get neutral grey.
 pub fn class_tint(class: &str) -> [f32; 4] {
     if class.eq_ignore_ascii_case("ISS") || class.eq_ignore_ascii_case("ProjectAlpha_ISS") {
         [0.72, 0.73, 0.76, 1.0] // light grey (radiators/hull)
@@ -75,39 +71,351 @@ pub fn mesh_radius(mesh: &msh::Mesh) -> f64 {
         .fold(0.0f64, f64::max)
 }
 
-/// The GPU meshes + tints for one scenario's vessel classes, uploaded once.
-/// Classes with no map or an unparseable file land in [`Self::unresolved`]
-/// (printed once to stderr as a warning list) and draw a
-/// [`FALLBACK_RADIUS_M`]-radius UV sphere instead.
+/// Locator floor: scale factor raising a vessel of `radius_m` metres at
+/// `dist_m` so its projected diameter reaches `min_px` screen pixels,
+/// clamped to >= 1.0 (true scale floor) and capped at [`LOCATOR_SCALE_CAP`]
+/// x radius so the locator blob can never swallow real geometry (see the
+/// constant's doc for the fallback-sphere bound).
+pub fn locator_scale(dist_m: f64, radius_m: f64, height_px: u32, fov_y: f64, min_px: f64) -> f64 {
+    let r = radius_m.max(1e-3);
+    let r_min = dist_m * min_px * (fov_y * 0.5).tan() * 2.0 / f64::from(height_px.max(1));
+    (r_min / r).max(1.0).min(LOCATOR_SCALE_CAP * r)
+}
+
+// ---------------------------------------------------------------------------
+// Asset-root scan (T24)
+// ---------------------------------------------------------------------------
+
+/// One scanned asset tree: vessel class configs + mesh files + texture files.
+///
+/// Supported `.cfg` grammar (the ini subset the real upstream vessel class
+/// configs actually use — verified against Config/Vessels/*.cfg,
+/// Src/Vessel/*/Config/*.cfg): `;` comments, `ClassName = X`,
+/// `Meshname = path[\name]` (case-insensitive key; backslash subdirs relative
+/// to `Meshes/`, extension optional; a class file without `ClassName` takes
+/// the file stem, the upstream convention), `BEGIN_*/END_*` blocks (skipped),
+/// and `END_PARSE` (stops parsing before the script section of e.g.
+/// ScriptPB.cfg). Every other key (Mass, Size, Inertia, ImageBmp, Module,
+/// XPDR, ...) is irrelevant to mesh resolution and ignored.
+///
+/// NOT supported (skipped, logged once per scan): the `Config/GC/*.cfg`
+/// shader-override grammar (`CONFIG_VERSION`/`MESH`/`MATERIAL n`/`SPECULAR`)
+/// — those override materials per class in the real renderer, not resolve
+/// meshes — and meshes loaded from vessel *code* instead of configs (e.g.
+/// `nasa_mmu`, `Atlantis`, `DeltaGlider`): those classes register with no
+/// mesh and land in the unresolved/fallback path, same as before T24.
+/// Multi-part vessels (several AddMesh calls with code-side TRANSFORM
+/// offsets) are likewise code-driven and absent from every scanned .cfg we
+/// read, so flat sibling parts with TRANSFORM offsets are not modelled.
+#[derive(Debug, Default)]
+pub struct ClassAssets {
+    /// (CLASSNAME, Meshname value) per scanned class file; classes merge
+    /// across files (first non-empty Meshname wins).
+    pub classes: Vec<(String, Option<String>)>,
+    /// (lowercase key, path) per `.msh` file: key is the file stem and also
+    /// the path suffix under the last `Meshes/` directory (if any).
+    meshes: Vec<(String, PathBuf)>,
+    /// lowercase file name -> path, for every .dds/.jpg/.jpeg/.png under the
+    /// roots (the upstream texture dirs live in Textures/, Src/Vessel/*
+    /// /Textures and a few oddball dirs — indexing by base name finds them
+    /// all).
+    tex_files: BTreeMap<String, PathBuf>,
+    /// same but keyed by file stem (no extension), for ext lookups.
+    tex_stems: BTreeMap<String, PathBuf>,
+    roots: Vec<PathBuf>,
+}
+
+fn walk_files(root: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort(); // deterministic first-match wins
+    for p in entries {
+        let Ok(md) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if md.is_dir() {
+            if p.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            walk_files(&p, out);
+        } else if md.is_file() {
+            out.push(p);
+        }
+    }
+}
+
+fn ext_lower(p: &Path) -> String {
+    p.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+impl ClassAssets {
+    /// Recursively scan `roots` (upstream tree roots: cfg/mesh/texture files
+    /// are found wherever they live beneath them).
+    pub fn scan(roots: &[PathBuf]) -> Self {
+        let mut a = ClassAssets {
+            roots: roots.to_vec(),
+            ..Default::default()
+        };
+        let mut files = Vec::new();
+        for r in roots {
+            walk_files(r, &mut files);
+        }
+        let mut no_key_files: Vec<String> = Vec::new();
+        for f in files {
+            match ext_lower(&f).as_str() {
+                "cfg" => {
+                    let Ok(text) = std::fs::read_to_string(&f) else {
+                        continue;
+                    };
+                    let stem = f
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let Some((class, mesh, had_key)) = parse_class_cfg(&text, &stem) else {
+                        continue;
+                    };
+                    if !had_key {
+                        no_key_files.push(stem);
+                    }
+                    if let Some((_, m)) = a
+                        .classes
+                        .iter_mut()
+                        .find(|(c, _)| c.eq_ignore_ascii_case(&class))
+                    {
+                        if m.is_none() {
+                            *m = mesh;
+                        }
+                    } else {
+                        a.classes.push((class, mesh));
+                    }
+                }
+                "msh" => {
+                    let lp = f.to_string_lossy().replace('\\', "/").to_lowercase();
+                    if let Some(stem) = lp.rsplit('/').next().map(|s| s.trim_end_matches(".msh")) {
+                        a.meshes.push((stem.to_string(), f.clone()));
+                    }
+                    // path suffix under the last "meshes" dir, if any
+                    let segs: Vec<&str> = lp.split('/').collect();
+                    if let Some(i) = segs.iter().rposition(|s| *s == "meshes") {
+                        if i + 1 < segs.len() {
+                            a.meshes.push((
+                                segs[i + 1..].join("/").trim_end_matches(".msh").to_string(),
+                                f,
+                            ));
+                        }
+                    }
+                }
+                "dds" | "jpg" | "jpeg" | "png" => {
+                    let Some(name) = f.file_name().map(|n| n.to_string_lossy().to_lowercase())
+                    else {
+                        continue;
+                    };
+                    a.tex_files.entry(name.clone()).or_insert_with(|| f.clone());
+                    if let Some(dot) = name.rfind('.') {
+                        a.tex_stems.entry(name[..dot].to_string()).or_insert(f);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !no_key_files.is_empty() {
+            // log once per scan: files whose grammar carries no
+            // ClassName/Meshname (Config/GC shader overrides, MFD/GUI configs,
+            // .atm files, ...) — nothing mesh-related to take from them.
+            let head = no_key_files[..no_key_files.len().min(8)].join(", ");
+            let more = no_key_files.len().saturating_sub(8);
+            eprintln!(
+                "cfg scan: {} class(es); {} cfg file(s) with unsupported grammar (no ClassName/Meshname) ignored: {head}{}",
+                a.classes.len(),
+                no_key_files.len(),
+                if more > 0 { format!(" (+{more} more)") } else { String::new() }
+            );
+        }
+        a
+    }
+
+    /// Meshname value registered for a class, or `None` when the class has no
+    /// config at all or its config carries no `Meshname` (code-loaded mesh).
+    pub fn class_mesh_name(&self, class: &str) -> Option<&str> {
+        self.classes
+            .iter()
+            .find(|(c, _)| c.eq_ignore_ascii_case(class))?
+            .1
+            .as_deref()
+    }
+
+    /// Locate a `.msh` file for a `Meshname` value: exact match on the
+    /// Meshes-relative or stem key first, then any meshes-dir suffix match;
+    /// the shallowest candidate wins (top-level `Meshes/` beats the
+    /// `Src/Vessel/*/Meshes` sources, mirroring an installed tree).
+    pub fn mesh_file(&self, meshname: &str) -> Option<&Path> {
+        let q = meshname.trim().replace('\\', "/").to_lowercase();
+        let q = q.trim_end_matches(".msh");
+        let stem = q.rsplit('/').next().unwrap_or("");
+        let mut best: Option<(usize, &Path)> = None;
+        for (k, p) in &self.meshes {
+            let hit = k == q || k == stem || (q.contains('/') && k.ends_with(&format!("/{q}")));
+            if hit {
+                let depth = p.components().count();
+                if best.is_none_or(|(d, _)| depth < d) {
+                    best = Some((depth, p.as_path()));
+                }
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+
+    /// Resolve one texture-table name (`ISS\\iss_dc.dds`, `mmu.dds`, ...) to
+    /// decoded RGBA: exact `<root>/Textures/<name>` join first, then the
+    /// tree-wide base-name index, then the stem index with an extension swap
+    /// (.dds <-> .jpg/.png). `None` when nothing decodes.
+    pub fn resolve_texture(&self, name: &str) -> Option<RgbaImage> {
+        let rel = name.trim().replace('\\', "/");
+        for r in &self.roots {
+            let p = r.join("Textures").join(&rel);
+            if let Ok(img) = load_rgba(&p) {
+                return Some(img);
+            }
+        }
+        let base = rel
+            .rsplit('/')
+            .next()
+            .unwrap_or(rel.as_str())
+            .to_lowercase();
+        if let Some(p) = self.tex_files.get(&base) {
+            if let Ok(img) = load_rgba(p) {
+                return Some(img);
+            }
+        }
+        // extension lookup: same stem, any supported extension
+        let stem = match base.rfind('.') {
+            Some(i) => &base[..i],
+            None => base.as_str(),
+        };
+        for e in ["dds", "jpg", "jpeg", "png"] {
+            let cand = format!("{stem}.{e}");
+            if cand == base {
+                continue;
+            }
+            if let Some(p) = self.tex_files.get(&cand) {
+                if let Ok(img) = load_rgba(p) {
+                    return Some(img);
+                }
+            }
+        }
+        self.tex_stems.get(stem).and_then(|p| load_rgba(p).ok())
+    }
+}
+
+/// Scan one class-config file for (`ClassName`, `Meshname`); returns
+/// `(class, meshname, had_key)` — `class` defaults to `file_stem` (upstream
+/// convention), `had_key` says the file actually carried one of the two
+/// supported keys.
+fn parse_class_cfg(text: &str, file_stem: &str) -> Option<(String, Option<String>, bool)> {
+    let mut class: Option<String> = None;
+    let mut mesh: Option<String> = None;
+    let mut in_block = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty()
+            || line.starts_with(';')
+            || line.starts_with("--")
+            || line.starts_with("[[")
+        {
+            continue;
+        }
+        let body = line.split(';').next().unwrap_or("").trim();
+        let Some(first) = body.split_whitespace().next() else {
+            continue;
+        };
+        let up = first.to_ascii_uppercase();
+        if up.starts_with("BEGIN_") {
+            in_block = true;
+            continue;
+        }
+        if in_block {
+            if up.starts_with("END_") {
+                in_block = false;
+            }
+            continue;
+        }
+        if up == "END_PARSE" {
+            break; // script section follows; not ini
+        }
+        let Some((k, v)) = body.split_once('=') else {
+            continue; // positional statements (GC MATERIAL/SPECULAR, ...)
+        };
+        let v = v.trim();
+        match k.trim().to_ascii_lowercase().as_str() {
+            "classname" => class = Some(v.to_string()),
+            "meshname" => mesh = Some(v.to_string()),
+            _ => {}
+        }
+    }
+    let had_key = class.is_some() || mesh.is_some();
+    let class = class.unwrap_or_else(|| file_stem.to_string());
+    if class.is_empty() {
+        return None;
+    }
+    Some((class, mesh, had_key))
+}
+
+// ---------------------------------------------------------------------------
+// Uploaded vessel models
+// ---------------------------------------------------------------------------
+
+/// One drawable part of a vessel mesh: all groups sharing one texture and
+/// one material diffuse colour (`DrawItem` carries a single albedo, so a
+/// multi-material mesh becomes one part per (texture, diffuse) pair).
+pub struct VesselPart {
+    pub mesh: GpuMesh,
+    /// Material diffuse; multiplied with the sampled texture rgb.
+    pub albedo: [f32; 4],
+    /// T8 per-group texture set (None = default white texture x albedo).
+    pub textures: Option<TextureSet>,
+}
+
+/// The GPU meshes + texture sets for one scenario's vessel classes, uploaded
+/// once. Classes with no config, a config without `Meshname` (code-loaded
+/// meshes like Atlantis), or an unparseable/absent mesh file land in
+/// [`Self::unresolved`] (printed once to stderr as a warning list) and draw a
+/// fallback sphere tinted with [`class_tint`].
 pub struct VesselModels {
-    models: Vec<(String, GpuMesh, [f32; 4], f64)>, // (class, mesh, tint, radius m)
+    models: Vec<(String, Vec<VesselPart>, f64)>, // (class, parts, radius m)
     fallback: GpuMesh,
     pub unresolved: Vec<String>,
 }
 
 impl VesselModels {
-    /// Parse + upload one mesh per distinct CLASSNAME in `vessels`.
-    /// `meshes_dir` = `<ORBITER_REF>/Meshes`.
-    pub fn new(renderer: &Renderer, meshes_dir: &std::path::Path, vessels: &[scn::Vessel]) -> Self {
-        let mut models: Vec<(String, GpuMesh, [f32; 4], f64)> = Vec::new();
+    /// Scan the class configs under `asset_roots` (upstream tree roots, e.g.
+    /// `<ORBITER_REF>` or the vendored fixtures dir) and parse + upload one
+    /// textured model per distinct CLASSNAME in `vessels`.
+    pub fn new(renderer: &Renderer, asset_roots: &[PathBuf], vessels: &[scn::Vessel]) -> Self {
+        let assets = ClassAssets::scan(asset_roots);
+        let mut models: Vec<(String, Vec<VesselPart>, f64)> = Vec::new();
         let mut unresolved: Vec<String> = Vec::new();
         for v in vessels {
             let class = v.class_name.clone().unwrap_or_default();
             let known = models
                 .iter()
-                .any(|(c, _, _, _)| c.eq_ignore_ascii_case(&class))
+                .any(|(c, _, _)| c.eq_ignore_ascii_case(&class))
                 || unresolved.iter().any(|c| c.eq_ignore_ascii_case(&class));
             if known {
                 continue;
             }
-            let parsed = class_mesh_file(&class)
-                .and_then(|f| msh::parse_file(meshes_dir.join(f)).ok())
+            let parsed = assets
+                .class_mesh_name(&class)
+                .and_then(|mn| assets.mesh_file(mn))
+                .and_then(|p| msh::parse_file(p).ok())
                 .map(|mesh| {
                     let radius = mesh_radius(&mesh);
                     (
                         class.clone(),
-                        renderer.upload_mesh(&mesh),
-                        class_tint(&class),
+                        Self::split_parts(renderer, &assets, &mesh),
                         radius,
                     )
                 });
@@ -121,10 +429,14 @@ impl VesselModels {
             }
         }
         if !unresolved.is_empty() {
+            let roots = asset_roots
+                .iter()
+                .map(|r| r.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
             eprintln!(
-                "warning: unresolved CLASSNAME(s) [{}]: no .msh under {} — drawing {FALLBACK_RADIUS_M} m spheres",
-                unresolved.join(", "),
-                meshes_dir.display()
+                "warning: unresolved CLASSNAME(s) [{}]: no .cfg mesh found under [{roots}] — drawing {FALLBACK_RADIUS_M} m spheres",
+                unresolved.join(", ")
             );
         }
         let fallback = renderer.upload_mesh(&crate::uv_sphere(16, 24));
@@ -135,17 +447,79 @@ impl VesselModels {
         }
     }
 
-    /// (mesh, tint, radius m) for a class; unresolved classes get the
-    /// fallback sphere (unit radius, scaled at draw time).
-    fn model(&self, class: &str) -> (&GpuMesh, [f32; 4], f64) {
-        match self
-            .models
-            .iter()
-            .find(|(c, _, _, _)| c.eq_ignore_ascii_case(class))
-        {
-            Some((_, mesh, tint, radius)) => (mesh, *tint, *radius),
-            None => (&self.fallback, class_tint(class), 1.0),
+    /// One part per distinct (resolved-texture, material-diffuse) group
+    /// bucket; empty groups are dropped. Unresolved texture names keep the
+    /// part's flat material-diffuse tint (the mesh's own MATERIAL colours).
+    fn split_parts(renderer: &Renderer, assets: &ClassAssets, mesh: &msh::Mesh) -> Vec<VesselPart> {
+        let mut buckets: Vec<(Option<String>, [f32; 4], Vec<usize>)> = Vec::new();
+        for (i, g) in mesh.groups.iter().enumerate() {
+            if g.vertices.is_empty() {
+                continue;
+            }
+            let tex = texture_name_for(mesh, g).map(str::to_string);
+            let albedo = mesh
+                .materials
+                .get(g.material.unwrap_or(usize::MAX))
+                .map(|m| m.diffuse)
+                .unwrap_or([1.0, 1.0, 1.0, 1.0]);
+            match buckets
+                .iter_mut()
+                .find(|(t, a, _)| *t == tex && a[..] == albedo[..])
+            {
+                Some(b) => b.2.push(i),
+                None => buckets.push((tex, albedo, vec![i])),
+            }
         }
+        buckets
+            .into_iter()
+            .map(|(tex, albedo, idx)| {
+                let mut sub = msh::Mesh {
+                    name: mesh.name.clone(),
+                    groups: idx.iter().map(|&i| mesh.groups[i].clone()).collect(),
+                    materials: mesh.materials.clone(),
+                    textures: mesh.textures.clone(),
+                    ..Default::default()
+                };
+                sub.line_groups.clear(); // vessels draw triangle groups only
+                let textures = tex.and_then(|_| {
+                    let set = renderer.bind_textures(&sub, |n| assets.resolve_texture(n));
+                    (!set.textures.is_empty()).then_some(set)
+                });
+                VesselPart {
+                    mesh: renderer.upload_mesh(&sub),
+                    albedo,
+                    textures,
+                }
+            })
+            .collect()
+    }
+
+    /// (parts, radius m) for a class; `None` = unresolved (caller draws the
+    /// [`Self::fallback`] sphere).
+    pub fn model(&self, class: &str) -> Option<(&[VesselPart], f64)> {
+        self.models
+            .iter()
+            .find(|(c, _, _)| c.eq_ignore_ascii_case(class))
+            .map(|(_, p, r)| (&p[..], *r))
+    }
+
+    /// Distinct uploaded textures across all parts of a class (0 = every
+    /// embedded texture ref was unresolved; test hook / diagnostics).
+    pub fn texture_count(&self, class: &str) -> usize {
+        self.model(class)
+            .map(|(parts, _)| {
+                parts
+                    .iter()
+                    .filter_map(|p| p.textures.as_ref())
+                    .map(|ts| ts.textures.len())
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Unit-radius UV sphere for unresolved classes (scaled at draw time).
+    pub fn fallback(&self) -> &GpuMesh {
+        &self.fallback
     }
 }
 
@@ -260,9 +634,11 @@ pub fn earth_view(
 }
 
 /// Assemble one scenario frame: T13 planet items for `view` + one item per
-/// simulatable vessel. `vessel_min_px`: locator pixel floor for the vessel
-/// projected diameter (same precedent as [`RenderView::min_dot_px`]; None =
-/// true scale). Vessels are studio-lit from the camera side (module docs).
+/// simulatable vessel PART (see [`VesselPart`]). `vessel_min_px`: locator
+/// pixel floor for the vessel projected diameter (same precedent as
+/// [`RenderView::min_dot_px`]; None = true scale), capped per
+/// [`locator_scale`]. Vessels are studio-lit from the camera side (module
+/// docs).
 pub fn scenario_items<'a>(
     scene: &'a SolarSystemScene,
     models: &'a VesselModels,
@@ -277,7 +653,6 @@ pub fn scenario_items<'a>(
     let focus = focus.as_deref();
     let states = physics::bridge::initial_states(scenario, &eph.system, mjd);
     let mut items = scene.view_items(eph, mjd, view, height_px);
-    let tan_half = (view.fov_y as f64 * 0.5).tan();
     for (name, st) in &states {
         let Some(v) = scenario.vessels.iter().find(|x| &x.name == name) else {
             continue;
@@ -288,26 +663,45 @@ pub fn scenario_items<'a>(
             continue;
         };
         let class = v.class_name.as_deref().unwrap_or("");
-        let (mesh, tint, radius) = models.model(class);
-        // Locator scale: raise the projected diameter to >= vessel_min_px.
-        let mut metre_scale = 1.0;
-        if let Some(px) = vessel_min_px {
-            let dist = (pos - view.eye).norm();
-            let r_min = dist * px * tan_half * 2.0 / height_px as f64;
-            metre_scale = (r_min / radius.max(1e-3)).max(1.0);
-        }
         let obliq = eph.body(base).map(|b| b.obliquity).unwrap_or(0.0);
         let rot = Mat3::rotation_x(obliq) * vessel_attitude(v);
         let ldir = (view.eye - pos).normalized(); // studio light from camera side
-        items.push(DrawItem {
-            mesh,
-            transform: ModelTransform::scaled(rot, pos * view.scale, metre_scale * view.scale),
-            albedo: tint,
-            textures: None,
-            light_dir: [ldir.x as f32, ldir.y as f32, ldir.z as f32],
-            lit: true,
-            light_override: true,
-        });
+        let light = [ldir.x as f32, ldir.y as f32, ldir.z as f32];
+        let (parts, radius): (Vec<(&GpuMesh, [f32; 4], Option<&TextureSet>)>, f64) =
+            match models.model(class) {
+                Some((ps, radius)) => (
+                    ps.iter()
+                        .map(|p| (&p.mesh, p.albedo, p.textures.as_ref()))
+                        .collect(),
+                    radius,
+                ),
+                // fallback sphere is unit radius; scaled at draw time
+                None => (vec![(models.fallback(), class_tint(class), None)], 1.0),
+            };
+        // Locator scale: raise the projected diameter to >= vessel_min_px,
+        // capped at LOCATOR_SCALE_CAP x radius (blob can't swallow geometry).
+        let metre_scale = match vessel_min_px {
+            Some(px) => locator_scale(
+                (pos - view.eye).norm(),
+                radius,
+                height_px,
+                f64::from(view.fov_y),
+                px,
+            ),
+            None => 1.0,
+        };
+        for (mesh, albedo, textures) in parts {
+            items.push(DrawItem {
+                mesh,
+                transform: ModelTransform::scaled(rot, pos * view.scale, metre_scale * view.scale),
+                albedo,
+                textures,
+                light_dir: light,
+                lit: true,
+                light_override: true,
+                transparent: false,
+            });
+        }
     }
     items
 }

@@ -30,13 +30,13 @@ fn fixture(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
-fn meshes_dir() -> std::path::PathBuf {
+fn asset_roots() -> Vec<std::path::PathBuf> {
     // ORBITER_REF (full upstream checkout) wins for local runs; otherwise the
-    // meshes vendored into tests/fixtures keep CI green without orbiter-ref.
+    // assets vendored into tests/fixtures keep CI green without orbiter-ref.
     if let Some(r) = std::env::var("ORBITER_REF").ok() {
-        return std::path::PathBuf::from(r).join("Meshes");
+        return vec![std::path::PathBuf::from(r)];
     }
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+    vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")]
 }
 
 fn assets_dir() -> std::path::PathBuf {
@@ -95,7 +95,7 @@ fn scenario_earth_and_system_stages() {
     eprintln!("adapter: {}", r.adapter_name());
     let eph = ephem::Ephemeris::new();
     let scene = SolarSystemScene::new(&r, &assets_dir()).expect("textures load");
-    let models = renderer::VesselModels::new(&r, &meshes_dir(), &sc.vessels);
+    let models = renderer::VesselModels::new(&r, &asset_roots(), &sc.vessels);
     assert!(
         models.unresolved.iter().any(|c| c == "Atlantis"),
         "Atlantis is unmapped by design: {:?}",
@@ -161,8 +161,14 @@ fn scenario_earth_and_system_stages() {
         .iter()
         .filter(|(_, _, l)| (l - space_med).abs() > 40.0 && (l - limb_med).abs() > 40.0)
         .collect();
-    let cx: f64 = gated.iter().map(|(x, _, _)| *x as f64).sum::<f64>() / gated.len().max(1) as f64;
-    let cy: f64 = gated.iter().map(|(_, y, _)| *y as f64).sum::<f64>() / gated.len().max(1) as f64;
+    // T24: the locator min-px scale is capped (LOCATOR_SCALE_CAP), so the
+    // unresolved-Atlantis fallback blob (20 m, sub-pixel here) no longer
+    // dominates the silhouette and palette-median filtering is no longer
+    // meaningful — the two-render diff itself is the exact silhouette.
+    let cx: f64 =
+        changed.iter().map(|(x, _, _)| *x as f64).sum::<f64>() / changed.len().max(1) as f64;
+    let cy: f64 =
+        changed.iter().map(|(_, y, _)| *y as f64).sum::<f64>() / changed.len().max(1) as f64;
     // Independent framing assert: the vessel's own projected centre sits in
     // the left half of the frame (front half of the frame, against the limb).
     let (pvx, pvy) = project(pos, &view, W, H);
@@ -177,9 +183,8 @@ fn scenario_earth_and_system_stages() {
         "no black-space/starfield region: {dark_px}"
     );
     assert!(
-        gated.len() >= 200,
-        "vessel silhouette gate: {} >= 200 failed (changed {})",
-        gated.len(),
+        changed.len() >= 200,
+        "vessel silhouette gate: {} >= 200 failed",
         changed.len()
     );
     assert!(
@@ -207,7 +212,7 @@ fn scenario_earth_and_system_stages() {
     let mut r = headless_or_skip(SW, SH).expect("same adapter as stage b");
     let eph = ephem::Ephemeris::new();
     let scene = SolarSystemScene::new(&r, &assets_dir()).expect("textures load");
-    let models = renderer::VesselModels::new(&r, &meshes_dir(), &sc2.vessels);
+    let models = renderer::VesselModels::new(&r, &asset_roots(), &sc2.vessels);
     let view = renderer::overview_view(&eph, &mjd2, 3.0 * renderer::AU, SW, SH);
     let items = renderer::scenario_items(&scene, &models, &eph, &mjd2, &sc2, &view, SH, None);
     renderer::apply_view(&mut r, &view);

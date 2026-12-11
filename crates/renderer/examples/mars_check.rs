@@ -30,6 +30,7 @@ fn main() {
             light_dir: [0.0; 3],
             lit: true,
             light_override: false,
+            transparent: false,
         }],
         [0.02, 0.02, 0.06, 1.0],
     );

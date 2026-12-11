@@ -39,6 +39,7 @@ fn surface_capture_writes_png_with_the_scene() {
         light_dir: renderer::LIGHT_DIR,
         lit: true,
         light_override: false,
+        transparent: false,
     }];
     let out = std::env::temp_dir().join("t20_surface_capture.png");
     r.surface_capture(&items, CLEAR, &out).expect("capture ok");

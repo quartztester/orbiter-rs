@@ -1074,6 +1074,7 @@ fn cmd_render_msh(args: &[String]) -> i32 {
         light_dir: [0.0; 3],
         lit: true,
         light_override: false,
+        transparent: false,
     };
     let img = r.render_items(&[item], [0.01, 0.01, 0.02, 1.0]);
     if let Err(e) = renderer::save_png(&opts.out, opts.width, opts.height, &img) {
@@ -1290,7 +1291,7 @@ fn cmd_render(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let models = renderer::VesselModels::new(&r, &ref_root().join("Meshes"), &scenario.vessels);
+    let models = renderer::VesselModels::new(&r, &[ref_root()], &scenario.vessels);
     let view = if cam == "system" {
         renderer::overview_view(&eph, &mjd, 3.0 * renderer::AU, width, height)
     } else {

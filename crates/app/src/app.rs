@@ -119,11 +119,11 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-fn meshes_dir() -> std::path::PathBuf {
+fn meshes_dir() -> Vec<std::path::PathBuf> {
     if let Some(r) = std::env::var("ORBITER_REF").ok() {
-        return std::path::PathBuf::from(r).join("Meshes");
+        return vec![std::path::PathBuf::from(r)];
     }
-    repo_fixture("")
+    vec![repo_fixture("")]
 }
 
 fn assets_dir() -> std::path::PathBuf {

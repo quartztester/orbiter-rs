@@ -26,3 +26,12 @@ ISS.msh, Mir.msh and ShuttlePB.msh are byte-identical copies of upstream
 Meshes/{ISS,Mir,ShuttlePB}.msh (orbiter-ref master, commit 10e3067,
 MIT License) vendored so scenario tests run without an orbiter-ref
 checkout (CI).
+
+ISS.cfg and Mir.cfg are byte-identical copies of upstream
+Config/Vessels/{ISS,Mir}.cfg; ShuttlePB.cfg is a byte-identical copy of
+Src/Vessel/ShuttlePB/Config/ShuttlePB.cfg; ProjectAlpha_ISS.cfg mirrors the
+structure of Src/Vessel/ISS/Config/ProjectAlpha_ISS.cfg with its Meshname
+retargeted to the vendored ISS.msh. t24_ldef.scn is a synthetic minimal
+scenario (class LDEF per upstream LDEF.cfg). These T24 fixtures keep the
+.cfg-driven vessel scan working in CI fallback mode (no textures vendored:
+parts then draw with their mesh material colours).
