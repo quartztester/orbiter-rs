@@ -32,17 +32,19 @@ const CLEAR_EPOCH: &str = "2016-04-14T16:00Z";
 
 /// Fixture rendered BEFORE the T24 pipeline change (examples/t24_baseline.rs,
 /// flags n/a): per-adapter sha256 of the 1280x720 RGBA byte stream.
+/// Re-recorded at T28: VSOP87B full-series expansion moved fixture planet
+/// positions by real km -> legitimate pixel change (pre-T28 hashes in git).
 const PRE_T24_SHA256: &[(&str, &str)] = &[
     // Exact adapter names only: byte-identity does NOT hold across mesa/WARP
     // builds, so substring keys silently asserted cross-machine equality
     // (CI llvmpipe != local llvmpipe, rings_clouds failure on 8f70e7b).
     (
         "nvidia geforce gtx 1060 3gb [vulkan]",
-        "a6f749cb32fc7440d22bf14681673ed6b46824e375b082a4f56073ee2340ce45",
+        "a599f6a15705ee8d31394ead303479b66a19ec482ff315976581f3039070a1e0",
     ),
     (
         "llvmpipe (llvm 15.0.6, 256 bits) [vulkan]",
-        "f834f2859b1eba3651abc900d3839f6202cd09640eea5d67fd922ecc107cdf90",
+        "0ce58e074852c81083256e6374fefb9bc4ef4cd8ece4bad9147b16764730428b",
     ),
 ];
 

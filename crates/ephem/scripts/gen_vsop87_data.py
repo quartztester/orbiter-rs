@@ -3,15 +3,16 @@
 """Regenerate src/vsop87_data.rs from the Orbiter reference VSOP87B files.
 
 Reads orbiter-ref/Src/Celbody/Vsop87/Data/Vsop87B_*.dat (real truncated
-VSOP87 series; see Vsop87.cpp ReadData for the format) and keeps the
-largest-|A| CAP terms per tau-power order of each L/B/R series.
+VSOP87 series; see Vsop87.cpp ReadData for the format) and embeds the
+FULL series (all terms; the .dat files themselves are truncated by
+Orbiter at amplitude ~1e-10).
 
 usage: python3 scripts/gen_vsop87_data.py [path-to-orbiter-ref]
 """
 import os
 import sys
 
-CAP = [24, 16, 8, 4, 3, 3]  # kept terms per tau-power order
+CAP = None  # keep all terms per tau-power order (full series)
 FILES = [
     ("MERCURY", "Vsop87B_mer.dat"), ("VENUS", "Vsop87B_ven.dat"),
     ("EARTH", "Vsop87B_ear.dat"), ("MARS", "Vsop87B_mar.dat"),
@@ -21,20 +22,18 @@ FILES = [
 
 HEADER = """// SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 orbiter-rs contributors
-//! Embedded truncated VSOP87B series (spherical heliocentric ecliptic
+//! Embedded FULL VSOP87B series (spherical heliocentric ecliptic
 //! coordinates, equinox/ecliptic J2000). Coefficients are verbatim terms
 //! from the real VSOP87B data files shipped with the Orbiter reference
 //! tree: orbiter-ref/Src/Celbody/Vsop87/Data/Vsop87B_{mer,ven,ear,mar,jup,sat,ura,nep}.dat
-//! (largest-|A| terms kept per tau-power order for each of L/B/R:
-//! 24/16/8/4/3/3; regenerated with crates/ephem/scripts/gen_vsop87_data.py).
+//! (ALL terms kept, ~35k total; those .dat files are themselves truncated
+//! by Orbiter at amplitude ~1e-10; regenerated with
+//! crates/ephem/scripts/gen_vsop87_data.py).
 //! Format and evaluation convention per
 //! orbiter-ref/Src/Celbody/Vsop87/Vsop87.cpp (ReadData:63, VsopEphem:151):
 //! term = A*cos(B + C*tau), tau = (MJD - 51544.5)/365250; L,B radians, R AU.
 //! Per VSOP87 convention Earth is the Earth-Moon barycentre and
 //! Jupiter..Neptune are their system barycentres.
-//! Kept series cover all terms down to A ~ 1e-6 rad (L/B) and 1e-6 AU (R),
-//! bounding position error near the arcsecond / few-hundred-km level at 1 AU;
-//! verified against JPL Horizons in tests/ephem.rs.
 //! NOTE: Vsop87B_{mar,nep}.dat contain one stray '}' after a 2e-11 term in
 //! the source files; the generator strips it (term is far below any cutoff).
 
@@ -77,14 +76,18 @@ def main():
             orders = series[ci]
             for terms in orders:
                 terms.sort(key=lambda t: -abs(t[0]))
-            tot += sum(min(len(o), CAP[a]) for a, o in enumerate(orders))
+            tot += sum(len(o) if CAP is None else min(len(o), CAP[a]) for a, o in enumerate(orders))
             out.append(
                 "/// %s %s series, one slice per tau-power order."
                 % (name.title(), ["longitude L", "latitude B", "radius R"][ci])
             )
             out.append("pub static %s_%s: [&[Term]; 6] = [" % (name, coord))
             for alpha in range(6):
-                terms = orders[alpha][: CAP[alpha]] if alpha < len(orders) else []
+                terms = (
+                    orders[alpha]
+                    if CAP is None
+                    else (orders[alpha][: CAP[alpha]] if alpha < len(orders) else [])
+                ) if alpha < len(orders) else []
                 if not terms:
                     out.append("    &[],")
                     continue

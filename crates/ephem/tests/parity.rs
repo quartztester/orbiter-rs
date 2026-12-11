@@ -23,58 +23,63 @@ struct Gate {
 }
 
 /// Position gate [km] / velocity gate [m/s] per body (max over 25 epochs).
-/// Measured worst-case (2026-12-10 rebase, model vs DE441) in comments;
-/// gates are the next round number ~15-30 % above it. Worst body is Uranus
-/// at 2.1e5 km = 1.4e-3 AU — the documented VSOP87B-truncation class
-/// (PLAN T10 note ~1e-3 AU), not a frame/unit artifact (Earth cos-frame
+/// Measured worst-case (2026-12-11 T28 rebase, FULL VSOP87B series vs
+/// DE441) in comments; gates are the next round number ~15-25 % above it.
+/// Worst bodies are now Neptune 3.8e4 km / Uranus 2.0e4 km — the VSOP87B
+/// theory floor vs DE441 (residuals drift secularly toward the 2035 grid
+/// edge; every term of the Orbiter-shipped B tables is already embedded,
+/// further improvement needs the 1e-8-truncated VSOP87E tables, not more
+/// of these). Earth residual ~2e3 km is dominated by the VSOP87
+/// Earth-Moon-barycentre vs Horizons-geocentre convention offset (max
+/// ~4.7e3 km projection). Frame/unit artifacts excluded: Earth cos-frame
 /// tripwire below passes at every epoch; km units pinned at fetch time vs
-/// the ephem.rs golden, rel dev 3e-6).
+/// the ephem.rs golden (rel dev 3e-6).
 const GATES: &[Gate] = &[
     Gate {
         name: "Mercury",
-        pos_km: 5.0e3,
-        vel_m_s: 5.5,
-    }, // 4339.6 km, 4.42 m/s
+        pos_km: 4.8e3,
+        vel_m_s: 5.0,
+    }, // 4036.4 km, 4.27 m/s
     Gate {
         name: "Venus",
-        pos_km: 3.5e3,
-        vel_m_s: 1.0,
-    }, // 2852.3 km, 0.86 m/s
+        pos_km: 2.9e3,
+        vel_m_s: 0.95,
+    }, // 2378.7 km, 0.77 m/s
     Gate {
         name: "Earth",
-        pos_km: 4.5e3,
-        vel_m_s: 1.5,
-    }, // 3503.2 km, 1.17 m/s
+        pos_km: 2.5e3,
+        vel_m_s: 0.5,
+    }, // 2041.7 km, 0.41 m/s
     Gate {
         name: "Mars",
-        pos_km: 1.0e4,
-        vel_m_s: 2.0,
-    }, // 7957.4 km, 1.53 m/s
+        pos_km: 1.8e3,
+        vel_m_s: 0.2,
+    }, // 1462.2 km, 0.15 m/s
     Gate {
         name: "Jupiter",
-        pos_km: 7.0e4,
-        vel_m_s: 3.0,
-    }, // 55677.3 km, 2.41 m/s
+        pos_km: 6.0e2,
+        vel_m_s: 2.8,
+    }, // 495.6 km, 2.31 m/s
     Gate {
         name: "Saturn",
-        pos_km: 1.5e5,
-        vel_m_s: 4.5,
-    }, // 123571.8 km, 3.55 m/s
+        pos_km: 2.7e3,
+        vel_m_s: 1.7,
+    }, // 2199.8 km, 1.40 m/s
     Gate {
         name: "Uranus",
-        pos_km: 2.5e5,
-        vel_m_s: 2.0,
-    }, // 212001.8 km, 1.52 m/s
+        pos_km: 2.4e4,
+        vel_m_s: 0.45,
+    }, // 20303.6 km, 0.36 m/s
     Gate {
         name: "Neptune",
-        pos_km: 6.5e4,
-        vel_m_s: 1.5,
-    }, // 52681.1 km, 1.24 m/s
+        pos_km: 4.6e4,
+        vel_m_s: 1.2,
+    }, // 38172.3 km, 0.96 m/s
     Gate {
         name: "Luna",
         pos_km: 1.5e2,
         vel_m_s: 0.4,
-    }, // 127.2 km, 0.31 m/s (geo)
+    }, // 127.2 km, 0.31 m/s (geo; ELP2000-82 path, unchanged by T28)
 ];
 
 fn gate(name: &str) -> &'static Gate {
