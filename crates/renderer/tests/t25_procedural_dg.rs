@@ -186,7 +186,9 @@ fn t25_procedural_dg_headlines() {
     );
     let tmp = std::env::temp_dir().join(format!("t25_dg_{}.png", std::process::id()));
     save_png(&tmp, W, H, &img).expect("save pid temp png");
-    save_png(std::path::Path::new("/tmp/t25_dg.png"), W, H, &img).expect("save /tmp png");
+    if !cfg!(windows) {
+        save_png(std::path::Path::new("/tmp/t25_dg.png"), W, H, &img).expect("save /tmp png");
+    }
     drop(img);
     drop(img_a);
     drop(items);
@@ -208,5 +210,7 @@ fn t25_procedural_dg_headlines() {
     let img2 = r.render_items(&items2, [0.0, 0.0, 0.0, 1.0]);
     let blob = n_sel(&silhouette(&img_a2, &img2));
     eprintln!("T25 DG locator pass: blob_px={blob} (capped by LOCATOR_SCALE_CAP)");
-    save_png(std::path::Path::new("/tmp/t25_dg_locator.png"), W, H, &img2).expect("save");
+    if !cfg!(windows) {
+        save_png(std::path::Path::new("/tmp/t25_dg_locator.png"), W, H, &img2).expect("save");
+    }
 }
