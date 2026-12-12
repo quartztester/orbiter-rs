@@ -11,6 +11,8 @@
 //!   pure, headless-testable (tests/controls.rs).
 //! - [`pad_registry`]: T45 gamepad detection + analog mapping (pure,
 //!   generic over the device id, headless-testable (tests/gamepad.rs)).
+//! - [`ui_text`]  : single owner for user-facing strings (issue #20
+//!   groundwork); all egui/menu/HUD chrome text lives there.
 //! The binary (`main.rs`) adds the no-display probe (exit(2) before any
 //! window call) around [`app::run`].
 
@@ -21,3 +23,4 @@ pub mod controls;
 pub mod hud;
 pub mod menu;
 pub mod pad_registry;
+pub mod ui_text;

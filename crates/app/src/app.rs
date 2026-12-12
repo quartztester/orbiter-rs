@@ -25,6 +25,7 @@ use crate::controls::{self, Attitude, Controls, Event as CEvent, KeyAction};
 use crate::hud::{self, Hud};
 use crate::menu::{self, MenuEntry, UiState};
 use crate::pad_registry;
+use crate::ui_text;
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -1820,13 +1821,13 @@ impl App {
                             .anchor(egui::Align2::LEFT_TOP, egui::vec2(40.0, 30.0))
                             .show(root, |ui| {
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    ui.heading("Launchpad");
+                                    ui.heading(ui_text::LAUNCHPAD_HEADER);
                                     ui.horizontal(|ui| {
-                                        ui.label("filter");
+                                        ui.label(ui_text::FILTER_LABEL);
                                         ui.add_sized(
                                             [340.0, 20.0],
                                             egui::TextEdit::singleline(filter)
-                                                .hint_text("filter scenarios"),
+                                                .hint_text(ui_text::FILTER_HINT),
                                         );
                                     });
                                     let filtered = menu::filter_entries(entries, filter);
@@ -1834,7 +1835,7 @@ impl App {
                                         .max_height(260.0)
                                         .show(ui, |ui| {
                                             if filtered.is_empty() {
-                                                ui.label("(no scenarios found)");
+                                                ui.label(ui_text::NO_SCENARIOS);
                                             }
                                             for (i, e) in filtered.iter().enumerate() {
                                                 ui.horizontal(|ui| {
@@ -1865,29 +1866,30 @@ impl App {
                                             .get(selected.unwrap_or(usize::MAX))
                                             .map(|e| e.path.clone());
                                         if ui
-                                            .add_enabled(run.is_some(), egui::Button::new("Run"))
+                                            .add_enabled(
+                                                run.is_some(),
+                                                egui::Button::new(ui_text::RUN_BUTTON),
+                                            )
                                             .clicked()
                                         {
                                             if let Some(p) = run {
                                                 acts.push(UiAction::Load(p));
                                             }
                                         }
-                                        if ui.button("Settings").clicked() {
+                                        if ui.button(ui_text::SETTINGS_BUTTON).clicked() {
                                             acts.push(UiAction::OpenSettings);
                                         }
-                                        if ui.button("Quit").clicked() {
+                                        if ui.button(ui_text::QUIT_BUTTON).clicked() {
                                             acts.push(UiAction::Quit);
                                         }
                                         ui.label(
-                                            egui::RichText::new(
-                                                "Up/Down select | Enter = Run | Q quit",
-                                            )
-                                            .weak()
-                                            .small(),
+                                            egui::RichText::new(ui_text::MENU_KEY_HINTS)
+                                                .weak()
+                                                .small(),
                                         );
                                     });
                                     ui.separator();
-                                    ui.label("keys");
+                                    ui.label(ui_text::KEYS_HEADER);
                                     egui::Grid::new("orbiter-keymap").show(ui, |ui| {
                                         for (k, a) in menu::KEYMAP {
                                             ui.weak(*k);
@@ -1899,7 +1901,7 @@ impl App {
                                     // (text-only, mirrors menu::PADMAP) +
                                     // detected pads (first = active).
                                     ui.separator();
-                                    ui.label("gamepad");
+                                    ui.label(ui_text::GAMEPAD_HEADER);
                                     egui::Grid::new("orbiter-padmap").show(ui, |ui| {
                                         for (k, a) in menu::PADMAP {
                                             ui.weak(*k);
@@ -1909,9 +1911,9 @@ impl App {
                                     });
                                     let names: Vec<&str> = pads.pads().collect();
                                     let txt = if names.is_empty() {
-                                        "no pad detected".to_string()
+                                        ui_text::NO_PAD_DETECTED.to_string()
                                     } else {
-                                        format!("pads: {} (first = active)", names.join(", "))
+                                        ui_text::PADS_LINE.replace("{}", &names.join(", "))
                                     };
                                     ui.label(egui::RichText::new(txt).weak().small());
                                 });
@@ -1922,24 +1924,22 @@ impl App {
                             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                             .show(root, |ui| {
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    ui.heading("Menu");
-                                    if ui.button("Resume").clicked() {
+                                    ui.heading(ui_text::ESC_MENU_HEADER);
+                                    if ui.button(ui_text::RESUME_BUTTON).clicked() {
                                         acts.push(UiAction::Resume);
                                     }
-                                    if ui.button("Save scenario").clicked() {
+                                    if ui.button(ui_text::SAVE_SCENARIO_BUTTON).clicked() {
                                         acts.push(UiAction::Save);
                                     }
-                                    if ui.button("Settings").clicked() {
+                                    if ui.button(ui_text::SETTINGS_BUTTON).clicked() {
                                         acts.push(UiAction::OpenSettings);
                                     }
-                                    if ui.button("Back to main menu").clicked() {
+                                    if ui.button(ui_text::BACK_TO_MENU_BUTTON).clicked() {
                                         acts.push(UiAction::BackToMenu);
                                     }
                                     ui.separator();
                                     ui.label(
-                                        egui::RichText::new("Esc = resume | Q = quit")
-                                            .weak()
-                                            .small(),
+                                        egui::RichText::new(ui_text::ESC_KEY_HINTS).weak().small(),
                                     );
                                 });
                             });
@@ -1949,14 +1949,14 @@ impl App {
                             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                             .show(root, |ui| {
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    ui.heading("Settings");
-                                    ui.checkbox(&mut config.show_hud, "show HUD");
+                                    ui.heading(ui_text::SETTINGS_HEADER);
+                                    ui.checkbox(&mut config.show_hud, ui_text::SHOW_HUD_CHECK);
                                     ui.add(
                                         egui::DragValue::new(&mut config.camera_speed)
                                             .speed(0.05)
                                             .range(0.1..=10.0)
-                                            .prefix("camera speed ")
-                                            .suffix(" x"),
+                                            .prefix(ui_text::CAMERA_SPEED_PREFIX)
+                                            .suffix(ui_text::CAMERA_SPEED_SUFFIX),
                                     );
                                     let mut dir = config
                                         .save_dir
@@ -1964,11 +1964,11 @@ impl App {
                                         .map(|d| d.to_string_lossy().into_owned())
                                         .unwrap_or_default();
                                     ui.horizontal(|ui| {
-                                        ui.label("save dir (empty = scenario dir):");
+                                        ui.label(ui_text::SAVE_DIR_LABEL);
                                         let resp = ui.add_sized(
                                             [320.0, 20.0],
                                             egui::TextEdit::singleline(&mut dir)
-                                                .hint_text("scenario directory"),
+                                                .hint_text(ui_text::SAVE_DIR_HINT),
                                         );
                                         if resp.changed() {
                                             let t = dir.trim().to_string();
@@ -1976,11 +1976,11 @@ impl App {
                                                 .then(|| std::path::PathBuf::from(&t));
                                         }
                                     });
-                                    if ui.button("Close (Esc)").clicked() {
+                                    if ui.button(ui_text::CLOSE_SETTINGS_BUTTON).clicked() {
                                         acts.push(UiAction::CloseSettings);
                                     }
                                     ui.separator();
-                                    ui.strong("Graphics");
+                                    ui.strong(ui_text::GRAPHICS_HEADER);
                                     // Resolution: applies live (winit
                                     // request_inner_size) + persists.
                                     let old_res = config
@@ -2008,7 +2008,7 @@ impl App {
                                     // Fullscreen: applies live + persists.
                                     let fs = ui.checkbox(
                                         &mut config.fullscreen,
-                                        "fullscreen (borderless)",
+                                        ui_text::FULLSCREEN_CHECK,
                                     );
                                     if fs.changed() {
                                         acts.push(UiAction::SetFullscreen(config.fullscreen));
@@ -2037,18 +2037,16 @@ impl App {
                                         };
                                     }
                                     ui.label(
-                                        egui::RichText::new(
-                                            "present mode takes effect after restart",
-                                        )
-                                        .weak()
-                                        .small(),
+                                        egui::RichText::new(ui_text::PRESENT_MODE_NOTE)
+                                            .weak()
+                                            .small(),
                                     );
                                     if let Some(p) = Config::path() {
                                         ui.label(
-                                            egui::RichText::new(format!(
-                                                "saved on change: {}",
-                                                p.display()
-                                            ))
+                                            egui::RichText::new(
+                                                ui_text::SAVED_ON_CHANGE
+                                                    .replace("{}", &p.display().to_string()),
+                                            )
                                             .weak()
                                             .small(),
                                         );
@@ -2187,7 +2185,7 @@ impl ApplicationHandler for App {
             let window = Arc::new(
                 event_loop.create_window(
                     winit::window::WindowAttributes::default()
-                        .with_title("orbiter-rs")
+                        .with_title(ui_text::WINDOW_TITLE)
                         .with_inner_size(winit::dpi::PhysicalSize::new(win_w, win_h)),
                 )?,
             );

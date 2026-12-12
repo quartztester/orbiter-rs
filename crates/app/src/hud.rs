@@ -80,10 +80,9 @@ pub struct Hud {
 
 /// Keybinding help line painted verbatim — must mirror `app::key_action`
 /// exactly (T36 rule: never show bindings the code does not implement).
-pub const KEY_HELP: &str = "T/G thr +/- | X cut | P/R/H pro/ret/hold | N ap cycle | B brake \
-                            | U undock | K dock debug | L lights | [ ] warp | F focus | F9 save \
-                            | WASD/arrows cam | wheel zoom \
-                            | drag orbit | Esc menu | Q quit";
+/// Value owned by [`crate::ui_text`] (issue #20 string table); re-exported
+/// here because the HUD overlay is its rendering site.
+pub const KEY_HELP: &str = crate::ui_text::KEY_HELP;
 
 /// Live flight telemetry for the focus vessel (T20; filled by
 /// `input::readout`, painted by [`Hud::lines`]).

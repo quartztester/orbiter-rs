@@ -246,35 +246,38 @@ pub fn confirm_selection(entries: &[MenuEntry], sel: Option<usize>) -> Option<&P
 /// Keybinding help rows, mirroring `app::key_action` + the app's own
 /// menu/Esc key handling EXACTLY (menu text must never invent bindings).
 /// `(keys, action)` pairs, painted verbatim in the Launchpad help table.
+/// Keys stay here (ids); action prose is owned by [`crate::ui_text`]
+/// (issue #20 string table).
 pub const KEYMAP: &[(&str, &str)] = &[
-    ("W/S, Up/Down", "camera pitch up/down"),
-    ("A/D, Left/Right", "camera yaw left/right"),
-    ("E", "camera zoom out"),
-    ("mouse wheel", "camera zoom in/out"),
-    ("mouse drag", "orbit camera"),
-    ("T / G", "throttle up / down"),
-    ("X", "engine cutoff"),
-    ("P / R / H", "prograde / retrograde / hold attitude"),
-    ("[ / ]", "warp slower / faster"),
-    ("F", "focus next vessel"),
-    ("F9", "save scenario"),
-    ("Esc", "menu overlay on/off (no-op at launchpad)"),
-    ("Q", "quit"),
+    ("W/S, Up/Down", crate::ui_text::CAM_PITCH_ACTION),
+    ("A/D, Left/Right", crate::ui_text::CAM_YAW_ACTION),
+    ("E", crate::ui_text::CAM_ZOOM_OUT_ACTION),
+    ("mouse wheel", crate::ui_text::CAM_ZOOM_WHEEL_ACTION),
+    ("mouse drag", crate::ui_text::CAM_ORBIT_ACTION),
+    ("T / G", crate::ui_text::THROTTLE_UP_DOWN),
+    ("X", crate::ui_text::ENGINE_CUTOFF_ACTION),
+    ("P / R / H", crate::ui_text::PRO_RET_HOLD_ACTION),
+    ("[ / ]", crate::ui_text::WARP_SLOWER_FASTER),
+    ("F", crate::ui_text::FOCUS_NEXT_ACTION),
+    ("F9", crate::ui_text::SAVE_SCENARIO_ACTION),
+    ("Esc", crate::ui_text::MENU_OVERLAY_ACTION),
+    ("Q", crate::ui_text::QUIT_ACTION),
 ];
 
 /// T45 (issue #1) default gamepad bindings, mirroring
 /// `pad_registry::{axis_role, button_action}` EXACTLY (display text must
 /// never invent bindings; tests/gamepad.rs pins the parity). Pad ids
 /// follow the XInput-style 1-based order documented in `pad_registry`.
+/// Keys stay here (ids); action prose is owned by [`crate::ui_text`].
 pub const PADMAP: &[(&str, &str)] = &[
-    ("left stick X", "roll thrusters"),
-    ("left stick Y", "pitch thrusters"),
-    ("right stick X", "yaw thrusters"),
-    ("right stick Y", "throttle up/down (analog)"),
-    ("LT / RT", "throttle up / down"),
-    ("A", "cycle autopilot (= N)"),
-    ("B", "engine cutoff (= X)"),
-    ("X", "prograde attitude (= P)"),
-    ("Y", "parking brake (= B)"),
-    ("Start", "menu overlay (= Esc)"),
+    ("left stick X", crate::ui_text::PAD_ROLL_ACTION),
+    ("left stick Y", crate::ui_text::PAD_PITCH_ACTION),
+    ("right stick X", crate::ui_text::PAD_YAW_ACTION),
+    ("right stick Y", crate::ui_text::PAD_THROTTLE_ANALOG_ACTION),
+    ("LT / RT", crate::ui_text::THROTTLE_UP_DOWN),
+    ("A", crate::ui_text::PAD_AP_CYCLE_ACTION),
+    ("B", crate::ui_text::PAD_CUTOFF_ACTION),
+    ("X", crate::ui_text::PAD_PROGRADE_ACTION),
+    ("Y", crate::ui_text::PAD_BRAKE_ACTION),
+    ("Start", crate::ui_text::PAD_MENU_ACTION),
 ];
