@@ -191,6 +191,12 @@ pub fn key_action(key: &PhysicalKey) -> Option<KeyAction> {
         // physics does not implement).
         KeyCode::KeyN => KeyAction::ApCycle,
         KeyCode::KeyB => KeyAction::BrakeToggle,
+        // T44 (issue #5): U undocks the focus vessel (upstream default is
+        // Ctrl+D, Keymap.cpp:184 — D is camera yaw here); K toggles the
+        // docking debug draw (hardpoint frames + capture cones, the
+        // diagnostic intent of upstream PR 743).
+        KeyCode::KeyU => KeyAction::UndockFocus,
+        KeyCode::KeyK => KeyAction::DockDebugToggle,
         // T27: F9 saves the live sim to a .scn (F1..F8/F10.. unbound)
         KeyCode::F9 => KeyAction::Save,
         // quit: q (T36: Escape is the menu key, handled by the app state
@@ -660,6 +666,35 @@ pub struct Scene {
     sims: Vec<(String, physics::VesselSim)>,
     /// Index into `hud.summary.vessels` of the focused vessel.
     focus_idx: Option<usize>,
+    /// T44 (issue #5): K-toggle — draw hardpoint frames + capture cones
+    /// for undocked vessels (diagnostic intent of upstream PR 743).
+    debug_dock: bool,
+    /// T44: uploaded debug meshes (node sphere, axis + cone cones); built
+    /// lazily on first toggle so the K-off path uploads nothing.
+    debug_meshes: Option<DebugDockMeshes>,
+    /// T44: last emitted capture-reject (HUD one-shot: repaint only when
+    /// pair-or-reason changes).
+    last_dock_reject: Option<(String, String, physics::RejectReason)>,
+}
+
+/// T44: GPU meshes for the docking debug draw (see [`Scene::debug_dock`]).
+struct DebugDockMeshes {
+    node: renderer::GpuMesh,
+    axis: renderer::GpuMesh,
+    cone: renderer::GpuMesh,
+}
+
+/// T44: sim index of the focused vessel (the same `focus_idx -> name ->
+/// sims` resolution the ApCycle/Undock command paths repeat).
+fn focus_sim_index(scene: &Scene) -> Option<usize> {
+    scene.focus_idx.and_then(|i| {
+        scene
+            .hud
+            .summary
+            .vessels
+            .get(i)
+            .and_then(|n| scene.sims.iter().position(|(s, _)| s == n))
+    })
 }
 
 /// Startup camera for `target`: the `render --cam earth` 800 km limb framing
@@ -838,11 +873,15 @@ pub fn build_scene(
                 let v = scenario.vessels.iter().find(|x| x.name == vname)?;
                 let base = physics::bridge::primary_body(v, focus_body.as_deref());
                 let body = eph.system.lookup(base)?;
-                let sim = physics::VesselSim::orbital(
+                let mut sim = physics::VesselSim::orbital(
                     physics::VesselConfig::default(),
                     physics::Primary::from_body(body),
                     st,
                 );
+                // T44: class docking ports (DG's nose port is upstream
+                // geometry, DeltaGlider.cpp:1023; others one origin port).
+                sim.hardpoints =
+                    physics::hardpoints_for_class(v.class_name.as_deref().unwrap_or(&v.name));
                 Some((vname, sim))
             })
             .collect();
@@ -870,6 +909,9 @@ pub fn build_scene(
         controls: Controls::default(),
         sims,
         focus_idx,
+        debug_dock: false,
+        debug_meshes: None,
+        last_dock_reject: None,
     })
 }
 
@@ -1268,6 +1310,19 @@ impl App {
                     Err(e) => eprintln!("error: save: {e}"),
                 }
             }
+            controls::Command::DockDebug => scene.debug_dock = !scene.debug_dock,
+            controls::Command::Undock => {
+                if let Some(i) = focus_sim_index(scene) {
+                    let name = scene.sims[i].0.clone();
+                    if scene.sims[i].1.is_docked() {
+                        scene.sims[i].1.undock();
+                        scene.hud.notice = Some(format!("DOCK {name} undocked (U)"));
+                        scene.last_dock_reject = None;
+                    } else {
+                        scene.hud.notice = Some(format!("DOCK {name} is not docked"));
+                    }
+                }
+            }
             controls::Command::Quit | controls::Command::None => (),
         }
     }
@@ -1341,6 +1396,50 @@ impl App {
                     sim.step(dt_sim / n_sub as f64);
                 }
             }
+            // T44: docked children re-derive from their (now stepped)
+            // partner every frame — the coupling contract of `DockLink`
+            // (upstream SuperVessel component derivation,
+            // SuperVessel.cpp:942-948; pre-T44 the app could never have a
+            // mid-run dock because none existed mid-run).
+            for c in 0..scene.sims.len() {
+                let Some(partner) = scene.sims[c].1.dock.as_ref().map(|d| d.partner.clone()) else {
+                    continue;
+                };
+                let Some(p) = scene.sims.iter().position(|(n, _)| *n == partner) else {
+                    continue;
+                };
+                if p == c {
+                    continue;
+                }
+                let psim = scene.sims[p].1.clone();
+                scene.sims[c].1.apply_dock(&psim);
+            }
+            // T44 (issue #5): collider-free capture scan, focus-anchored
+            // (upstream scans one vessel per frame, Vessel.cpp:7171-7210).
+            // On Capture the focus vessel enters the SAME T30 dock_to
+            // rigid path — no second rigidity mechanism.
+            if let Some(f) = focus_sim_index(scene) {
+                match physics::scan_dock_capture(&mut scene.sims, f) {
+                    Some(physics::DockEvent::Captured { child, parent }) => {
+                        scene.hud.notice = Some(format!("DOCK {child} captured {parent}"));
+                        scene.last_dock_reject = None;
+                    }
+                    Some(physics::DockEvent::Rejected {
+                        child,
+                        parent,
+                        reason,
+                    }) => {
+                        // one-shot: repaint only when pair/reason changes
+                        let now = (child.clone(), parent.clone(), reason);
+                        if scene.last_dock_reject.as_ref() != Some(&now) {
+                            scene.hud.notice =
+                                Some(format!("DOCK {child}->{parent} reject: {reason:?}"));
+                            scene.last_dock_reject = Some(now);
+                        }
+                    }
+                    None => (),
+                }
+            }
             scene.mjd = obcore::Mjd(scene.mjd.0 + dt_sim / 86400.0);
             // HUD telemetry from the stepped focus sim (bridge-seeded states).
             scene.hud.warp = scene.controls.warp;
@@ -1392,6 +1491,61 @@ impl App {
             // to draw (they ride the planet like landed vessels do).
             let placed = renderer::ksc_scenery(&scene.eph, &scene.mjd);
             items.extend(renderer::scenery_items(&scene.scenery, &placed, &view));
+            // T44 (issue #5, K): docking debug draw — hardpoint node,
+            // axis pointer and capture cone per undocked port. The
+            // collider-free analogue of upstream PR 743's collider debug
+            // visuals: it draws the geometry the capture gate actually
+            // evaluates (`physics::dockcap::capture_check`).
+            if scene.debug_dock {
+                if scene.debug_meshes.is_none() {
+                    scene.debug_meshes = Some(DebugDockMeshes {
+                        node: renderer.upload_mesh(&renderer::uv_sphere(8, 12)),
+                        axis: renderer
+                            .upload_mesh(&renderer::dockdebug::cone_mesh(2f64.to_radians(), 10)),
+                        cone: renderer.upload_mesh(&renderer::dockdebug::cone_mesh(
+                            physics::HardpointGeom::default().cone_half_angle,
+                            16,
+                        )),
+                    });
+                }
+                let geom = physics::HardpointGeom::default();
+                let fb = physics::bridge::focus_body(&scene.scenario);
+                let mut ports: Vec<renderer::dockdebug::DockPortDebug> = Vec::new();
+                for (nm, sim) in scene.sims.iter() {
+                    if sim.is_docked() || sim.hardpoints.is_empty() {
+                        continue;
+                    }
+                    let Some(v) = scene.scenario.vessels.iter().find(|x| &x.name == nm) else {
+                        continue;
+                    };
+                    let base = physics::bridge::primary_body(v, fb.as_deref());
+                    let Some(wpos) =
+                        renderer::vessel_ecliptic_pos(&scene.eph, &scene.mjd, base, &sim.state.pos)
+                    else {
+                        continue;
+                    };
+                    let obliq = scene.eph.body(base).map(|b| b.obliquity).unwrap_or(0.0);
+                    let rot = obcore::Mat3::rotation_x(obliq) * sim.att().to_mat3();
+                    let w = physics::WorldHardpoint::from_body(rot, wpos, &sim.hardpoints[0]);
+                    ports.push(renderer::dockdebug::DockPortDebug {
+                        pos: w.pos,
+                        rot,
+                        dir: w.dir,
+                        capture_radius: geom.capture_radius,
+                        cone_half_angle: geom.cone_half_angle,
+                    });
+                }
+                if let Some(m) = &scene.debug_meshes {
+                    items.extend(renderer::dockdebug::dock_debug_items(
+                        &m.node,
+                        &m.axis,
+                        &m.cone,
+                        &ports,
+                        &view,
+                        h.max(1),
+                    ));
+                }
+            }
             frame_view = Some(view);
         }
 

@@ -68,12 +68,17 @@ pub struct Hud {
     /// from `VesselSim::primary` — bridge-seeded from the planetary
     /// registry). None = no vessel / unbound state.
     pub orbit: Option<physics::orbital::OrbitalElements>,
+    /// T44 (issue #5): one-shot status line (docking capture/reject/
+    /// undock events). `None` = line omitted; the app replaces it only on
+    /// event transitions, so a steady reject does not spam.
+    pub notice: Option<String>,
 }
 
 /// Keybinding help line painted verbatim — must mirror `app::key_action`
 /// exactly (T36 rule: never show bindings the code does not implement).
 pub const KEY_HELP: &str = "T/G thr +/- | X cut | P/R/H pro/ret/hold | N ap cycle | B brake \
-                            | [ ] warp | F focus | F9 save | WASD/arrows cam | wheel zoom \
+                            | U undock | K dock debug | [ ] warp | F focus | F9 save \
+                            | WASD/arrows cam | wheel zoom \
                             | drag orbit | Esc menu | Q quit";
 
 /// Live flight telemetry for the focus vessel (T20; filled by
@@ -107,6 +112,7 @@ impl Hud {
             flight: None,
             ap: None,
             orbit: None,
+            notice: None,
         }
     }
 
@@ -160,6 +166,11 @@ impl Hud {
                 o.periapsis_alt / 1.0e3,
                 o.eccentricity
             ));
+        }
+        // T44: one-shot docking status (capture / reject reason / undock),
+        // appended last so the pinned lines[0..3] keep their indices.
+        if let Some(n) = &self.notice {
+            v.push(n.clone());
         }
         v.push(KEY_HELP.to_string());
         v

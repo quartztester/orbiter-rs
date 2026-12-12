@@ -299,6 +299,94 @@ pub struct DockLink {
     pub q_off: Quat,
 }
 
+/// T44 (issue #5): post-undock recapture lockout [s]. Upstream only runs
+/// the docking scan while `td.SimT1 > undock_t+1.0`
+/// (`Vessel.cpp:7164`; `undock_t` initialised to -1000, `Vessel.cpp:304`).
+pub const UNDOCK_LOCKOUT_S: f64 = 1.0;
+
+/// Outcome of one frame's capture scan (app: HUD one-shot + save note).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DockEvent {
+    /// `child` captured onto `parent` — the scan already snapped the
+    /// alignment and entered the existing T30 `dock_to` rigid link.
+    Captured { child: String, parent: String },
+    /// The focus/port partner pair failed a gate this frame (HUD one-shot
+    /// reason line; the pure gate is [`crate::dockcap::capture_check`]).
+    Rejected {
+        child: String,
+        parent: String,
+        reason: crate::dockcap::RejectReason,
+    },
+}
+
+/// One frame of the T44 live capture scan, focus-anchored like the
+/// upstream per-vessel scan (`Vessel.cpp:7164-7210` checks one vessel
+/// against one scanned partner per frame; here: the focus vessel against
+/// every other undocked sim, first Capture wins).
+///
+/// The focus vessel is the CAPTURING (child) side: on `Capture` its state
+/// is snapped onto the partner port ([`VesselSim::snap_align_to`]) and the
+/// pair enters the existing [`VesselSim::dock_to`] rigid coupling — no
+/// second rigidity mechanism. Ports are index 0 on both sides (v0, one
+/// port per vessel). Returns the last decision that changed state
+/// (`Some`), or `None` when nothing happened this frame.
+pub fn scan_dock_capture(sims: &mut [(String, VesselSim)], focus: usize) -> Option<DockEvent> {
+    use crate::dockcap::{capture_check, HardpointGeom, WorldHardpoint};
+    let focus_hp = |s: &VesselSim| {
+        let hp = s.hardpoints.first()?;
+        Some(WorldHardpoint::from_body(
+            s.att().to_mat3(),
+            s.state.pos,
+            hp,
+        ))
+    };
+    let (name_f, fs) = sims.get(focus)?;
+    if fs.is_docked() || fs.t < fs.undock_t + UNDOCK_LOCKOUT_S {
+        return None;
+    }
+    let (own, rel_vel, name_f) = (focus_hp(fs)?, fs.state.vel, name_f.clone());
+    let geom = HardpointGeom::default();
+    let mut event = None;
+    // Index loop: the Capture arm mutates `sims`, so no iterator may be
+    // alive across it.
+    for j in 0..sims.len() {
+        if j == focus || sims[j].1.is_docked() || sims[j].1.hardpoints.is_empty() {
+            continue;
+        }
+        let name_p = sims[j].0.clone();
+        let ps = &sims[j].1;
+        let Some(partner) = focus_hp(ps) else {
+            continue;
+        };
+        let rel = rel_vel - ps.state.vel;
+        use crate::dockcap::DockDecision;
+        match capture_check(&own, &partner, rel, &geom) {
+            DockDecision::Capture => {
+                // Borrow dance: the partner state is copied, then the
+                // focus sim snaps + docks (focus is the child, docks to
+                // the scanned partner — upstream `Dock(v, j, k)` from the
+                // scanning vessel, Vessel.cpp:7207).
+                let parent = sims[j].1.clone();
+                let c = &mut sims[focus].1;
+                c.snap_align_to(&parent, 0, 0);
+                c.dock_to(&parent, &name_p, "0", "0");
+                return Some(DockEvent::Captured {
+                    child: name_f.clone(),
+                    parent: name_p,
+                });
+            }
+            DockDecision::Reject(r) => {
+                event = Some(DockEvent::Rejected {
+                    child: name_f.clone(),
+                    parent: name_p,
+                    reason: r,
+                });
+            }
+        }
+    }
+    event
+}
+
 /// Central-body parameters needed by the point-mass model.
 #[derive(Clone, Copy, Debug)]
 pub struct Primary {
@@ -476,6 +564,15 @@ pub struct VesselSim {
     /// derived from the partner every step and its own thrust/attitude
     /// controls are ignored (v0 limit, logged not panicked).
     pub dock: Option<DockLink>,
+    /// T44 (issue #5): this vessel's docking ports (body frame). Default:
+    /// one origin port on nose +Z; classes with a documented upstream port
+    /// (DG) get it from [`crate::dockcap::hardpoints_for_class`].
+    pub hardpoints: Vec<crate::dockcap::Hardpoint>,
+    /// T44: sim time of the last `undock()` [s]. Mirrors upstream's
+    /// 1-second post-undock recapture lockout
+    /// (`td.SimT1 > undock_t+1.0`, `Vessel.cpp:7164`): capture scans skip
+    /// the pair until `t > undock_t + UNDOCK_LOCKOUT_S`.
+    pub undock_t: f64,
     /// T43 autopilot (issue #3 parity): DG AP mode set with corrected
     /// anti-oscillation laws — see [`crate::autopilot`].
     pub ap: crate::autopilot::Autopilot,
@@ -514,6 +611,8 @@ impl VesselSim {
             rcs_empty: false,
             atm: None,
             dock: None,
+            hardpoints: crate::dockcap::hardpoints_for_class(""),
+            undock_t: f64::MIN,
             ap: crate::autopilot::Autopilot::default(),
             parking_brake: false,
             throttle: 1.0,
@@ -585,10 +684,49 @@ impl VesselSim {
     }
 
     /// Break the dock link: `docked` becomes false and the state last
-    /// derived from the partner becomes this vessel's free state (it is left
-    /// untouched, so the next `step` integrates it from there).
+    /// derived from the partner becomes this vessel's free state (it is
+    /// left untouched, so the next `step` integrates it from there).
+    /// Arms the T44 recapture lockout (upstream `undock_t`, the
+    /// `td.SimT1 > undock_t+1.0` guard in the docking scan,
+    /// `Vessel.cpp:7164`).
     pub fn undock(&mut self) {
         self.dock = None;
+        self.undock_t = self.t;
+    }
+
+    /// T44 capture alignment: snap this vessel onto the partner's port
+    /// `pi` with its own port `oi` — port frames coincident, capture axes
+    /// anti-parallel, velocity matched. Mirrors upstream `Vessel::Dock`
+    /// mode 1/2 ("drag vessel to target position", `Vessel.cpp:2814-2831`)
+    /// and mode 3's port snap (`Vessel.cpp:2806-2812`). Call immediately
+    /// before [`VesselSim::dock_to`] so the T30 rigid link captures the
+    /// aligned geometry (port offsets then carry the mated offset, exactly
+    /// as upstream's SuperVessel does).
+    pub fn snap_align_to(&mut self, partner: &VesselSim, oi: usize, pi: usize) {
+        let (Some(hp_o), Some(hp_p)) = (
+            self.hardpoints.get(oi).copied(),
+            partner.hardpoints.get(pi).copied(),
+        ) else {
+            return;
+        };
+        let rp = partner.state;
+        let rp_mat = partner.att().to_mat3();
+        // mate frame in the world: partner port basis, capture axis
+        // flipped (the mated own-port axis points INTO the partner port).
+        let p_basis = crate::dockcap::port_basis(hp_p.dir, hp_p.rot);
+        // proper rotation flipping the port Z (det = +1, X held)
+        let flip = Mat3::new([1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]);
+        let target_world = rp_mat * p_basis * flip;
+        let own_basis = crate::dockcap::port_basis(hp_o.dir, hp_o.rot);
+        // own body→world: R = target_world * own_port→own_body
+        let r_new = target_world * own_basis.transpose();
+        let partner_port_world = rp.pos + rp_mat * hp_p.offset;
+        self.state.pos = partner_port_world - r_new * hp_o.offset;
+        self.state.quat = Some(quat_from_rot(r_new).normalized());
+        // co-velocity at the shared port (upstream RPlace to the target
+        // velocity, Vessel.cpp:2823)
+        self.state.vel = rp.vel;
+        self.omega = partner.omega;
     }
 
     /// True while rigidly docked to a partner.

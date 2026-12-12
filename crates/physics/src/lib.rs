@@ -36,6 +36,7 @@
 pub mod autopilot;
 pub mod bridge;
 pub mod clock;
+pub mod dockcap;
 pub mod kepler;
 pub mod newton;
 pub mod orbital;
@@ -45,8 +46,13 @@ pub mod vessel;
 pub use autopilot::{cycle_ap, toggle_ap, ApKind, ApMode, Autopilot};
 pub use bridge::initial_states;
 pub use clock::SimTime;
+pub use dockcap::{
+    capture_check, hardpoints_for_class, DockDecision, Hardpoint, HardpointGeom, RejectReason,
+    WorldHardpoint,
+};
 pub use orbital::{kepler_elements, OrbitalElements};
 pub use persist::{from_scn_text, to_scn_text};
 pub use vessel::{
-    AttitudeMode, BurnDir, DockLink, NavMode, Primary, RcsInput, VesselConfig, VesselSim,
+    scan_dock_capture, AttitudeMode, BurnDir, DockEvent, DockLink, NavMode, Primary, RcsInput,
+    VesselConfig, VesselSim, UNDOCK_LOCKOUT_S,
 };

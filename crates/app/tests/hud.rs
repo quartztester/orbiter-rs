@@ -219,3 +219,21 @@ fn ap_readout_line() {
         "KEY_HELP must list the new keys"
     );
 }
+
+/// T44 (issue #5): the one-shot docking notice is appended last-but-one
+/// (before KEY_HELP) only when set, so pinned lines[0..3] never shift.
+#[test]
+fn t44_notice_line_placement() {
+    let sc = scn::parse_file(fixture("upstream_iss.scn")).unwrap();
+    let eph = ephem::Ephemeris::new();
+    let mut h = Hud::new(hud::summarize("iss", &sc, &eph));
+    let base = h.lines();
+    h.notice = Some("DOCK STS-101->ISS reject: Misaligned".into());
+    let with = h.lines();
+    assert_eq!(with.len(), base.len() + 1);
+    assert_eq!(with[with.len() - 2], "DOCK STS-101->ISS reject: Misaligned");
+    assert!(
+        with.last().unwrap().contains("K dock debug"),
+        "KEY_HELP must list the T44 keys"
+    );
+}

@@ -48,6 +48,13 @@ pub enum KeyAction {
     BrakeToggle,
     /// T27: persist the live sim to a `.scn` (F9).
     Save,
+    /// T44 (issue #5): toggle the docking debug draw (hardpoint frames +
+    /// capture cones) — the diagnostic stand-in for upstream PR 743's
+    /// collider visuals (`K`).
+    DockDebugToggle,
+    /// T44: undock the focus vessel (`U`; upstream default is Ctrl+D,
+    /// Keymap.cpp:184 — D is the camera yaw key here, so U).
+    UndockFocus,
     Quit,
 }
 
@@ -92,6 +99,10 @@ pub enum Effect {
     BrakeToggle,
     /// F9: save the live scenario (T27).
     Save,
+    /// K: toggle the docking debug draw (T44).
+    DockDebug,
+    /// U: undock the focus vessel (T44).
+    Undock,
     /// q/ESC: leave the event loop.
     Quit,
     /// Everything the orbit/fly camera consumes, verbatim.
@@ -131,6 +142,8 @@ pub fn classify(ev: &Event) -> Option<Effect> {
             KeyAction::ApCycle => Effect::ApCycle,
             KeyAction::BrakeToggle => Effect::BrakeToggle,
             KeyAction::Save => Effect::Save,
+            KeyAction::DockDebugToggle => Effect::DockDebug,
+            KeyAction::UndockFocus => Effect::Undock,
             KeyAction::Quit => Effect::Quit,
         },
         Event::MouseDelta { dx, dy } => Effect::Camera(camera::InputEvent::MouseDelta { dx, dy }),
@@ -155,6 +168,10 @@ pub enum Command {
     BrakeToggle,
     /// Write the live sim to a `.scn` (F9, T27).
     Save,
+    /// Toggle the docking debug draw (T44, K).
+    DockDebug,
+    /// Undock the focused vessel (T44, U).
+    Undock,
     /// Exit the event loop.
     Quit,
 }
@@ -201,6 +218,8 @@ impl Controls {
             Some(Effect::ApCycle) => Command::ApCycle,
             Some(Effect::BrakeToggle) => Command::BrakeToggle,
             Some(Effect::Save) => Command::Save,
+            Some(Effect::DockDebug) => Command::DockDebug,
+            Some(Effect::Undock) => Command::Undock,
             Some(Effect::Quit) => Command::Quit,
         }
     }

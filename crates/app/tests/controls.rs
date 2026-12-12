@@ -46,6 +46,9 @@ fn binding_table_maps_keys_to_effects_and_unknown_keys_noop() {
         (KeyCode::BracketLeft, KeyAction::WarpSlower),
         (KeyCode::BracketRight, KeyAction::WarpFaster),
         (KeyCode::KeyF, KeyAction::FocusNext),
+        // T44: undock + docking debug draw
+        (KeyCode::KeyU, KeyAction::UndockFocus),
+        (KeyCode::KeyK, KeyAction::DockDebugToggle),
         (KeyCode::F9, KeyAction::Save),
         (KeyCode::KeyQ, KeyAction::Quit),
         // T36: Escape is no longer a Quit key — it opens/closes the overlay
@@ -84,6 +87,8 @@ fn classify_maps_events_to_effects() {
         (WarpFaster, Effect::Warp(2.0)),
         (FocusNext, Effect::Focus),
         (Save, Effect::Save),
+        (DockDebugToggle, Effect::DockDebug),
+        (UndockFocus, Effect::Undock),
         (Quit, Effect::Quit),
         (YawLeft, Effect::Camera(InputEvent::KeyPress(Key::YawLeft))),
         (
