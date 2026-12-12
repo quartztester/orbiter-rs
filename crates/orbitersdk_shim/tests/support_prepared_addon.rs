@@ -18,6 +18,13 @@ pub fn prepared_addon() -> Option<PathBuf> {
     if so.exists() {
         return Some(so);
     }
+    // The .so build script is g++/bash-flavored; MSVC's c++ passes the
+    // version probe but chokes on -fPIC/-shared. Windows build glue lands
+    // with the addon-milestone Windows work — until then, honest skip.
+    if !cfg!(unix) {
+        eprintln!("SKIP: addon build path is unix-only (no Windows build glue yet)");
+        return None;
+    }
     let cxx = std::env::var("CXX").unwrap_or_else(|_| "c++".into());
     if Command::new(&cxx).arg("--version").output().is_err() {
         eprintln!(
