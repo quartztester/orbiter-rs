@@ -3,6 +3,13 @@
 //! renderer — wgpu render layer: upload `msh::Mesh` to the GPU, shade it with
 //! a single directional light + ambient, render offscreen, read back RGBA and
 //! save PNG. Designed for headless CI (Vulkan backend; lavapipe works).
+//!
+//! Transparency policy (issue #7): opaque items draw first in the caller's
+//! order on the depth-writing pipeline; all `DrawItem::transparent` items
+//! then draw through the single alpha-blend pipeline variant, which depth-
+//! TESTS but never depth-WRITES (`make_core`), back-to-front by view-space
+//! depth with a stable sort (caller order on ties) in [`Renderer::encode_items`]
+//! — the same assembly serves the on-screen and offscreen paths.
 
 #![forbid(unsafe_code)]
 
