@@ -868,6 +868,10 @@ int VESSEL4::InsertMesh(const char *fname, int, const VECTOR3 *)
 }
 void VESSEL4::SetEnableFocus(bool) { warn_once("SetEnableFocus"); }
 
+// T67: this whole T65 free-function block is declared extern "C" in
+// Orbitersdk.h — definitions must match linkage or TUs that call them get
+// undefined-symbol link errors against the C++-mangled definitions here.
+extern "C" {
 double oapiGetSimStep(void) { warn_once("oapiGetSimStep"); return 0.0; }
 double oapiTime2MJD(double) { warn_once("oapiTime2MJD"); return 0.0; }
 OBJHANDLE oapiGetObjectByName(const char *)
@@ -891,7 +895,7 @@ OBJHANDLE oapiGetGbodyByIndex(unsigned int)
     return NULL;
 }
 void oapiSetFocusObject(OBJHANDLE) { warn_once("oapiSetFocusObject"); }
-void oapiDeleteVessel(OBJHANDLE) { warn_once("oapiDeleteVessel"); }
+extern "C" void oapiDeleteVessel(OBJHANDLE) { warn_once("oapiDeleteVessel"); }
 void oapiCameraSetCockpitDir(double, double)
 {
     warn_once("oapiCameraSetCockpitDir");
@@ -902,6 +906,7 @@ void SetAttachmentParams(ATTACHMENTHANDLE, VECTOR3 &, VECTOR3 &, VECTOR3 &)
 {
     warn_once("SetAttachmentParams");
 }
+} // extern "C" (T65 free-function block, T67 linkage fix)
 void VESSEL4::SetTouchdownPoints(const TOUCHDOWNVTX *, int, int)
 {
     warn_once("SetTouchdownPoints");
@@ -922,6 +927,105 @@ void VESSEL4::clbkLoadStateEx(FILEHANDLE, void *) {}
 void VESSEL4::clbkSaveState(FILEHANDLE) {}
 int VESSEL4::clbkConsumeBufferedKey(int, bool, char *) { return 0; }
 bool VESSEL4::clbkLoadVC(int) { return true; }
+
+// ---- T67 classic surface (SSV SRB/OTS/IUS_SRM1 walls) ----
+void VESSEL4::clbkPreStep(double, double, double) {}
+void VESSEL4::clbkPostCreation() {}
+void VESSEL4::clbkVisualCreated(VISHANDLE, int) {}
+void VESSEL4::clbkVisualDestroyed(VISHANDLE, int) {}
+int VESSEL4::clbkConsumeBufferedKey(DWORD, bool, char *) { return 0; }
+// Null-object emitter: SRB derefs the AddPointLight result unconditionally
+// (SRBLight->Activate(false)); returning NULL would crash at clbkSetClassCaps.
+static LightEmitter g_null_light;
+void LightEmitter::Activate(bool) { warn_once("LightEmitter::Activate"); }
+DEVMESHHANDLE VESSEL4::GetDevMesh(VISHANDLE, unsigned int)
+{
+    warn_once("GetDevMesh");
+    return NULL; // SRB: NULL => SetTexture/SetMeshGroup early-return
+}
+LightEmitter *VESSEL4::AddPointLight(const VECTOR3 &, double, double, double,
+                                     double, const COLOUR4 &, const COLOUR4 &,
+                                     const COLOUR4 &)
+{
+    warn_once("AddPointLight");
+    return &g_null_light;
+}
+ATTACHMENTHANDLE VESSEL4::CreateAttachment(bool, const VECTOR3 &,
+                                           const VECTOR3 &, const VECTOR3 &,
+                                           const std::string &)
+{
+    warn_once("CreateAttachment");
+    return NULL;
+}
+double VESSEL4::GetAltitude() const
+{
+    warn_once("GetAltitude");
+    return 0.0;
+}
+void VESSEL4::SetCW(double, double, double, double) { warn_once("SetCW"); }
+int VESSEL4::CreateThruster(const VECTOR3 &, const VECTOR3 &, double,
+                            PROPELLANT_HANDLE, double, double)
+{
+    warn_once("CreateThruster(isp0,isp1)");
+    return -1;
+}
+void VESSEL4::SetRotDrag(const VECTOR3 &) { warn_once("SetRotDrag"); }
+void VESSEL4::SetPMI(const VECTOR3 &) { warn_once("SetPMI"); }
+void VESSEL4::SetCrossSections(const VECTOR3 &) { warn_once("SetCrossSections"); }
+void VESSEL4::SetLiftCoeffFunc(LIFTFUNCTION, void *)
+{
+    warn_once("SetLiftCoeffFunc");
+}
+void VESSEL4::AddExhaust(THRUSTER_HANDLE, double, double, double, SURFHANDLE)
+{
+    warn_once("AddExhaust(2010)");
+}
+void VESSEL4::AddExhaustStream(THRUSTER_HANDLE, const PARTICLESTREAMSPEC *)
+{
+    warn_once("AddExhaustStream");
+}
+extern "C" {
+SURFHANDLE oapiLoadTexture(const char *)
+{
+    warn_once("oapiLoadTexture");
+    return NULL;
+}
+SURFHANDLE oapiCreateTexture(void *, int, int, const char *)
+{
+    warn_once("oapiCreateTexture");
+    return NULL;
+}
+void oapiReleaseTexture(SURFHANDLE) { warn_once("oapiReleaseTexture"); }
+SURFHANDLE oapiRegisterParticleTexture(const char *)
+{
+    warn_once("oapiRegisterParticleTexture");
+    return NULL;
+}
+SURFHANDLE oapiGetTextureHandle(void *, int)
+{
+    warn_once("oapiGetTextureHandle");
+    return NULL;
+}
+bool oapiSetTexture(DEVMESHHANDLE, unsigned int, SURFHANDLE)
+{
+    warn_once("oapiSetTexture");
+    return false;
+}
+void oapiEditMeshGroup(DEVMESHHANDLE, unsigned int, GROUPEDITSPEC *)
+{
+    warn_once("oapiEditMeshGroup");
+}
+bool oapiReadItem_bool(FILEHANDLE, const char *, bool &)
+{
+    warn_once("oapiReadItem_bool");
+    return false;
+}
+double oapiRand(void)
+{
+    warn_once("oapiRand");
+    return 0.0;
+}
+} // extern "C"
 
 extern "C" {
 double oapiGetInducedDrag(double, double, double)

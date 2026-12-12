@@ -29,6 +29,18 @@ typedef unsigned int UINT;
 #endif
 
 struct MGROUP_TRANSFORM {
+    int mesh;
+    const UINT *grps;
+    int ngrps;
+    /* T67: 3-arg ctor — SSV builds bare transforms for position lists
+     * (Atlantis: MGROUP_TRANSFORM(LOCALVERTEXLIST, MAKEGROUPARRAY(v), n));
+     * data-holder pattern as elsewhere. */
+    MGROUP_TRANSFORM(int mesh_, const UINT *grps_, int n)
+        : mesh(mesh_), grps(grps_), ngrps(n)
+    {
+    }
+    MGROUP_TRANSFORM() : mesh(0), grps(NULL), ngrps(0) {} // T67: SSV holds
+                                                          // members by value
     virtual ~MGROUP_TRANSFORM() {}
 };
 

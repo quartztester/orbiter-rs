@@ -64,6 +64,10 @@ typedef void *CTRLSURFHANDLE;    /* control surface (animation-linked) */
 typedef VESSEL4 VESSEL2;         /* Orbiter 2005-era vessel base name
                                   * (Pylon); same collapsed v0 class */
 typedef void *SURFHANDLE;        /* texture/surface registration handle */
+/* T67: 2010 device-mesh handle. Upstream aliases oapi::Mesh*; the shim's
+ * mesh model is the DeclMESH name-handle, so alias that (SRB/SLC6 pass
+ * these to oapiSetTexture/oapiEditMeshGroup, never touch geometry). */
+typedef DeclMESH *DEVMESHHANDLE;
 
 /* classic CreateAirfoil3 lift-data callback (HR1 hlift/vlift; classic
  * signature: (vessel, aoa/beta, mach, reynolds, ctx, cl, cm, cd)) */
@@ -108,26 +112,91 @@ struct TOUCHDOWNVTX {
     float size, rsize, sstatic, sdynamic;
 };
 
-/* classic particle stream spec (AddParticleStream payload). Field names/
+/* classic colour records (VesselAPI.h; PARTICLESTREAMSPEC + light specs
+ * carry them, T67) */
+struct COLOUR4 {
+    float r, g, b, a;
+};
+struct COLOUR3 {
+    float r, g, b;
+};
+
+/* classic particle-stream spec (AddParticleStream payload). Field names/
  * order follow upstream; v0 stores nothing (warn-stub), the record is
  * accepted as-is so brace-init addon code compiles unchanged. */
 struct PARTICLESTREAMSPEC {
     enum TYPE { DIFFUSE, EMISSIVE };
-    enum LVL_MODEL { CONST, LIN, SQU, INV, SQRT, LVL_PSQRT, LVL_PSLIN,
-                     LVL_EXP };
-    enum ATM_MODEL { NONE, LIN_P, LIN_ATM, EXP_P, EXP_ATM, PLOG, ATM_PLOG,
-                     ATM_PLIN, ATM_PEXP };
-    int type;
+    /* upstream 2010 enumerator spellings (LVL_/ATM_ prefixed; SSV refers
+     * to PARTICLESTREAMSPEC::LVL_PSQRT, ::ATM_PLOG, ::LVL_FLAT, ::ATM_FLAT
+     * as qualified enum values, so the names are the full tokens) */
+    enum LEVELMODEL { LVL_CONST, LVL_LIN, LVL_SQU, LVL_INV, LVL_SQRT,
+                      LVL_PSQRT, LVL_PSLIN, LVL_EXP, LVL_FLAT };
+    enum ATMMODELMODEL { ATM_NONE, ATM_LIN_P, ATM_LIN_ATM, ATM_EXP_P,
+                         ATM_EXP_ATM, ATM_PLOG, ATM_ATM_PLOG, ATM_ATM_PLIN,
+                         ATM_PEXP, ATM_EXP_DIST, ATM_EXP_ALT, ATM_FLAT,
+                         ATM_CLOUD };
+    /* T67: classic 2010 field order. SRB/OV brace-init positionally, so
+     * order/count are load-bearing (verified against SSV SRB.cpp inits):
+     * level/atm models sit AFTER 8 state fields, right before their ext
+     * pairs, and the three COLOUR4 records come last. */
+    int levelmodel;
     double maxage;
     int numpart;
-    double maxemit;
-    double emitrate;
+    double maxemit, emitrate;
     int numemit;
-    int lvlmodel;
-    int atmmodel;
-    double lvlext1, lvlext2, atmext1, atmext2;
-    VECTOR3 color1, color2, color;
+    double minvc, maxvc; /* inter-particle spacing bounds */
+    int type;
+    int levelmap;  /* upstream field names */
+    double lvlext1, lvlext2;
+    int atmsmap;
+    double atmext1, atmext2;
+    COLOUR4 color1, color2, color;
+    /* T67: SSV attaches a texture to exhaust/contrail specs (SSV 2017
+     * build; upstream has no such field — appended, so the positional
+     * 15-value classic brace inits above keep matching). */
+    SURFHANDLE tex;
 };
+
+/* ---- T67 classic light + mesh-edit records (SSV SRB/CT/OV walls) -------
+ * LightEmitter: upstream class returned by AddPointLight/SpotLight; v0
+ * stores nothing (warn-stub), Activate is the only member SSV touches. */
+class LightEmitter {
+public:
+    virtual ~LightEmitter() {}
+    void Activate(bool enable);      // shim.cpp: warn-stub
+    bool IsActive() const { return active; }
+private:
+    bool active = false;
+};
+typedef LightEmitter *LIGHTHANDLE;
+
+/* classic group-edit spec (oapiEditMeshGroup payload, 2010 VesselAPI.h).
+ * Field set = what SSV writes (flags/Vtx/nVtx/vIdx/UsrFlag); flag values
+ * are shim-internal (the warn-stub never interprets them). */
+enum GroupEditFlags {
+    GRPEDIT_SETDIFFUSE = 0x1, GRPEDIT_SETAMBIENT = 0x2,
+    GRPEDIT_SETSPECULAR = 0x4, GRPEDIT_SETSPECULAREXP = 0x8,
+    GRPEDIT_SETTEXTURE = 0x10, GRPEDIT_SETEMISSIVITY = 0x20,
+    GRPEDIT_SETTRANSPARENCY = 0x40, GRPEDIT_SETUSERFLAG = 0x80,
+    GRPEDIT_VTXCOLARDIFFUSE = 0x100, GRPEDIT_VTXCOLARAMBIENT = 0x200,
+    GRPEDIT_VTXCOLARSPECULAR = 0x400, GRPEDIT_VTXTEX = 0x800,
+    GRPEDIT_VTXY = 0x1000, GRPEDIT_APPLYALL = 0x8000
+};
+struct GROUPEDITSPEC {
+    unsigned int flags;
+    COLOUR4 diffuse, ambient, specular;
+    float specexp;
+    SURFHANDLE tex;
+    double emis, transp;
+    unsigned int UsrFlag;
+    unsigned int nVtx;
+    void *Vtx;            /* VERTEXLIST (svertex*) — opaque in v0 */
+    unsigned int *vIdx;   /* VERTTEXIDX* */
+};
+
+/* classic lift-coefficient function (SetLiftCoeffFunc; 0/NULL = default) */
+typedef double (*LIFTFUNCTION)(const VESSEL4 *vsl, float mach, float alpha,
+                               void *param);
 
 /* classic mesh-animation transforms live in Mesh.h (MGROUP_TRANSFORM);
  * T65 adds MGROUP_SCALE there (HR1 constructs one as a static). */
@@ -172,7 +241,9 @@ struct VESSELSTATUS2 {
 class VESSEL4 {
 public:
     VESSEL4(void *ctx, const std::string &name);
-    VESSEL4(OBJHANDLE hVessel, int flightmodel); /* classic ctor (HR1 et al.) */
+    VESSEL4(OBJHANDLE hVessel, int flightmodel = 1); /* classic ctor (HR1 et al.);
+                                  * T67: SSV vessel classes call it 1-arg
+                                  * (SRB(OBJHANDLE hObj) : VESSEL4(hObj)) */
     virtual ~VESSEL4();
 
     // ---- callback virtuals (v0 subset; default no-ops, upstream order of
@@ -189,7 +260,9 @@ public:
     virtual int clbkGetStateExt(VESSELSTATUS2 *status);
 
 
-    const std::string &GetName() const { return name; }
+    /* T67: classic returns a raw char* (SSV strcmp/printf the result);
+     * buffer owned by this object, stable for the vessel's lifetime. */
+    const char *GetName() const { return name.c_str(); }
 
     // ---- class-definition methods (called from clbkSetClassCaps) ----
     void SetEmptyMass(double mass);   // [kg], recorded + host-notified
@@ -308,11 +381,47 @@ public:
     void ParseScenarioLineEx(const char *line, void *status); // warn-stub
     void SaveDefaultState(FILEHANDLE scn);          // warn-stub
 
+    // ---- T67 classic vessel surface (SSV SRB/OTS/IUS_SRM1/ET walls; all
+    // warn-stubs: accept the call, change nothing) ----
+    DEVMESHHANDLE GetDevMesh(VISHANDLE vis, unsigned int meshidx = 0); // -> NULL
+    void SetCW(double cw, double cl0 = 0.0, double cla = 0.0,
+               double dcl0 = 0.0);                 // warn-stub (2010 4-arg)
+    int CreateThruster(const VECTOR3 &pos, const VECTOR3 &dir,
+                       double maxthrust, PROPELLANT_HANDLE prp, double isp0,
+                       double isp1);               // warn-stub (2010 isp curve)
+    LightEmitter *AddPointLight(const VECTOR3 &pos, double range,
+                                double angle, double cosmin, double cosmax,
+                                const COLOUR4 &diffuse,
+                                const COLOUR4 &specular,
+                                const COLOUR4 &ambient); // warn-stub -> NULL
+    ATTACHMENTHANDLE CreateAttachment(bool breakable, const VECTOR3 &pos,
+                                      const VECTOR3 &dir,
+                                      const VECTOR3 &rot,
+                                      const std::string &name); // warn-stub -> NULL
+    double GetAltitude() const;                     // warn-stub -> 0
+    void SetRotDrag(const VECTOR3 &rd);             // warn-stub
+    void SetPMI(const VECTOR3 &pmi);                // warn-stub
+    void SetCrossSections(const VECTOR3 &cs);       // warn-stub
+    void SetLiftCoeffFunc(LIFTFUNCTION fn, void *param = NULL); // warn-stub
+    void AddExhaust(THRUSTER_HANDLE hthr, double len, double rad,
+                    double tail, SURFHANDLE tex = NULL); // warn-stub (2010 form)
+    void AddExhaustStream(THRUSTER_HANDLE hthr,
+                          const PARTICLESTREAMSPEC *css); // warn-stub
+
     // ---- T65 classic callback virtuals (default no-op/0) ----
     virtual void clbkLoadStateEx(FILEHANDLE scn, void *status);
     virtual void clbkSaveState(FILEHANDLE scn);
     virtual int clbkConsumeBufferedKey(int key, bool down, char *kstate);
     virtual bool clbkLoadVC(int id);
+
+    // ---- T67 classic callback virtuals (SSV SRB/OTS/IUS override these;
+    // default no-op/0. clbkPreStep 3-arg = 2005 (simt,simdt,mjd) form,
+    // declared as an overload so both-arg overrides keep matching.) ----
+    virtual void clbkPreStep(double simt, double simdt, double mjd);
+    virtual void clbkPostCreation();
+    virtual void clbkVisualCreated(VISHANDLE vis, int refcount);
+    virtual void clbkVisualDestroyed(VISHANDLE vis, int refcount);
+    virtual int clbkConsumeBufferedKey(DWORD key, bool down, char *kstate);
 
     // ---- shim internals ----
     void DrivePreStep(double simt, double simdt) { clbkPreStep(simt, simdt); }

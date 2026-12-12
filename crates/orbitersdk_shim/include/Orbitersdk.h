@@ -169,6 +169,22 @@ void oapiCameraSetAperture(double aperture);      /* warn-stub */
 void SetAttachmentParams(ATTACHMENTHANDLE ah, VECTOR3 &pos, VECTOR3 &dir,
                          VECTOR3 &rot);           /* warn-stub (2005 global) */
 
+/* T67 additions (SSV SRB/CT/OV/LC39 walls: 2010 texture + mesh-edit +
+ * scenario-reader surface). All warn-stubs; the shim's mesh model is
+ * name-handles so texture/group-edit ops have nothing to mutate. */
+SURFHANDLE oapiLoadTexture(const char *fname);    /* warn-stub -> NULL */
+SURFHANDLE oapiCreateTexture(void *dest, int w, int h, const char *fmt = NULL); /* warn-stub -> NULL */
+void oapiReleaseTexture(SURFHANDLE tex);          /* warn-stub */
+SURFHANDLE oapiRegisterParticleTexture(const char *fname); /* warn-stub -> NULL */
+SURFHANDLE oapiGetTextureHandle(void *obj, int tex_id);   /* warn-stub -> NULL */
+bool oapiSetTexture(DEVMESHHANDLE hMesh, unsigned int material,
+                    SURFHANDLE tex);               /* warn-stub -> false */
+void oapiEditMeshGroup(DEVMESHHANDLE hMesh, unsigned int group,
+                       GROUPEDITSPEC *ges);        /* warn-stub */
+bool oapiReadItem_bool(FILEHANDLE scn, const char *key,
+                       bool &val);                 /* warn-stub -> false */
+double oapiRand(void);                             /* warn-stub -> 0 */
+
 #ifdef __cplusplus
 } /* extern "C" */
 /* classic no-arg debug-buffer form; C++ linkage so it can overload the
