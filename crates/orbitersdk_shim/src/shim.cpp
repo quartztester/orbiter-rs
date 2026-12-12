@@ -254,6 +254,22 @@ extern "C" void oapiWriteLine(FILEHANDLE scn, const char *line)
     warn_once("oapiWriteLine"); // scenario-stream writer: not host-backed yet
 }
 
+// T69: AnimState scenario-IO helpers. Classic C++ linkage — MUST match the
+// Vessel.h declarations exactly (extern "C" here would leave the C++ symbol
+// undefined for consumers; see T68 link-proof lesson).
+void WriteScenario_state(FILEHANDLE scn, char *tag, const AnimState &s)
+{
+    (void)scn; (void)tag; (void)s;
+    warn_once("WriteScenario_state"); // scenario-stream writer: not host-backed yet
+}
+
+void sscan_state(char *str, AnimState &s)
+{
+    (void)str;
+    s.Set(AnimState::STOPPED, 0.0);
+    warn_once("sscan_state"); // no host scenario stream in v0
+}
+
 extern "C" int oapiReadScenario_nextline(FILEHANDLE scn, char *line)
 {
     (void)scn; (void)line;
@@ -1022,6 +1038,36 @@ void oapiEditMeshGroup(DEVMESHHANDLE, unsigned int, GROUPEDITSPEC *)
 bool oapiReadItem_bool(FILEHANDLE, const char *, bool &)
 {
     warn_once("oapiReadItem_bool");
+    return false;
+}
+bool oapiReadItem_int(FILEHANDLE, const char *, int &)
+{
+    warn_once("oapiReadItem_int");
+    return false;
+}
+bool oapiReadItem_uint(FILEHANDLE, const char *, unsigned int &)
+{
+    warn_once("oapiReadItem_uint");
+    return false;
+}
+bool oapiReadItem_float(FILEHANDLE, const char *, float &)
+{
+    warn_once("oapiReadItem_float");
+    return false;
+}
+bool oapiReadItem_double(FILEHANDLE, const char *, double &)
+{
+    warn_once("oapiReadItem_double");
+    return false;
+}
+bool oapiReadItem_string(FILEHANDLE, const char *, char *val, const char *def)
+{
+    warn_once("oapiReadItem_string");
+    if (val && def) {
+        char *d = val;
+        while (*d++ = *def++)
+            ;
+    }
     return false;
 }
 double oapiRand(void)

@@ -53,6 +53,7 @@ this derivative use. Method NAMES and parameter shapes follow upstream so
 | `Vessel.h`           | `VesselAPI.h` class `VESSEL4` (line 6403)                | subset re-declaration; vtable layout is OURS (source-recompilation model, no MSVC-ABI constraint) |
 | `Orbitersdk.h`       | `Orbitersdk.h` aggregator                                | compat aggregator (2010 free-function OAPI layer) |
 | `DrawAPI.h`          | `DrawAPI.h` 2024 edition (`oapi::Sketchpad/Pen/Brush/Font`, `IVECTOR2`)  | subset re-declaration (T68); no-op members — shim has no 2-D renderer; upstream file NOT copied (its 2024 body drags full `Orbitersdk.h` + D3D9) |
+| `XRSound.h`          | `Sound/XRSound/src/XRSound.h` in the MIT reference tree (XRSound 2.0 public API, Copyright (c) 2018-2026 Douglas Beachy, MIT) | vendored verbatim EXCEPT the `class VESSEL;` fwd decl replaced by `#include "Vessel.h"` (classic shim typedefs `VESSEL`; a fwd decl collides in either include order) (T69); SSV `SSVSound.h` includes `<XRSound.h>` — real header, not re-declared, API matches SSV usage (`PlaybackType`, `CreateInstance`, `LoadWav/PlayWav/StopWav`) |
 | `orbitersdk_shim_abi.h` | — (ours) — host handshake / host function table       | original, AGPL-3.0-or-later |
 
 The SSV addon tree (`/root/workspace/SSV`, GPL-2.0) vendors no SDK headers;

@@ -18,7 +18,7 @@ run_one() {
   local mod1=${mod%%/*}
   local n
   n=$(g++ -fsyntax-only -std=c++14 -w -fpermissive \
-        -include "$compat" -I "$ssvlibinc" -I "/root/workspace/SSV/Orbitersdk/Space Shuttle Vessel/cJSON/inc" -I "$inc" -I "$root/build/compat-inc" -I "$root/build/meshres/$mod" -I "$root/build/meshres/$mod1" -I "$mod" \
+        -include "$compat" -I "$ssvlibinc" -I "/root/workspace/SSV/Orbitersdk/Space Shuttle Vessel/cJSON/inc" -I "$inc" -I "$root/build/compat-inc" -I "$root/build/geninc" -I "$root/build/meshres/$mod" -I "$root/build/meshres/$mod1" -I "$mod" \
         "$f" 2>&1 | grep -c 'error:' )
   echo "$f $n" >> "$RESFILE"
 }

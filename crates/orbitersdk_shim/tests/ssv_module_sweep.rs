@@ -7,9 +7,11 @@
 //! SSV's own ssvmeshc natively (scripts/ssv_gen_meshres.sh), replays its
 //! vcxproj prebuild to produce build/meshres/*, adds build/compat-inc
 //! backslash aliases and the DrawAPI.h/GDI shim surface, so every module now
-//! compiles to its true syntax wall. Baselines below are exact T68
-//! re-measurements (scripts/ssv_module_sweep.sh) UNDER THOSE HEADERS —
-//! rule unchanged: only shrink goes down; SRB/OTS/IUS_SRM1/OBSS pinned at 0.
+//! compiles to its true syntax wall. Baselines below are the T68
+//! re-measurements re-pinned at T69 (COMPOOL/XRSound/AnimState unmasking —
+//! see baselines(); scripts/ssv_module_sweep.sh re-measures) UNDER THOSE
+//! HEADERS — rule unchanged: only shrink goes down; SRB/OTS/IUS_SRM1/OBSS
+//! pinned at 0, plus a dedicated single-TU pin for OV/Atlantis.cpp.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -61,8 +63,14 @@ fn collect_cpp(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// module -> (files, T68 baseline error count; ZERO_MODULES stay at 0).
-/// "T68 baseline (post meshres/DrawAPI re-pin), only shrink goes down."
+/// module -> (files, T69 baseline error count; ZERO_MODULES stay at 0).
+/// "T69 re-pin: COMPOOL.h (HALS2CPP replay), vendored XRSound.h and the
+/// AnimState/BEACONLIGHTSPEC/handle/MESHVIS surface removed fatal-include
+/// aborts and whole-class declaration errors across the tree. Counts that
+/// ROSE (OV especially) are un-masked true walls — a fatal missing include
+/// counts 1 and hides everything behind it (OV dps/GPC TUs aborted at
+/// COMPOOL.h for the whole milestone). Counts that fell did so honestly.
+/// Rule unchanged: only shrink goes down from here."
 fn baselines() -> Vec<(&'static str, usize, usize)> {
     vec![
         ("SRB", 1, 0),
@@ -74,14 +82,78 @@ fn baselines() -> Vec<(&'static str, usize, usize)> {
         ("IUS_SRM2", 2, 2),
         ("Centaur", 2, 2),
         ("LCC", 2, 2),
-        ("Xenon_Lights", 1, 18),
-        ("ET", 1, 26),
-        ("VAB", 4, 49),
-        ("MLP", 1, 71),
-        ("(root)", 2, 159),
-        ("CT", 13, 173),
-        ("OV", 279, 2385),
+        ("Xenon_Lights", 1, 15),
+        ("ET", 1, 19),
+        ("VAB", 4, 46),
+        ("MLP", 1, 22),
+        ("(root)", 2, 25),
+        ("CT", 13, 192),
+        ("OV", 279, 5247),
     ]
+}
+
+/// T69 single-TU pin: OV/Atlantis.cpp (issue #24 headline file).
+/// Its ONE counted error is the fatal `#include <gcCoreAPI.h>` (D3D9Client's
+/// classic-era gcCore SDK: SetupCustomCamera/WorldMatrix/CUSTOMCAM_DEFAULTS)
+/// — genuinely absent from SSV and from the 2024 MIT tree (which ships only
+/// the incompatible v2 gcCore.h). COMPOOL.h (HALS2CPP replay) and XRSound.h
+/// (vendored MIT) already resolved; behind the abort sit 394 further errors,
+/// the 2016 VC/HUD/MFD surface (VCHUDSPEC, HUDPAINTSPEC, MFDBUTTONMENU,
+/// EXTMFDSPEC, NOTEHANDLE/DOCKHANDLE/CAMERAHANDLE, clbkVCMouseEvent family).
+/// Pin is 1 = "exactly the gcCoreAPI wall, nothing else new". When a classic
+/// gcCoreAPI re-declaration + the VC surface land, re-pin to 0.
+#[test]
+fn atlantis_single_tu_pin() {
+    let Some(root) = ssv_modules_root() else {
+        eprintln!("SKIP: SSV tree absent");
+        return;
+    };
+    if !std::path::Path::new("/usr/bin/g++").exists()
+        && std::process::Command::new("g++")
+            .arg("--version")
+            .output()
+            .is_err()
+    {
+        eprintln!("SKIP: g++ absent");
+        return;
+    }
+    let gen = repo_root().join("scripts/ssv_gen_meshres.sh");
+    assert!(Command::new("bash")
+        .arg(&gen)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let f = root.join("OV/Atlantis.cpp");
+    let out = Command::new("g++")
+        .args(["-fsyntax-only", "-std=c++14", "-w", "-fpermissive"])
+        .arg("-include")
+        .arg(repo_root().join("crates/orbitersdk_shim/include/orbitersdk_compat.h"))
+        .arg("-I")
+        .arg(root.join("SSVlib/include"))
+        .arg("-I")
+        .arg(root.join("cJSON/inc"))
+        .arg("-I")
+        .arg(repo_root().join("crates/orbitersdk_shim/include"))
+        .arg("-I")
+        .arg(repo_root().join("build/compat-inc"))
+        .arg("-I")
+        .arg(repo_root().join("build/geninc"))
+        .arg("-I")
+        .arg(repo_root().join("build/meshres/OV"))
+        .arg("-I")
+        .arg(root.join("OV"))
+        .arg(&f)
+        .output()
+        .expect("g++ runs");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let n = stderr.lines().filter(|l| l.contains("error:")).count();
+    let gc = stderr.contains("gcCoreAPI.h: No such file");
+    assert!(
+        n <= 1 && (n == 0 || gc),
+        "Atlantis.cpp: {n} errors (expected <=1, the gcCoreAPI wall); first: {}",
+        stderr.lines().find(|l| l.contains("error:")).unwrap_or("")
+    );
 }
 
 #[test]
@@ -211,6 +283,8 @@ fn ssv_module_error_baselines_only_shrink() {
                                 .arg(inc)
                                 .arg("-I")
                                 .arg(compatinc)
+                                .arg("-I")
+                                .arg(repo_root().join("build/geninc"))
                                 .arg("-I")
                                 .arg(meshres.join(rel))
                                 .arg("-I")

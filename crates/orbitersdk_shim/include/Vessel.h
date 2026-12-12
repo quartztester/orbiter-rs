@@ -90,10 +90,16 @@ enum AirfoilAxisEnum {
     AIRCTRL_AXIS_ZNEG
 };
 
-/* SetMeshVisibilityMode flags (upstream) */
-#define MESHVIS_ALWAYS 0x01
-#define MESHVIS_VC     0x02
-#define MESHVIS_EXT   0x04
+/* SetMeshVisibilityMode flags — exact upstream values (2024 OrbiterAPI.h
+ * 2112-2117; T69 replaces the earlier 3-value placeholder set, which
+ * mis-numbered ALWAYS/VC and lacked EXTERNAL/COCKPIT/EXTPASS/NEVER that SSV
+ * uses 250+ times). Shim has no renderer: values are source-compat only. */
+#define MESHVIS_NEVER     0x00
+#define MESHVIS_EXTERNAL  0x01
+#define MESHVIS_COCKPIT   0x02
+#define MESHVIS_ALWAYS    (MESHVIS_EXTERNAL|MESHVIS_COCKPIT)
+#define MESHVIS_VC        0x04
+#define MESHVIS_EXTPASS   0x10
 
 /* classic thruster-group ids used by CreateThrusterGroup (2010 enum, the
  * NA_* enum above is the navmode-group subset; names/values upstream) */
@@ -223,6 +229,9 @@ class VESSEL4;   // defined below; needed by the handle typedefs
 typedef VESSEL4 VESSEL;          /* classic class name */
 typedef VESSEL4 *OBJHANDLE;      /* object handle == vessel pointer (v0) */
 typedef void *ATTACHMENTHANDLE;  /* opaque (classic) */
+typedef void *NOTEHANDLE;        /* nav-mode note (classic, opaque) */
+typedef void *DOCKHANDLE;        /* docking port (classic, opaque) */
+typedef void *CAMERAHANDLE;      /* D3D9Client camera (classic, opaque) */
 typedef void *VISHANDLE;         /* visual/texture instance (classic) */
 typedef int THRUSTER_HANDLE;     /* classic int handle (see above) */
 
@@ -464,5 +473,49 @@ private:
     VESSEL4(const VESSEL4 &);
     VESSEL4 &operator=(const VESSEL4 &);
 };
+
+/* T69 (issue #24): classic animation-state + beacon surface, modelled on
+ * the MIT upstream declarations (VesselAPI.h class AnimState ~line 6512,
+ * OrbiterAPI.h BEACONLIGHTSPEC) — shim re-declaration, same relationship as
+ * the rest of include/ (LICENSE-PROVENANCE.md). SSV OV/MLP/BaseSSVPad use
+ * AnimState members and BEACONLIGHTSPEC + WriteScenario_state/sscan_state. */
+class AnimState {
+public:
+    enum Action { STOPPED, CLOSED, OPEN, CLOSING, OPENING } action;
+    double pos;
+    void Set(Action a, double p) { action = a, pos = p; }
+    bool Move(double dp) {
+        if (!Moving()) return false;
+        if (Closing()) { pos -= dp; if (pos <= 0.0) { pos = 0.0; action = CLOSED; } }
+        else           { pos += dp; if (pos >= 1.0) { pos = 1.0; action = OPEN; } }
+        return true;
+    }
+    bool Moving()   const { return action >= CLOSING; }
+    bool Static()   const { return action < CLOSING; }
+    bool Stopped()  const { return action == STOPPED; }
+    bool Closed()   const { return action == CLOSED; }
+    bool Open()     const { return action == OPEN; }
+    bool Closing()  const { return action == CLOSING; }
+    bool Opening()  const { return action == OPENING; }
+};
+void WriteScenario_state(FILEHANDLE f, char *tag, const AnimState &s); // warn-stub
+void sscan_state(char *str, AnimState &s);                            // warn-stub
+
+#define BEACONSHAPE_COMPACT 0
+#define BEACONSHAPE_GEMINI  1
+#define BEACONSHAPE_MERCURY 2
+#define BEACONSHAPE_FLARE   3
+#define BEACONSHAPE_FLASH   4
+typedef struct {
+    DWORD shape;       /* beacon shape identifier (BEACONSHAPE_*) */
+    VECTOR3 *pos;      /* position in vessel coordinates */
+    VECTOR3 *col;      /* beacon RGB colour */
+    double size;       /* beacon radius */
+    double falloff;    /* distance falloff parameter */
+    double period;     /* strobe period (0 for continuous) */
+    double duration;   /* strobe duration */
+    double tofs;       /* strobe time offset */
+    bool active;       /* beacon lit? */
+} BEACONLIGHTSPEC;
 
 #endif // ORBITERSDK_SHIM_VESSEL_H

@@ -16,6 +16,9 @@
 #include <time.h>
 
 typedef unsigned int DWORD;
+/* T69: classic window-callback param types (SSV dialogs/DefWindowProc paths) */
+typedef unsigned long long WPARAM;
+typedef long long LPARAM;
 typedef unsigned int UINT;
 typedef int BOOL;
 typedef unsigned char BYTE;

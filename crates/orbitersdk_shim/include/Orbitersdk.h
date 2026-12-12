@@ -183,6 +183,17 @@ void oapiEditMeshGroup(DEVMESHHANDLE hMesh, unsigned int group,
                        GROUPEDITSPEC *ges);        /* warn-stub */
 bool oapiReadItem_bool(FILEHANDLE scn, const char *key,
                        bool &val);                 /* warn-stub -> false */
+/* T69: remaining classic config-IO variants (SSV SSVOptions.h et al.) */
+bool oapiReadItem_int(FILEHANDLE scn, const char *key,
+                      int &val);                   /* warn-stub -> false */
+bool oapiReadItem_uint(FILEHANDLE scn, const char *key,
+                       unsigned int &val);         /* warn-stub -> false */
+bool oapiReadItem_float(FILEHANDLE scn, const char *key,
+                        float &val);               /* warn-stub -> false */
+bool oapiReadItem_double(FILEHANDLE scn, const char *key,
+                         double &val);             /* warn-stub -> false */
+bool oapiReadItem_string(FILEHANDLE scn, const char *key,
+                         char *val, const char *def = nullptr); /* warn-stub */
 double oapiRand(void);                             /* warn-stub -> 0 */
 
 /* T68 additions (SSV DrawAPI consumers + remaining module walls).
