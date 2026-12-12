@@ -643,6 +643,8 @@ pub struct Scene {
     scenario_path: std::path::PathBuf,
     scene: renderer::SolarSystemScene,
     models: renderer::VesselModels,
+    /// T42: uploaded KSC scenery meshes (Earth-anchored static structures).
+    scenery: renderer::SceneryModels,
     camera: OrbitCamera,
     hud: Hud,
     controls: Controls,
@@ -804,6 +806,9 @@ pub fn build_scene(
     let scene =
         renderer::SolarSystemScene::new(renderer, &assets_dir().join("textures/planetary"))?;
     let models = renderer::VesselModels::new(renderer, &meshes_dir(), &scenario.vessels);
+    // T42: KSC launch-complex structures (upload once; placement is
+    // recomputed per frame from the Earth-rotation state).
+    let scenery = renderer::SceneryModels::new(renderer);
     eprintln!(
         "adapter: {} | scenario: {}",
         renderer.adapter_name(),
@@ -852,6 +857,7 @@ pub fn build_scene(
         scenario,
         scene,
         models,
+        scenery,
         camera,
         hud,
         controls: Controls::default(),
@@ -1355,6 +1361,10 @@ impl App {
                 h.max(1),
                 Some(30.0),
             );
+            // T42: KSC launch complex — Earth-anchored points, always valid
+            // to draw (they ride the planet like landed vessels do).
+            let placed = renderer::ksc_scenery(&scene.eph, &scene.mjd);
+            items.extend(renderer::scenery_items(&scene.scenery, &placed, &view));
             frame_view = Some(view);
         }
 
@@ -1897,6 +1907,8 @@ pub fn shot(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let scene =
         renderer::SolarSystemScene::new(&renderer, &assets_dir().join("textures/planetary"))?;
     let models = renderer::VesselModels::new(&renderer, &meshes_dir(), &scenario.vessels);
+    // T42: same KSC scenery pass as the windowed draw_frame path.
+    let scenery = renderer::SceneryModels::new(&renderer);
     eprintln!(
         "adapter: {} | scenario: {}",
         renderer.adapter_name(),
@@ -1912,7 +1924,7 @@ pub fn shot(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let target_pos =
         camera::resolve_target_pos(&eph, &mjd, &scenario, &target).unwrap_or(obcore::Vec3::ZERO);
     let view = camera.render_view(target_pos);
-    let items = renderer::scenario_items(
+    let mut items = renderer::scenario_items(
         &scene,
         &models,
         &eph,
@@ -1922,6 +1934,8 @@ pub fn shot(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         args.height,
         Some(30.0),
     );
+    let placed = renderer::ksc_scenery(&eph, &mjd);
+    items.extend(renderer::scenery_items(&scenery, &placed, &view));
     renderer::apply_view(&mut renderer, &view);
     let px = renderer.render_items(&items, [0.0, 0.0, 0.0, 1.0]);
     renderer::save_png(out, args.width, args.height, &px)?;

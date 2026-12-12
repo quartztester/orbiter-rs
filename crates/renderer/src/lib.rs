@@ -11,6 +11,7 @@ pub mod camera;
 pub mod procedural;
 pub mod rings;
 pub mod scenario;
+pub mod scenery;
 pub mod surface;
 pub mod texture;
 
@@ -22,6 +23,10 @@ pub use rings::{ring_mesh, ring_texture, RING_TEX_WIDTH, SATURN_RING_MAX_R, SATU
 pub use scenario::{
     class_tint, earth_view, locator_scale, mesh_radius, scenario_items, vessel_ecliptic_pos,
     ClassAssets, VesselModels, VesselPart, FALLBACK_RADIUS_M, LOCATOR_SCALE_CAP,
+};
+pub use scenery::{
+    ksc_scenery, scenery_items, PlacedScenery, SceneryEntry, SceneryModels, SceneryPart,
+    KSC_MANIFEST, LC39A_ANCHOR,
 };
 pub use texture::{load_rgba, GpuTexture, RgbaImage, TextureSet};
 

@@ -1,0 +1,599 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 orbiter-rs contributors
+//! T42 (issue #2): Earth-anchored KSC launch-complex scenery.
+//!
+//! Upstream ships the geometry (`Meshes/KSC_*.msh`, `KLC39B*.msh`, `Vab.msh`,
+//! ...) but the 2024 pack's `Config/Base.cfg` is a 46-line stub with ZERO
+//! `BEGIN_BASE` entries — no placement data exists upstream, so the manifest
+//! below is authored from published NASA KSC coordinates:
+//! - LC-39A 28.60833 N, 80.60444 W (Wikipedia "Launch Complex 39A" infobox;
+//!   TheSpaceDevs pad API gives 28.60823/-80.60428 — both within ~50 m)
+//! - LC-39B 28.62722 N, 80.62083 W (Wikipedia "LC-39B" infobox)
+//! - VAB    28.58639 N, 80.65139 W (Wikipedia "Vehicle Assembly Building"
+//!   infobox; consistent with the ~5.2 km VAB<->39A crawlerway distance)
+//!
+//! Anchor policy (per the repo's own ground truth): `scenarios/dg_launch.scn`
+//! lands the DG at POS 28.60807/-80.60400 (51.8 m from the published 39A
+//! coordinate), so the LC-39A pad is placed AT the scn anchor (the DG then
+//! sits on the pad deck exactly) and every other structure carries its
+//! published DELTA from the published 39A point (39B +0.01889/-0.01639 deg,
+//! VAB -0.02194/-0.04695 deg).
+//!
+//! Shared rotation math: positions come from
+//! [`physics::bridge::landed_surface_state`] (the landed-vessel path) carried
+//! into the ecliptic render frame by [`vessel_ecliptic_pos`]; the local
+//! east/up/north basis vectors ride the SAME `ephem::ground::ecef_to_eci` +
+//! `Rx(obliquity)` chain — one place for the Earth-rotation math.
+//!
+//! Mesh frame convention: upstream MSH frames are left-handed (X right, Y
+//! up, Z forward, e.g. every KSC bbox is tall along +y). Embedding them in
+//! this right-handed world with +z -> local north therefore maps mesh +x to
+//! local WEST; `heading_deg` is a compass azimuth (clockwise from north)
+//! applied to the mesh forward (+z) axis about local up.
+//!
+//! Identity caveats: what each `KSC_*` mesh depicts is NOT documented
+//! upstream. `KSC_1/2/5/7/8/9` share one authored local frame (bboxes span
+//! the same 2-4.3 km zone); `KSC_9` is a 100 m x 5500 m strip matching the
+//! 5222 m anchor->VAB crawlerway distance, so that frame is anchored at
+//! LC-39A with its +z axis pointed at the VAB (compass 242 deg) and all six
+//! share anchor+heading, preserving their relative authored layout. The
+//! alternative reading (frame origin at the VAB, +z north) puts the same
+//! strip on the same physical line but slides the other five 5.2 km; neither
+//! reading is decidable from the meshes alone. Per-mesh notes in
+//! `assets/scenery/README.md`. `Taxiway1.msh` is not vendored: upstream line
+//! 2 is `GROUPS1` (no space), unparseable by the MSHX1 grammar.
+
+use crate::bodies::RenderView;
+use crate::scenario::vessel_ecliptic_pos;
+use crate::{DrawItem, GpuMesh, ModelTransform, Renderer};
+use obcore::{Mat3, Mjd, Vec3};
+use std::sync::OnceLock;
+
+/// One static structure: vendored mesh key + surface placement. `alt_m` is
+/// the mesh-origin altitude on the reference sphere (mesh-local +y runs up
+/// from there); `heading_deg` is a compass azimuth for the mesh +z axis.
+pub struct SceneryEntry {
+    pub mesh: &'static str,
+    pub lat: f64,
+    pub lon: f64,
+    pub alt_m: f64,
+    pub heading_deg: f64,
+    pub scale: f64,
+    pub note: &'static str,
+}
+
+/// The dg_launch.scn spawn point (POS -80.60400 28.60807): the LC-39A pad
+/// anchor. See module docs — landed vessels and the pad share this point.
+pub const LC39A_ANCHOR: (f64, f64) = (28.60807, -80.60400);
+
+/// Full KSC manifest. Entries at `LC39A_ANCHOR` are the LC-39A complex;
+/// 39B/VAB carry the published deltas from the published 39A point (module
+/// docs). All scales are 1.0 — the upstream meshes are metric true-size
+/// (Vab.msh tops out at 171.8 m vs the real 160 m VAB) — except `Cyl`, used
+/// as a scaled pad-deck filler stand-in.
+pub const KSC_MANIFEST: &[SceneryEntry] = &[
+    SceneryEntry {
+        // Pad-39B structure incl. ~122 m tower (upstream `KLC39B.msh` depicts
+        // the whole pad assembly; placed at the published 39B coordinate
+        // offset by the scn-anchor delta: 28.62722-28.60833, -80.62083+80.60444).
+        mesh: "KLC39B",
+        lat: 28.62696,
+        lon: -80.62039,
+        alt_m: 0.0,
+        heading_deg: 0.0,
+        scale: 1.0,
+        note: "LC-39B pad + tower",
+    },
+    SceneryEntry {
+        mesh: "KLC39Bground",
+        lat: 28.62696,
+        lon: -80.62039,
+        alt_m: 0.0,
+        heading_deg: 0.0,
+        scale: 1.0,
+        note: "LC-39B ground apron",
+    },
+    SceneryEntry {
+        // Origin-centred 97 m service-structure tower (FSS-like), placed on
+        // the 39A pad. Identity medium-confidence (shape-consistent, not
+        // documented upstream).
+        mesh: "KSC_3",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: 0.0,
+        heading_deg: 0.0,
+        scale: 1.0,
+        note: "39A service-structure tower",
+    },
+    SceneryEntry {
+        // Pad deck: mesh top is at local y=14.8 m; lowering the origin by
+        // 14.8 m puts the deck surface at alt 0, the altitude the
+        // dg_launch.scn DG touches down at, so the vessel rests ON the deck
+        // instead of inside the pedestal (approximate: KSC ground is ~3 m
+        // MSL, the sphere model ignores that).
+        mesh: "KSC_4",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: -14.8,
+        heading_deg: 0.0,
+        scale: 1.0,
+        note: "39A pad deck (MLP pedestal), deck top at vessel touchdown alt",
+    },
+    SceneryEntry {
+        mesh: "Tarmac2",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: 0.0,
+        heading_deg: 0.0,
+        scale: 1.0,
+        note: "39A tarmac apron",
+    },
+    SceneryEntry {
+        // 100 m x 5500 m strip = crawlerway (module docs: anchor 39A, +z
+        // toward the VAB at compass 242 deg, measured 5222 m vs mesh length
+        // 5500 m).
+        mesh: "KSC_9",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: 0.0,
+        heading_deg: 242.5,
+        scale: 1.0,
+        note: "crawlerway 39A -> VAB",
+    },
+    // Shared local frame as the crawlerway strip (module docs): same anchor
+    // + heading, authored relative layout preserved; identities undocumented.
+    SceneryEntry {
+        mesh: "KSC_1",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: 0.0,
+        heading_deg: 242.5,
+        scale: 1.0,
+        note: "shared-frame structures 2.2-4.3 km toward VAB (identity unknown)",
+    },
+    SceneryEntry {
+        mesh: "KSC_2",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: 0.0,
+        heading_deg: 242.5,
+        scale: 1.0,
+        note: "shared-frame flat apron ~5.5 m elev",
+    },
+    SceneryEntry {
+        mesh: "KSC_5",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: 0.0,
+        heading_deg: 242.5,
+        scale: 1.0,
+        note: "shared-frame flat apron ~5.6 m elev",
+    },
+    SceneryEntry {
+        mesh: "KSC_7",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: 0.0,
+        heading_deg: 242.5,
+        scale: 1.0,
+        note: "shared-frame 114 m tower ~2.3 km out (identity unknown)",
+    },
+    SceneryEntry {
+        mesh: "KSC_8",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: 0.0,
+        heading_deg: 242.5,
+        scale: 1.0,
+        note: "shared-frame tip marker at KSC_1 top corner",
+    },
+    SceneryEntry {
+        // VAB silhouette at the published coordinate + anchor delta
+        // (28.58639-28.60833, -80.65139+80.60444). Heading 0 = mesh +z faces
+        // north; the real high-bay doors face the pads/crawlerway on the
+        // north end of the building. Which way the mesh was authored is not
+        // documented — cosmetic either way (171.8 m tall block).
+        mesh: "Vab",
+        lat: 28.58613,
+        lon: -80.65095,
+        alt_m: 0.0,
+        heading_deg: 0.0,
+        scale: 1.0,
+        note: "Vehicle Assembly Building",
+    },
+    SceneryEntry {
+        // Base boundary outline, line-only (zero triangles -> the triangle
+        // draw path renders nothing; kept for provenance completeness).
+        mesh: "KSC_10",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: 0.0,
+        heading_deg: 0.0,
+        scale: 1.0,
+        note: "2 km base perimeter (line-only, invisible to triangle pass)",
+    },
+    SceneryEntry {
+        // Generic upstream unit cylinder reused as a 30 m pad-deck filler
+        // block under the KSC_4 deck (role is ours, mesh is upstream generic).
+        mesh: "Cyl",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: -14.8,
+        heading_deg: 0.0,
+        scale: 15.0,
+        note: "pad-deck filler stand-in (scaled generic cylinder)",
+    },
+    SceneryEntry {
+        // Upstream docking-target ring mesh (1.8 m ring on a 10 m boom).
+        // Placed as pad service-structure detail; the pad role is ours.
+        mesh: "docking",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: 0.0,
+        heading_deg: 90.0,
+        scale: 1.0,
+        note: "pad service detail (upstream docking mesh, role ours)",
+    },
+    SceneryEntry {
+        // Carina example-vessel launch cradle, reused as 39A pad cradle.
+        mesh: "Carina_cradle",
+        lat: LC39A_ANCHOR.0,
+        lon: LC39A_ANCHOR.1,
+        alt_m: 0.0,
+        heading_deg: 0.0,
+        scale: 1.0,
+        note: "39A pad cradle (upstream Carina cradle mesh)",
+    },
+];
+
+fn embedded(name: &str) -> &'static msh::Mesh {
+    // Same pattern as `procedural::embedded`: vendored bytes, parse once,
+    // a parse failure is a corrupted checkout not a runtime condition.
+    static CACHE: OnceLock<Vec<msh::Mesh>> = OnceLock::new();
+    let all = CACHE.get_or_init(|| {
+        [
+            ("KSC_1", &include_bytes!("../assets/scenery/KSC_1.msh")[..]),
+            ("KSC_2", &include_bytes!("../assets/scenery/KSC_2.msh")[..]),
+            ("KSC_3", &include_bytes!("../assets/scenery/KSC_3.msh")[..]),
+            ("KSC_4", &include_bytes!("../assets/scenery/KSC_4.msh")[..]),
+            ("KSC_5", &include_bytes!("../assets/scenery/KSC_5.msh")[..]),
+            ("KSC_7", &include_bytes!("../assets/scenery/KSC_7.msh")[..]),
+            ("KSC_8", &include_bytes!("../assets/scenery/KSC_8.msh")[..]),
+            ("KSC_9", &include_bytes!("../assets/scenery/KSC_9.msh")[..]),
+            (
+                "KSC_10",
+                &include_bytes!("../assets/scenery/KSC_10.msh")[..],
+            ),
+            (
+                "KLC39B",
+                &include_bytes!("../assets/scenery/KLC39B.msh")[..],
+            ),
+            (
+                "KLC39Bground",
+                &include_bytes!("../assets/scenery/KLC39Bground.msh")[..],
+            ),
+            ("Vab", &include_bytes!("../assets/scenery/Vab.msh")[..]),
+            (
+                "Tarmac2",
+                &include_bytes!("../assets/scenery/Tarmac2.msh")[..],
+            ),
+            ("Cyl", &include_bytes!("../assets/scenery/Cyl.msh")[..]),
+            (
+                "docking",
+                &include_bytes!("../assets/scenery/docking.msh")[..],
+            ),
+            (
+                "Carina_cradle",
+                &include_bytes!("../assets/scenery/Carina_cradle.msh")[..],
+            ),
+        ]
+        .map(|(n, b)| {
+            let mut m = msh::parse_bytes(b)
+                .unwrap_or_else(|e| panic!("vendored scenery mesh {n} failed to parse: {e}"));
+            m.name = n.to_string();
+            m
+        })
+        .to_vec()
+    });
+    all.iter()
+        .find(|m| m.name == name)
+        .unwrap_or_else(|| panic!("unknown scenery mesh key {name:?}"))
+}
+
+/// One manifest entry placed in the heliocentric ecliptic render frame.
+#[derive(Debug, Clone)]
+pub struct PlacedScenery {
+    pub key: &'static str,
+    pub scale: f64,
+    /// Structure position, metres, heliocentric ecliptic J2000 (render frame).
+    pub pos: Vec3,
+    /// Columns = mesh-axis images (mesh +z -> local north rotated by the
+    /// entry heading, mesh +y -> local up).
+    pub rot: Mat3,
+}
+
+/// Right-handed `Mat3` whose columns are `c1, c2, c3` (`Mat3::new` is rows).
+fn from_cols(c1: Vec3, c2: Vec3, c3: Vec3) -> Mat3 {
+    Mat3::new([c1.x, c2.x, c3.x], [c1.y, c2.y, c3.y], [c1.z, c2.z, c3.z])
+}
+
+/// Place the whole KSC manifest on the rotating Earth at `mjd`. Empty when
+/// Earth has no ephemeris (never, with Sol). The position goes through
+/// [`physics::bridge::landed_surface_state`] + [`vessel_ecliptic_pos`] and
+/// the local basis through the same `ecef_to_eci` + `Rx(obliquity)` chain,
+/// so scenery and landed vessels share one rotation implementation.
+pub fn ksc_scenery(eph: &ephem::Ephemeris, mjd: &Mjd) -> Vec<PlacedScenery> {
+    let Some(body) = eph.body("Earth") else {
+        return Vec::new();
+    };
+    let rot_angle = eph.rotation_angle("Earth", mjd).unwrap_or(0.0);
+    let tilt = Mat3::rotation_x(body.obliquity);
+    // ecef local frame -> ecliptic render frame (same composition as
+    // vessel_ecliptic_pos / heliocentric_surface_state).
+    let to_world = |v: Vec3| tilt * ephem::ground::ecef_to_eci(v, rot_angle);
+    let mut out = Vec::with_capacity(KSC_MANIFEST.len());
+    for e in KSC_MANIFEST {
+        let Some(st) =
+            physics::bridge::landed_surface_state(eph, "Earth", e.lat, e.lon, e.alt_m, mjd)
+        else {
+            continue;
+        };
+        let Some(pos) = vessel_ecliptic_pos(eph, mjd, "Earth", &st.pos) else {
+            continue;
+        };
+        // Unit local basis in ECEF (sphere model: geodetic == geocentric).
+        let (lat, lon) = (e.lat.to_radians(), e.lon.to_radians());
+        let up = ephem::ground::geodetic_to_ecef(lat, lon, 0.0, 1.0);
+        let east = Vec3::Z.cross(up).normalized();
+        let north = up.cross(east);
+        let h = e.heading_deg.to_radians();
+        // Mesh +z (forward) points at compass azimuth h from north toward
+        // east; (u x f, u, f) is right-handed and at h=0 maps mesh +x->west,
+        // +y->up, +z->north — the left-handed MSH frame embedded without
+        // mirroring (module docs).
+        let f = to_world(north) * h.cos() + to_world(east) * h.sin();
+        let u = to_world(up);
+        out.push(PlacedScenery {
+            key: e.mesh,
+            scale: e.scale,
+            pos,
+            rot: from_cols(u.cross(f), u, f),
+        });
+    }
+    out
+}
+
+/// One GPU part of a scenery mesh (flat material tint, no textures —
+/// the accepted precedent for vendored meshes without a texture tree).
+pub struct SceneryPart {
+    pub mesh: GpuMesh,
+    pub albedo: [f32; 4],
+}
+
+/// The manifest's meshes, uploaded once per scenario boot. Like
+/// [`crate::VesselModels`] but from embedded bytes, not an asset scan.
+pub struct SceneryModels {
+    models: Vec<(&'static str, Vec<SceneryPart>)>,
+}
+
+impl SceneryModels {
+    pub fn new(renderer: &Renderer) -> Self {
+        let mut models = Vec::new();
+        for e in KSC_MANIFEST {
+            if models.iter().any(|(k, _)| *k == e.mesh) {
+                continue;
+            }
+            let mesh = embedded(e.mesh);
+            // One part per distinct material diffuse (same bucketing idea as
+            // VesselModels::split_parts, minus texture resolution).
+            let mut buckets: Vec<([f32; 4], Vec<usize>)> = Vec::new();
+            for (i, g) in mesh.groups.iter().enumerate() {
+                if g.vertices.is_empty() {
+                    continue;
+                }
+                let albedo = mesh
+                    .materials
+                    .get(g.material.unwrap_or(usize::MAX))
+                    .map(|m| m.diffuse)
+                    .unwrap_or([0.75, 0.75, 0.77, 1.0]);
+                match buckets.iter_mut().find(|(a, _)| *a == albedo) {
+                    Some(b) => b.1.push(i),
+                    None => buckets.push((albedo, vec![i])),
+                }
+            }
+            let parts = buckets
+                .into_iter()
+                .map(|(albedo, idx)| {
+                    let mut sub = msh::Mesh {
+                        name: mesh.name.clone(),
+                        groups: idx.iter().map(|&i| mesh.groups[i].clone()).collect(),
+                        materials: mesh.materials.clone(),
+                        textures: mesh.textures.clone(),
+                        ..Default::default()
+                    };
+                    sub.line_groups.clear();
+                    SceneryPart {
+                        mesh: renderer.upload_mesh(&sub),
+                        albedo,
+                    }
+                })
+                .collect();
+            models.push((e.mesh, parts));
+        }
+        SceneryModels { models }
+    }
+
+    /// GPU parts for a manifest mesh key (empty for line-only meshes).
+    pub fn parts(&self, key: &str) -> &[SceneryPart] {
+        self.models
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, p)| &p[..])
+            .unwrap_or(&[])
+    }
+}
+
+/// Draw items for placed scenery in the given view: true scale (no locator
+/// floor — scenery is ground geometry), studio light from the camera side
+/// like the vessels, so silhouettes read at any sun phase.
+pub fn scenery_items<'a>(
+    models: &'a SceneryModels,
+    placed: &[PlacedScenery],
+    view: &RenderView,
+) -> Vec<DrawItem<'a>> {
+    let mut items = Vec::new();
+    for p in placed {
+        let ldir = (view.eye - p.pos).normalized();
+        let light = [ldir.x as f32, ldir.y as f32, ldir.z as f32];
+        for part in models.parts(p.key) {
+            items.push(DrawItem {
+                mesh: &part.mesh,
+                transform: ModelTransform::scaled(p.rot, p.pos * view.scale, p.scale * view.scale),
+                albedo: part.albedo,
+                textures: None,
+                light_dir: light,
+                lit: true,
+                light_override: true,
+                transparent: false,
+            });
+        }
+    }
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eph_mjd() -> (ephem::Ephemeris, Mjd) {
+        // Same epoch as dg_launch.scn.
+        (ephem::Ephemeris::new(), Mjd::new(60000.0))
+    }
+
+    #[test]
+    fn manifest_is_sane_and_ksc_clustered() {
+        // Cluster bound: 0.05 deg of the LC-39 area centre.
+        for e in KSC_MANIFEST {
+            assert!(e.lat.is_finite() && e.lon.is_finite() && e.alt_m.is_finite());
+            assert!(
+                (e.lat - 28.6066).abs() < 0.05 && (e.lon + 80.6277).abs() < 0.05,
+                "{} outside the KSC cluster: {},{}",
+                e.mesh,
+                e.lat,
+                e.lon
+            );
+            assert!((0.0..360.0).contains(&e.heading_deg));
+            assert!(e.scale > 0.0 && e.scale <= 100.0);
+        }
+        assert_eq!(KSC_MANIFEST.len(), 16);
+    }
+
+    #[test]
+    fn every_manifest_mesh_resolves_and_has_triangles() {
+        for e in KSC_MANIFEST {
+            let m = embedded(e.mesh);
+            if e.mesh == "KSC_10" {
+                // Line-perimeter mesh: 4 vertices but no triangle indices.
+                assert_eq!(
+                    m.groups.iter().map(|g| g.indices.len() / 3).sum::<usize>(),
+                    0
+                );
+                assert!(m.groups.iter().map(|g| g.vertices.len()).sum::<usize>() > 0);
+                continue;
+            }
+            let tris: usize = m.groups.iter().map(|g| g.indices.len() / 3).sum();
+            assert!(tris > 0, "{} has no triangles", e.mesh);
+        }
+    }
+
+    #[test]
+    fn pad_anchor_matches_dg_launch_spawn() {
+        // Anchor alignment: the scn spawn POS and the LC-39A pad entry are
+        // the same authored point (module docs), so a landed DG sits on it.
+        let scn_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/dg_launch.scn");
+        let scn = scn::parse_file(&scn_path).expect("dg_launch.scn parses");
+        let v = scn.vessels.first().expect("one vessel");
+        let raw = v
+            .unknown
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("pos"))
+            .map(|(_, s)| s.as_str())
+            .expect("POS line");
+        let mut it = raw.split_whitespace();
+        let lon: f64 = it.next().unwrap().parse().unwrap();
+        let lat: f64 = it.next().unwrap().parse().unwrap();
+        let pad = KSC_MANIFEST
+            .iter()
+            .find(|e| e.mesh == "KSC_4")
+            .expect("39A deck entry");
+        let same = (pad.lat - lat).abs() < 1e-9 && (pad.lon - lon).abs() < 1e-9;
+        assert!(same, "pad entry {lat},{lon} != scn spawn");
+        // Sanity: the authored anchor is < 200 m from the published 39A
+        // coordinate cited in the module docs.
+        let r = 6_371_010.0f64;
+        let dp = (pad.lat - 28.60833).to_radians();
+        let dl = (pad.lon + 80.60444).to_radians() * pad.lat.to_radians().cos();
+        let dist = r * (dp * dp + dl * dl).sqrt();
+        assert!(dist < 200.0, "anchor {dist:.1} m from published LC-39A");
+    }
+
+    #[test]
+    fn world_placement_tracks_landed_vessels_at_two_epochs() {
+        let (eph, mjd) = eph_mjd();
+        let late = ksc_scenery(&eph, &Mjd(mjd.0 + 0.25)); // +6 h
+        for dmjd in [0.0, 0.25] {
+            let t = Mjd(mjd.0 + dmjd);
+            let placed = ksc_scenery(&eph, &t);
+            assert_eq!(placed.len(), KSC_MANIFEST.len());
+            for (e, p) in KSC_MANIFEST.iter().zip(&placed) {
+                // Exactly where landed_surface_state puts a vessel at the
+                // entry's own lat/lon/alt, in the render frame.
+                let st =
+                    physics::bridge::landed_surface_state(&eph, "Earth", e.lat, e.lon, e.alt_m, &t)
+                        .unwrap();
+                let want = vessel_ecliptic_pos(&eph, &t, "Earth", &st.pos).unwrap();
+                assert!(
+                    (want - p.pos).norm() < 1e-6,
+                    "{} off the landed-vessel surface frame at +{} d",
+                    e.mesh,
+                    dmjd
+                );
+                // Orthonormal, right-handed rotation.
+                let id = p.rot * p.rot.transpose();
+                for i in 0..3 {
+                    for j in 0..3 {
+                        assert!((id.m[i][j] - if i == j { 1.0 } else { 0.0 }).abs() < 1e-9);
+                    }
+                }
+                assert!((p.rot.det() - 1.0).abs() < 1e-9);
+            }
+        }
+        // Earth-rotation sync: over 6 h the complex rides through the
+        // render frame (rotation + orbit), not a frozen constant.
+        let a = ksc_scenery(&eph, &mjd);
+        assert!(
+            (a[0].pos - late[0].pos).norm() > 1.0e6,
+            "scenery did not move with the Earth over 6 h"
+        );
+    }
+
+    #[test]
+    fn local_up_and_heading_point_where_authored() {
+        let (eph, mjd) = eph_mjd();
+        let placed = ksc_scenery(&eph, &mjd);
+        let earth = eph.heliocentric("Earth", &mjd).unwrap();
+        for (e, p) in KSC_MANIFEST.iter().zip(&placed) {
+            // Mesh +y (column 2) is local vertical: parallel to up.
+            let up = (p.pos - earth).normalized();
+            let ycol = p.rot * Vec3::Y;
+            assert!(up.dot(ycol) > 0.999999, "{}: mesh up not vertical", e.mesh);
+        }
+        // Crawlerway strip's +z axis (column 3) aims at the VAB entry.
+        let i9 = KSC_MANIFEST.iter().position(|e| e.mesh == "KSC_9").unwrap();
+        let iv = KSC_MANIFEST.iter().position(|e| e.mesh == "Vab").unwrap();
+        let to_vab = (placed[iv].pos - placed[i9].pos).normalized();
+        let strip_z = placed[i9].rot * Vec3::Z;
+        assert!(to_vab.dot(strip_z) > 0.999, "crawlerway +z not at VAB");
+    }
+}
