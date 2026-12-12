@@ -84,6 +84,7 @@
 //! | compat typedefs `VESSEL2/SURFHANDLE/MESHHANDLE/PROPELLANT_HANDLE/THGROUP_HANDLE(int)/AIRFOILHANDLE/CTRLSURFHANDLE/VISHANDLE`, `THGROUP_*`, `AIRCTRL_*`, `LIFT_*`, `RCS_*`, `OAPI_KEY_*`, `KEYDOWN(k,sc)`, `KEYMOD_*`, `TOUCHDOWNVTX`, `PARTICLESTREAMSPEC`, `MGROUP_SCALE`, `veccpy/...`, `INT/SHORT`, `_snprintf_s/strncpy_s` | declared | classic vocabulary so real addons compile unchanged |
 //! | Pylon `.so`                     | WALL        | MSVC inline `__asm{}` stack probes (cpylonrt.cpp x2) + `return false` from `char*` (own bug) — not header-fixable, sources are read-only |
 //! | XR1 (XRVessels-2.x) `.so`       | WALL        | 2024-era API + partial checkout (XRGlobals.h absent); T63 modern-handle measurement (OV=2101) still stands — syntax-sweep report only |
+//! | SSV module sweep (313 TUs)      | T68         | native ssvmeshc builds + replays vcxproj prebuild → `build/meshres/*.h` (`scripts/ssv_gen_meshres.sh`, GPL source unmodified); `DrawAPI.h`/GDI re-declared; backslash includes aliased; gate `crates/orbitersdk_shim/tests/ssv_module_sweep.rs` pins SRB/OTS/IUS_SRM1/OBSS at ZERO |
 //!
 //! Gates: `tests/ext_addons.rs` (capability-gated on `ADDON_SRC`).
 //!

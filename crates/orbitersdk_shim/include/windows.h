@@ -16,6 +16,7 @@
 #include <time.h>
 
 typedef unsigned int DWORD;
+typedef unsigned int UINT;
 typedef int BOOL;
 typedef unsigned char BYTE;
 typedef unsigned short WORD;
@@ -23,6 +24,76 @@ typedef long LONG;
 typedef long long LONGLONG;
 typedef void *HANDLE;
 typedef void *HWND;
+
+/* ---- T68 GDI surface (SSV CT panels + DrawAPI consumers). Typedefs are
+ * opaque; the drawing calls are compile-only stand-ins — the shim renders
+ * nothing, matching its warn-stub model. ---- */
+typedef unsigned int COLORREF;
+typedef void *HDC;
+typedef void *HGDIOBJ;
+typedef void *HPEN;
+typedef void *HBRUSH;
+typedef void *HFONT;
+typedef void *HBITMAP;
+typedef struct tagPOINT { LONG x; LONG y; } POINT, *LPPOINT;
+typedef struct tagSIZE { LONG cx; LONG cy; } SIZE, *LPSIZE;
+typedef struct tagRECT { LONG left; LONG top; LONG right; LONG bottom; } RECT, *LPRECT;
+#define RGB(r, g, b) ((COLORREF)(((r) & 0xFF) | (((g) & 0xFF) << 8) | (((b) & 0xFF) << 16)))
+static inline HBRUSH CreateSolidBrush(COLORREF c) { (void)c; return 0; }
+static inline HGDIOBJ SelectObject(HDC dc, HGDIOBJ o) { (void)dc; return o; }
+static inline BOOL DeleteObject(HGDIOBJ o) { (void)o; return 1; }
+static inline int FillRect(HDC dc, const RECT *r, HBRUSH b) { (void)dc; (void)r; (void)b; return 0; }
+static inline BOOL MoveToEx(HDC dc, int x, int y, POINT *p) { (void)dc; (void)x; (void)y; (void)p; return 1; }
+static inline BOOL LineTo(HDC dc, int x, int y) { (void)dc; (void)x; (void)y; return 1; }
+/* T68 cont.: GDI call vocabulary used by SSV OV/vc panels (compile surface;
+ * the shim renders nothing — constants match Win32 values where SSV compares
+ * them, stubs return neutral defaults, warn-stub model as elsewhere). */
+#define PS_SOLID 0
+#define PS_DASH 1
+#define PS_DOT 2
+#define PS_USERSTYLE 7
+#define PS_GEOMETRIC 0x10
+#define FW_DONTCARE 0
+#define FW_THIN 100
+#define FW_NORMAL 400
+#define FW_MEDIUM 500
+#define FW_BOLD 700
+#define FW_HEAVY 900
+#define TA_LEFT 0
+#define TA_RIGHT 2
+#define TA_CENTER 6
+#define TA_TOP 0
+#define TA_BOTTOM 8
+#define TA_BASELINE 24
+#define TRANSPARENT 1
+#define OPAQUE 2
+#define NULL_PEN 1
+#define NULL_BRUSH 2
+#define WHITE_PEN 6
+#define WHITE_BRUSH 0
+#define BLACK_PEN 7
+#define BLACK_BRUSH 3
+#define SRCCOPY 0x00CC0020
+static inline HPEN CreatePen(int style, int width, COLORREF c) { (void)style; (void)width; (void)c; return 0; }
+static inline HFONT CreateFont(int h, int w = 0, int esc = 0, int ori = 0, int weight = FW_DONTCARE,
+                               BOOL italic = 0, BOOL und = 0, BOOL strike = 0, UINT cs = 0,
+                               UINT op = 0, UINT cp = 0, UINT q = 0, UINT pf = 0, const char *face = 0) {
+    (void)h; (void)w; (void)esc; (void)ori; (void)weight; (void)italic; (void)und;
+    (void)strike; (void)cs; (void)op; (void)cp; (void)q; (void)pf; (void)face; return 0;
+}
+static inline int TextOut(HDC dc, int x, int y, const char *s, int n) { (void)dc; (void)x; (void)y; (void)s; (void)n; return 0; }
+static inline int Rectangle(HDC dc, int x1, int y1, int x2, int y2) { (void)dc; (void)x1; (void)y1; (void)x2; (void)y2; return 0; }
+static inline int Ellipse(HDC dc, int x1, int y1, int x2, int y2) { (void)dc; (void)x1; (void)y1; (void)x2; (void)y2; return 0; }
+static inline int Polygon(HDC dc, const POINT *pts, int n) { (void)dc; (void)pts; (void)n; return 0; }
+static inline int BitBlt(HDC d, int x, int y, int w, int h, HDC s, int xs, int ys, DWORD rop) {
+    (void)d; (void)x; (void)y; (void)w; (void)h; (void)s; (void)xs; (void)ys; (void)rop; return 1;
+}
+static inline int SaveDC(HDC dc) { (void)dc; return 0; }
+static inline BOOL RestoreDC(HDC dc, int n) { (void)dc; (void)n; return 1; }
+static inline int SetBkMode(HDC dc, int m) { (void)dc; (void)m; return 0; }
+static inline HGDIOBJ GetStockObject(int i) { (void)i; return 0; }
+static inline HDC CreateCompatibleDC(HDC dc) { (void)dc; return 0; }
+static inline HBITMAP CreateCompatibleBitmap(HDC dc, int w, int h) { (void)dc; (void)w; (void)h; return 0; }
 
 typedef union LARGE_INTEGER {
     struct { DWORD LowPart; LONG HighPart; };

@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 orbiter-rs contributors
-//! T67 (issue #24 milestone 2) regression gate: per-module `-fsyntax-only`
-//! error baselines for the SSV *module* trees (everything except SSVlib,
-//! which ssvlib_compat_sweep.rs pins at zero). BEFORE T67 the wall was
-//! ~2.5k errors; T67 added the classic SRB/OTS/IUS surface (COLOUR4,
-//! LightEmitter, DEVMESHHANDLE, GROUPEDITSPEC, PARTICLESTREAMSPEC 2010
-//! layout, clbkVisual*/clbkPostCreation, oapi* texture/mesh-edit fns),
-//! taking SRB, OTS and IUS_SRM1 to ZERO.
-//!
-//! Baselines below are exact T67 measurements, re-measured by
-//! scripts/ssv_module_sweep.sh. Rule: only shrink goes down — a module may
-//! drop to fewer errors (header work), never more (regression). SRB/OTS/
-//! IUS_SRM1 are pinned at exactly 0. Skips when the (external, read-only)
-//! SSV checkout or a C++ compiler is absent; `SSV_SRC` (as in
-//! ssvlib_compat_sweep.rs, default /root/workspace/SSV) overrides location.
+//! T68 re-pin (issue #24 milestone 2): the T67 numbers counted `error:`
+//! lines only, and a missing include (meshres_*.h generated at MSVC prebuild
+//! upstream; DrawAPI.h; MSVC-style backslash includes) ABORTED the TU at the
+//! first fatal — one counted line hid the real wall behind it. T68 builds
+//! SSV's own ssvmeshc natively (scripts/ssv_gen_meshres.sh), replays its
+//! vcxproj prebuild to produce build/meshres/*, adds build/compat-inc
+//! backslash aliases and the DrawAPI.h/GDI shim surface, so every module now
+//! compiles to its true syntax wall. Baselines below are exact T68
+//! re-measurements (scripts/ssv_module_sweep.sh) UNDER THOSE HEADERS —
+//! rule unchanged: only shrink goes down; SRB/OTS/IUS_SRM1/OBSS pinned at 0.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,7 +36,11 @@ fn ssv_modules_root() -> Option<PathBuf> {
 }
 
 fn cxx() -> Option<String> {
-    let cxx = std::env::var("CXX").unwrap_or_else(|_| "c++".into());
+    // Baselines are gcc-canonical (curly-quote tallies are gcc
+    // diagnostics); honoring CXX made a clang leg report spurious
+    // baseline drift (ef74e75 follow-up). Clang coverage lives in the
+    // shim crate build, not this sweep.
+    let cxx = "g++".to_string();
     Command::new(&cxx)
         .arg("--version")
         .output()
@@ -61,26 +61,26 @@ fn collect_cpp(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// module -> (files, T67 baseline error count; ZERO_MODULES stay at 0).
-/// "T67 baseline, only shrink goes down."
+/// module -> (files, T68 baseline error count; ZERO_MODULES stay at 0).
+/// "T68 baseline (post meshres/DrawAPI re-pin), only shrink goes down."
 fn baselines() -> Vec<(&'static str, usize, usize)> {
     vec![
         ("SRB", 1, 0),
         ("OTS", 1, 0),
         ("IUS_SRM1", 1, 0),
-        ("ET", 1, 1),
-        ("OBSS", 1, 1),
-        ("MLP", 1, 1),
-        ("Xenon_Lights", 1, 1),
+        ("OBSS", 1, 0),
+        ("LC39", 1, 1),
+        ("SLC6", 1, 1),
         ("IUS_SRM2", 2, 2),
         ("Centaur", 2, 2),
         ("LCC", 2, 2),
-        ("LC39", 1, 1),
-        ("SLC6", 1, 1),
-        ("VAB", 4, 4),
-        ("CT", 13, 13),
-        ("(root)", 2, 128),
-        ("OV", 279, 1946),
+        ("Xenon_Lights", 1, 18),
+        ("ET", 1, 26),
+        ("VAB", 4, 49),
+        ("MLP", 1, 71),
+        ("(root)", 2, 159),
+        ("CT", 13, 173),
+        ("OV", 279, 2385),
     ]
 }
 
@@ -97,6 +97,20 @@ fn ssv_module_error_baselines_only_shrink() {
     let compat = inc.join("orbitersdk_compat.h");
     let ssvlibinc = root.join("SSVlib/include");
     let cjsoninc = root.join("cJSON/inc");
+    // T68: meshres_*.h headers + backslash-include aliases (generated from the
+    // read-only SSV tree by our own replay of its MSVC prebuild step).
+    let gen = repo_root().join("scripts/ssv_gen_meshres.sh");
+    let genout = Command::new("bash")
+        .arg(&gen)
+        .output()
+        .expect("gen script runs");
+    assert!(
+        genout.status.success(),
+        "ssv_gen_meshres.sh failed: {}",
+        String::from_utf8_lossy(&genout.stderr)
+    );
+    let meshres = repo_root().join("build/meshres");
+    let compatinc = repo_root().join("build/compat-inc");
 
     // Gather TU lists per module (recursive; OV subdirs roll up into OV).
     let mut entries: Vec<_> = std::fs::read_dir(&root)
@@ -150,6 +164,8 @@ fn ssv_module_error_baselines_only_shrink() {
     // only; keeping the gate under a minute matters more than determinism
     // of error ORDER — we only sum counts).
     let (compat, ssvlibinc, cjsoninc, inc, cxx) = (&compat, &ssvlibinc, &cjsoninc, &inc, &cxx);
+    let (meshres, compatinc) = (&meshres, &compatinc);
+    let rootp = &root;
     let nthreads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
@@ -177,7 +193,13 @@ fn ssv_module_error_baselines_only_shrink() {
                         let mut local: std::collections::BTreeMap<String, (usize, usize)> =
                             Default::default();
                         for (name, f) in chunk {
-                            let out = Command::new(cxx)
+                            // meshres include dirs: generated headers live per
+                            // top-level module; subdirs (OV/vc) roll up to it.
+                            let dir = f.parent().unwrap();
+                            let rel = dir.strip_prefix(rootp).unwrap_or(dir);
+                            let first = rel.components().next();
+                            let mut cmd = Command::new(cxx);
+                            let out = cmd
                                 .args(["-fsyntax-only", "-std=c++14", "-w", "-fpermissive"])
                                 .arg("-include")
                                 .arg(compat)
@@ -188,7 +210,16 @@ fn ssv_module_error_baselines_only_shrink() {
                                 .arg("-I")
                                 .arg(inc)
                                 .arg("-I")
-                                .arg(f.parent().unwrap())
+                                .arg(compatinc)
+                                .arg("-I")
+                                .arg(meshres.join(rel))
+                                .arg("-I")
+                                .arg(match first {
+                                    Some(c) => meshres.join(c.as_os_str()),
+                                    None => meshres.clone(),
+                                })
+                                .arg("-I")
+                                .arg(dir)
                                 .arg(f)
                                 .output()
                                 .expect("c++ runs");

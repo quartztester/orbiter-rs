@@ -185,6 +185,42 @@ bool oapiReadItem_bool(FILEHANDLE scn, const char *key,
                        bool &val);                 /* warn-stub -> false */
 double oapiRand(void);                             /* warn-stub -> 0 */
 
+/* T68 additions (SSV DrawAPI consumers + remaining module walls).
+ * Sketchpad/pool factories: the shim has no 2-D renderer, so pools return
+ * NULL — SSV guards its draw paths at runtime; compile surface is the goal. */
+void *oapiCreatePen(int style, int width, DWORD col,
+                    int nstipple = 0, const DWORD *stipple = 0); /* warn-stub -> NULL */
+void *oapiCreateBrush(DWORD col, int nstipple = 0,
+                      const DWORD *stipple = 0);    /* warn-stub -> NULL */
+void *oapiCreateFont(int height, bool prop, const char *face,
+                     int style = 0, int orientation = 0); /* warn-stub -> NULL */
+void oapiDeletePen(void *pen);                      /* warn-stub */
+void oapiDeleteBrush(void *brush);                  /* warn-stub */
+void oapiDeleteFont(void *font);                    /* warn-stub */
+void *oapiGetSketchpad(SURFHANDLE hSurface);        /* warn-stub -> NULL */
+void *oapiGetDC(SURFHANDLE hSurface);               /* warn-stub -> NULL (HDC) */
+void oapiReleaseDC(SURFHANDLE hSurface, void *dc);  /* warn-stub */
+/* classic object-type query (XenonLights) */
+#define OBJTP_STAR     1
+#define OBJTP_PLANET   2
+#define OBJTP_SHIP     3
+#define OBJTP_BASE     4
+#define OBJTP_DEBRIS   5
+#define OBJTP_ATMFLD   6
+#define OBJTP_NATURAL  7
+/* classic panel-mouse vocabulary (clbkMouse / clbkConsumeDirectKey VCs) */
+#define PANEL_MOUSE_IGNORE    0
+#define PANEL_MOUSE_LBDOWN    1
+#define PANEL_MOUSE_LBUP      2
+#define PANEL_MOUSE_LBPRESSED 3
+#define PANEL_MOUSE_RBDOWN    4
+#define PANEL_MOUSE_RBUP      5
+#define PANEL_MOUSE_RBPRESSED 6
+int oapiGetObjectType(OBJHANDLE hObj);              /* warn-stub -> 0 */
+void oapiWriteScenario_int(FILEHANDLE scn, const char *label, int val);    /* warn-stub */
+void oapiWriteScenario_double(FILEHANDLE scn, const char *label, double val); /* warn-stub */
+void oapiWriteScenario_uint(FILEHANDLE scn, const char *label, unsigned int val); /* warn-stub */
+
 #ifdef __cplusplus
 } /* extern "C" */
 /* classic no-arg debug-buffer form; C++ linkage so it can overload the

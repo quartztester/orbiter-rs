@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# T67 sweep: -fsyntax-only all SSV module TUs against shim headers.
+# T68 sweep: -fsyntax-only all SSV module TUs against shim headers.
+# Prereq: bash scripts/ssv_gen_meshres.sh (meshres_*.h + backslash aliases).
 # Usage: ssv_sweep.sh [outfile.json]
 set -uo pipefail
 root=/root/workspace/orbiter-rs
@@ -12,14 +13,17 @@ out="${1:-/tmp/ssv_sweep.json}"
 # module = top-level dir under $ssv (root-level files -> "(root)"); SSVlib excluded.
 run_one() {
   local f="$1"
+  local mod
+  mod=$(dirname "$f")
+  local mod1=${mod%%/*}
   local n
   n=$(g++ -fsyntax-only -std=c++14 -w -fpermissive \
-        -include "$compat" -I "$ssvlibinc" -I "/root/workspace/SSV/Orbitersdk/Space Shuttle Vessel/cJSON/inc" -I "$inc" -I "$(dirname "$f")" \
+        -include "$compat" -I "$ssvlibinc" -I "/root/workspace/SSV/Orbitersdk/Space Shuttle Vessel/cJSON/inc" -I "$inc" -I "$root/build/compat-inc" -I "$root/build/meshres/$mod" -I "$root/build/meshres/$mod1" -I "$mod" \
         "$f" 2>&1 | grep -c 'error:' )
   echo "$f $n" >> "$RESFILE"
 }
 export -f run_one
-export compat ssvlibinc inc
+export compat ssvlibinc inc root
 
 WORK=$(mktemp -d)
 RESFILE="$WORK/res.txt"; export RESFILE

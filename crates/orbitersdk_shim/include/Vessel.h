@@ -18,6 +18,7 @@
 
 #include <string>
 #include <vector>
+#include "windows.h" // own minimal alias: DWORD/HANDLE etc — header must be self-contained (macOS clang found Vessel.h order-dependent)
 
 #include "Vector.h"
 #include "Mesh.h"
@@ -63,7 +64,9 @@ typedef void *AIRFOILHANDLE;     /* aerodynamic control surface */
 typedef void *CTRLSURFHANDLE;    /* control surface (animation-linked) */
 typedef VESSEL4 VESSEL2;         /* Orbiter 2005-era vessel base name
                                   * (Pylon); same collapsed v0 class */
+typedef VESSEL4 VESSEL3;         /* Orbiter 2008-era vessel base name (T68) */
 typedef void *SURFHANDLE;        /* texture/surface registration handle */
+typedef void *PSTREAM_HANDLE;    /* classic particle-stream handle (T68) */
 /* T67: 2010 device-mesh handle. Upstream aliases oapi::Mesh*; the shim's
  * mesh model is the DeclMESH name-handle, so alias that (SRB/SLC6 pass
  * these to oapiSetTexture/oapiEditMeshGroup, never touch geometry). */
@@ -130,7 +133,9 @@ struct PARTICLESTREAMSPEC {
      * to PARTICLESTREAMSPEC::LVL_PSQRT, ::ATM_PLOG, ::LVL_FLAT, ::ATM_FLAT
      * as qualified enum values, so the names are the full tokens) */
     enum LEVELMODEL { LVL_CONST, LVL_LIN, LVL_SQU, LVL_INV, LVL_SQRT,
-                      LVL_PSQRT, LVL_PSLIN, LVL_EXP, LVL_FLAT };
+                      LVL_PSQRT, LVL_PSLIN, LVL_EXP, LVL_FLAT,
+                      LVL_PLIN /* T68: ET/MLP use it; appended (values are
+                                  symbolic for SSV, order not load-bearing) */ };
     enum ATMMODELMODEL { ATM_NONE, ATM_LIN_P, ATM_LIN_ATM, ATM_EXP_P,
                          ATM_EXP_ATM, ATM_PLOG, ATM_ATM_PLOG, ATM_ATM_PLIN,
                          ATM_PEXP, ATM_EXP_DIST, ATM_EXP_ALT, ATM_FLAT,
@@ -162,6 +167,10 @@ struct PARTICLESTREAMSPEC {
  * stores nothing (warn-stub), Activate is the only member SSV touches. */
 class LightEmitter {
 public:
+    /* upstream VisibilityState enum (SightModel visibility), T68 */
+    enum VisibilityState {
+        VIS_ALWAYS = 0, VIS_FULLVIEW = 1, VIS_SURFACE = 2, VIS_NONE = 3
+    };
     virtual ~LightEmitter() {}
     void Activate(bool enable);      // shim.cpp: warn-stub
     bool IsActive() const { return active; }
@@ -252,12 +261,18 @@ public:
     virtual void clbkPreStep(double simt, double simdt);
     virtual void clbkPostStep(double simt, double simdt, double ast);
     virtual int clbkMsg(int msg, const char *charparam);
+    /* T68: VMSG vocabulary (values shim-internal; syntax surface only) */
+#define VMSG_LUAINTERPRETER 1000
+#define VMSG_LUAINSTANCE    1001
     virtual void clbkTACChange(int id1, int id2);
     // T63: extended state exchange (classic signatures; shim default =
     // no-op/0, addons overriding them get called through GetStatusEx path
     // in a later milestone — declared so vessel classes compile unchanged)
     virtual void clbkSetStateExt(VESSELSTATUS2 *status);
     virtual int clbkGetStateExt(VESSELSTATUS2 *status);
+    /* T68: 2010 extended-state + focus callbacks (ET overrides these) */
+    virtual void clbkSetStateEx(const void *status);
+    virtual void clbkFocusChanged(bool input, OBJHANDLE hOldObj, OBJHANDLE hNewObj);
 
 
     /* T67: classic returns a raw char* (SSV strcmp/printf the result);

@@ -11,6 +11,7 @@
 #ifndef ORBITERSDK_SHIM_MESH_H
 #define ORBITERSDK_SHIM_MESH_H
 
+#include <cstddef> // NULL for standalone use (clang order-dependence, ef74e75 macOS)
 #include "Vector.h"
 
 struct DeclMESH {

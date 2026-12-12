@@ -381,6 +381,10 @@ int VESSEL4::clbkMsg(int, const char *) { return 0; }
 void VESSEL4::clbkTACChange(int, int) {}
 void VESSEL4::clbkSetStateExt(VESSELSTATUS2 *) {}
 int VESSEL4::clbkGetStateExt(VESSELSTATUS2 *) { return 0; }
+// T68: 2010 extended-state + focus callbacks (declared in Vessel.h;
+// no-op defaults — addons overriding them drive their own state).
+void VESSEL4::clbkSetStateEx(const void *) {}
+void VESSEL4::clbkFocusChanged(bool, OBJHANDLE, OBJHANDLE) {}
 
 // ---- T63 vessel-query surface (declarations + per-line coverage in
 // include/Vessel.h; warn-stubs use the same warn_once channel) ----

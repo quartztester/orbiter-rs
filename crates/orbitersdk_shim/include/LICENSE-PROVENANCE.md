@@ -52,6 +52,7 @@ this derivative use. Method NAMES and parameter shapes follow upstream so
 | `Mesh.h`             | `Mesh.h` `DeclMESH`                                      | opaque stub (v0) |
 | `Vessel.h`           | `VesselAPI.h` class `VESSEL4` (line 6403)                | subset re-declaration; vtable layout is OURS (source-recompilation model, no MSVC-ABI constraint) |
 | `Orbitersdk.h`       | `Orbitersdk.h` aggregator                                | compat aggregator (2010 free-function OAPI layer) |
+| `DrawAPI.h`          | `DrawAPI.h` 2024 edition (`oapi::Sketchpad/Pen/Brush/Font`, `IVECTOR2`)  | subset re-declaration (T68); no-op members — shim has no 2-D renderer; upstream file NOT copied (its 2024 body drags full `Orbitersdk.h` + D3D9) |
 | `orbitersdk_shim_abi.h` | — (ours) — host handshake / host function table       | original, AGPL-3.0-or-later |
 
 The SSV addon tree (`/root/workspace/SSV`, GPL-2.0) vendors no SDK headers;

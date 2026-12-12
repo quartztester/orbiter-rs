@@ -71,6 +71,7 @@ typedef short SHORT;
 #define _snprintf_s(buf, n, fmt, ...) snprintf(buf, n, fmt, __VA_ARGS__)
 #define strncpy_s(dst, n, src, cnt) strncpy(dst, src, cnt)
 #define _strnicmp strncasecmp
+#define _stricmp strcasecmp
 
 // --- MSVC <windows.h> max/min ----------------------------------------------
 // Provided as GLOBAL TEMPLATES (not macros): <windows.h> defines them as
