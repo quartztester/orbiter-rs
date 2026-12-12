@@ -10,3 +10,6 @@ mlua = { workspace = true }
 obcore = { path = "../obcore" }
 planetary = { path = "../planetary" }
 physics = { path = "../physics" }
+
+[dev-dependencies]
+obcore = { path = "../obcore" }
