@@ -21,6 +21,19 @@
 //!   ground velocity (`orbiter-ref/Src/Orbiter/Vessel.cpp:3566-3569`). The
 //!   old static point on the +X axis is gone. Without a `POS` key longitude
 //!   defaults to 0 (documented, still rotating).
+//! - T56 (issue #14): a landed vessel may name a base pad with
+//!   `BASE <name>:<pad>` (upstream `Vesselstatus.cpp:169-189`: name
+//!   resolved on the status body, pad centre coords via
+//!   `Base::Pad_EquPos`, overriding `POS`; a bare `BASE <name>` without
+//!   port only records the base and leaves `POS` in effect — same here).
+//!   We resolve the few named anchors in [`named_base_anchor`]; an
+//!   unresolvable name warns once and falls back to `POS` (upstream
+//!   aborts the load, `Vesselstatus.cpp:177-182`; a warning is our
+//!   documented tolerance). The pad `HEADING <deg>` token
+//!   (`Vesselstatus.cpp:184-186` → `surf_hdg`; real use e.g.
+//!   `Scenarios/2024 Edition/City lights at night.scn:88`) feeds
+//!   [`landed_surface_rot`], the body→ECI surface attitude
+//!   (local vertical + compass heading).
 //! - legacy `STATUS Orbit <body> <altitude>`: circular prograde equatorial
 //!   orbit at `radius + altitude` in the same primary-centred frame.
 //! - upstream legacy `STATUS Orbiting <body>` (T16 compat): the same Orbit
@@ -45,7 +58,7 @@
 //! Vessels with none of the above are skipped.
 
 use ephem::{ground, Ephemeris};
-use obcore::{BodyState, Mjd, Vec3};
+use obcore::{BodyState, Mat3, Mjd, Vec3};
 use planetary::PlanetarySystem;
 use scn::{Scenario, Vessel};
 
@@ -138,6 +151,116 @@ pub fn heliocentric_surface_state(
     Some(BodyState::new(
         planet.pos + tilt * local.pos,
         planet.vel + tilt * local.vel,
+    ))
+}
+
+/// LC-39A pad-centre anchor, `(lat_deg, lon_deg)` — the repo's single
+/// named landing base (T42/T56). Value is the `scenarios/dg_launch.scn`
+/// spawn `POS` (the pad mesh is placed there; published LC-39A coords sit
+/// ~51.8 m away — this anchor is ground truth, see `renderer::scenery`
+/// module docs). `renderer::scenery::LC39A_ANCHOR` mirrors this constant;
+/// the renderer test `physics_anchor_table_mirrors_scenery` pins them.
+pub const LC39A_ANCHOR: (f64, f64) = (28.60807, -80.60400);
+
+/// Resolve a scenario `BASE <name>:<pad>` name to a named landing anchor
+/// (T56). Matching is case-insensitive on the alphanumeric skeleton of the
+/// name (`LC-39A`, `lc 39 a`, `KSC` all hit). Only the anchors in this
+/// table resolve. shortcut: one anchor per base name — upstream keeps a
+/// per-pad table (`Base::Pad_EquPos`, `Vesselstatus.cpp:180-184`); upgrade
+/// when more KSC pads matter.
+pub fn named_base_anchor(name: &str) -> Option<(f64, f64)> {
+    let key: String = name
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    match key.as_str() {
+        "lc39a" | "ksc" => Some(LC39A_ANCHOR),
+        _ => None,
+    }
+}
+
+/// `BASE <name>:<pad>` of a legacy vessel block (top-level key, lands in
+/// `Vessel::unknown` via the scn parser's tolerant arm) — `Some((name,
+/// anchor))` when it names a resolvable pad, `None` otherwise. A bare
+/// `BASE <name>` without `:pad` never overrides position, matching
+/// upstream's `strtok` structure (`Vesselstatus.cpp:171-185`: pad coords
+/// are applied only when a port token follows). Warns once on an
+/// unresolvable pad name (upstream aborts the load instead,
+/// `Vesselstatus.cpp:177-182`).
+fn base_pad_anchor(v: &Vessel) -> Option<(f64, f64)> {
+    let raw = v
+        .unknown
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("base"))?
+        .1
+        .clone();
+    let (name, port) = raw.split_once(':')?;
+    let name = name.trim();
+    if port.trim().is_empty() || name.is_empty() {
+        return None;
+    }
+    match named_base_anchor(name) {
+        Some(a) => Some(a),
+        None => {
+            eprintln!(
+                "physics::bridge: landing base '{name}' has no known anchor on Earth; \
+                 falling back to POS (documented default 0,0 if absent)"
+            );
+            None
+        }
+    }
+}
+
+/// Landed surface position `(lat_deg, lon_deg)`: named base pad anchor if
+/// the vessel names one (T56), else legacy `POS`, else documented (0, 0).
+/// Shared by [`vessel_state`] and [`landed_surface_params`] so placement
+/// and save round-trip can never disagree.
+fn landed_pos(v: &Vessel) -> (f64, f64) {
+    base_pad_anchor(v)
+        .or_else(|| pos_latlon(v))
+        .unwrap_or((0.0, 0.0))
+}
+
+/// Landed pad heading [deg] from the upstream `HEADING` token
+/// (`Vesselstatus.cpp:184-186` → `surf_hdg`), `None` when absent
+/// (upstream default 0).
+pub fn landed_heading_deg(v: &Vessel) -> Option<f64> {
+    v.unknown
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("heading"))
+        .and_then(|(_, val)| val.trim().parse().ok())
+}
+
+/// Body→ECI attitude of a landed vessel: columns `(right, up, nose)` with
+/// body `+y` = local vertical, `+z` (nose) at compass heading
+/// `heading_deg` measured clockwise from local north toward east — the
+/// same mesh convention as the T42 scenery placement
+/// (`renderer::scenery::ksc_scenery`: columns `(u×f, u, f)`), carried
+/// through the identical `ecef_to_eci` chain as [`landed_surface_state`],
+/// so vessel and pad frames are consistent to rounding.
+pub fn landed_surface_rot(
+    eph: &Ephemeris,
+    body: &str,
+    lat_deg: f64,
+    lon_deg: f64,
+    heading_deg: f64,
+    mjd: &Mjd,
+) -> Option<Mat3> {
+    let rot = eph.rotation_angle(body, mjd).unwrap_or(0.0);
+    let (lat, lon) = (lat_deg.to_radians(), lon_deg.to_radians());
+    // Sphere model (same as scenery): geodetic == geocentric.
+    let up = ground::geodetic_to_ecef(lat, lon, 0.0, 1.0);
+    let east = Vec3::Z.cross(up).normalized();
+    let north = up.cross(east);
+    let h = heading_deg.to_radians();
+    let f = north * h.cos() + east * h.sin();
+    let cols = [up.cross(f), up, f].map(|v| ground::ecef_to_eci(v, rot));
+    // Mat3::new is row-major; columns (right, up, nose).
+    Some(Mat3::new(
+        [cols[0].x, cols[1].x, cols[2].x],
+        [cols[0].y, cols[1].y, cols[2].y],
+        [cols[0].z, cols[1].z, cols[2].z],
     ))
 }
 
@@ -299,9 +422,11 @@ fn vessel_state(v: &Vessel, eph: &Ephemeris, mjd: &Mjd) -> Option<(String, BodyS
     match kind.to_ascii_lowercase().as_str() {
         "landed" => {
             // Surface frame (T11): rotating-planet attachment replaces the
-            // old static point at +X. Orbiter legacy `POS` = "lng lat" deg.
+            // old static point at +X. Orbiter legacy `POS` = "lng lat" deg;
+            // a named `BASE <name>:<pad>` takes precedence (T56, upstream
+            // `Pad_EquPos` overrides `surf_lng/lat`, Vesselstatus.cpp:180-184).
             let alt = extra_f64(v, "alt").unwrap_or(0.0);
-            let (lat, lon) = pos_latlon(v).unwrap_or((0.0, 0.0));
+            let (lat, lon) = landed_pos(v);
             let s = landed_surface_state(eph, body.name, lat, lon, alt, mjd)?;
             Some((v.name.clone(), s))
         }
@@ -369,7 +494,7 @@ fn pos_latlon(v: &Vessel) -> Option<(f64, f64)> {
 /// [`crate::persist`] so a save→load cycle recovers the anchor exactly.
 pub fn landed_surface_params(v: &Vessel) -> (f64, f64, f64) {
     let alt = extra_f64(v, "alt").unwrap_or(0.0);
-    let (lat, lon) = pos_latlon(v).unwrap_or((0.0, 0.0));
+    let (lat, lon) = landed_pos(v);
     (lat, lon, alt)
 }
 

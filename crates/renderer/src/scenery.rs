@@ -784,6 +784,17 @@ mod tests {
     }
 
     #[test]
+    fn physics_anchor_table_mirrors_scenery() {
+        // T56 (issue #14): the physics bridge resolves named landing bases
+        // (`BASE KSC:1` etc.) against its own LC39A_ANCHOR; it must stay
+        // byte-identical to this crate's T42 pad anchor.
+        assert_eq!(physics::bridge::LC39A_ANCHOR, LC39A_ANCHOR);
+        assert!(physics::bridge::named_base_anchor("KSC").is_some());
+        assert!(physics::bridge::named_base_anchor("lc-39 A").is_some());
+        assert!(physics::bridge::named_base_anchor("Habana").is_none());
+    }
+
+    #[test]
     fn world_placement_tracks_landed_vessels_at_two_epochs() {
         let (eph, mjd) = eph_mjd();
         let late = ksc_scenery(&eph, &Mjd(mjd.0 + 0.25)); // +6 h

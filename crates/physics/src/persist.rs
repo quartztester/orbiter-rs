@@ -255,13 +255,27 @@ pub fn from_scn_text(
                 s.state = BodyState {
                     pos: state.pos,
                     vel: state.vel,
-                    // landed AROT is only honoured upstream when the
-                    // extended-info flag passes (Vesselstatus.cpp:587-590;
-                    // unset legacy files carry arot.x = 10, line 147)
-                    quat: Some(match arot {
-                        Some(a) if a.x <= 4.0 => obcore::Quat::from_euler_arot(a),
-                        _ => obcore::Quat::IDENTITY,
-                    }),
+                    // T56 (issue #14): a pad `HEADING` (upstream
+                    // `surf_hdg`, Vesselstatus.cpp:184-186) sets the
+                    // surface attitude — local vertical + compass heading —
+                    // replacing the inertial AROT that legacy stock files
+                    // carry (upstream too: landed AROT only honoured with
+                    // the extended-info flag, Vesselstatus.cpp:587-590;
+                    // unset legacy files carry arot.x = 10, line 147).
+                    // Our own saves write no HEADING (to_scn_text), so the
+                    // AROT branch below keeps save→load→save a fixed point.
+                    quat: Some(
+                        match bridge::landed_heading_deg(v).and_then(|hd| {
+                            bridge::landed_surface_rot(&eph, &body_name, lat, lon, hd, &mjd)
+                                .map(crate::vessel::quat_from_rot)
+                        }) {
+                            Some(q) => q,
+                            None => match arot {
+                                Some(a) if a.x <= 4.0 => obcore::Quat::from_euler_arot(a),
+                                _ => obcore::Quat::IDENTITY,
+                            },
+                        },
+                    ),
                 };
                 // T43: our landed PARKING_BRAKE record (see to_scn_text);
                 // absent = landed default (ON, Orbiter #508 semantics —
