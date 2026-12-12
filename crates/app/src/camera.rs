@@ -169,6 +169,19 @@ impl OrbitCamera {
         }
     }
 
+    /// Swap what the camera orbits (F focus cycle), preserving ALL orbit
+    /// state: yaw/pitch/distance/zoom/up/velocities/clamps/planes untouched.
+    ///
+    /// Issue #18 hook: internal view modes (cockpit/chase, upstream 739)
+    /// land later. Any view change or target swap MUST route through this
+    /// method — rebuilding the `OrbitCamera` (only `startup_camera`/
+    /// `build_scene` may, i.e. scenario load) would reset the track/orbit
+    /// state the issue requires to persist. Pinned by
+    /// `retarget_preserves_orbit_state_across_focus_cycle` in tests/camera.rs.
+    pub fn retarget(&mut self, target: CameraTarget) {
+        self.target = target;
+    }
+
     /// Apply one input event (velocity impulse or immediate distance change).
     pub fn apply(&mut self, ev: &InputEvent) {
         match *ev {

@@ -349,3 +349,40 @@ fn lights_toggle_classifies() {
     assert_eq!(c.throttle, 0.4);
     assert_eq!(c.warp, 8.0);
 }
+
+/// Issue #18 keymap half: the F key must reach `Command::Focus` AND the
+/// resulting camera transition (next_focus + retarget — exactly what
+/// `app.rs` does) must leave the orbit state untouched. Keymap and camera
+/// persistence pinned in one headless test.
+#[test]
+fn f_focus_command_preserves_camera_orbit_state() {
+    use app::camera::{CameraTarget, InputEvent, Key, OrbitCamera};
+    let mut ctrl = Controls::default();
+    let cmd = ctrl.apply(controls::classify(&Event::Key(
+        key_action(&code(KeyCode::KeyF)).expect("F is bound"),
+    )));
+    assert_eq!(cmd, Command::Focus, "F key -> focus command");
+
+    let vessels = vec!["Ares".to_string(), "ISS".to_string()];
+    let mut cam = OrbitCamera::new(CameraTarget::Body("Earth".into()));
+    cam.apply(&InputEvent::KeyPress(Key::YawLeft));
+    cam.apply(&InputEvent::Scroll(2.0));
+    cam.update(1.0 / 60.0);
+    let (yaw, pitch, dist, zoom, vel_yaw) =
+        (cam.yaw, cam.pitch, cam.distance, cam.zoom, cam.vel_yaw);
+    assert!(
+        vel_yaw != 0.0 && dist != 1.0e7,
+        "preset state is non-default"
+    );
+
+    // The exact app.rs Command::Focus transition.
+    let i = controls::next_focus(&vessels, None).unwrap();
+    cam.retarget(CameraTarget::Vessel(vessels[i].clone()));
+
+    assert_eq!(cam.target, CameraTarget::Vessel("Ares".into()));
+    assert_eq!(
+        (cam.yaw, cam.pitch, cam.distance, cam.zoom, cam.vel_yaw),
+        (yaw, pitch, dist, zoom, vel_yaw),
+        "orbit state reset by focus transition"
+    );
+}

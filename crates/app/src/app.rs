@@ -1383,7 +1383,9 @@ impl App {
                     scene.focus_idx = Some(i);
                     let name = scene.hud.summary.vessels[i].clone();
                     scene.hud.focused = Some(name.clone());
-                    scene.camera.target = CameraTarget::Vessel(name);
+                    // Issue #18: swap only the target — orbit state (mode,
+                    // yaw/pitch/zoom/velocity) must persist through the cycle.
+                    scene.camera.retarget(CameraTarget::Vessel(name));
                 }
             }
             controls::Command::ApCycle | controls::Command::BrakeToggle => {

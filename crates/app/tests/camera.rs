@@ -214,3 +214,80 @@ fn camera_view_matches_earth_view_on_iss_fixture() {
         );
     }
 }
+
+/// Issue #18 premise check: internal view modes (cockpit/chase) do not
+/// exist yet, so nothing resets orbit state through view cycling. What DOES
+/// exist — the F focus cycle — must swap only the target. Full-field
+/// snapshot pins that `retarget` preserves the whole track/orbit state
+/// (mode, angles, distance, zoom, velocities, clamps, planes) across every
+/// step of a wrap-around focus cycle, before view modes ever land.
+#[test]
+fn retarget_preserves_orbit_state_across_focus_cycle() {
+    let vessels: Vec<String> = ["Ares", "ISS", "Vostok"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mut cam = OrbitCamera::new(app::camera::CameraTarget::Body("Earth".into()));
+    // Push every field off its default so a rebuild-on-cycle cannot pass.
+    cam.apply(&InputEvent::MouseDelta { dx: 12.0, dy: -7.0 });
+    cam.apply(&InputEvent::KeyPress(Key::ZoomIn));
+    cam.apply(&InputEvent::Scroll(3.0));
+    cam.update(1.0 / 60.0);
+    cam.up = Vec3::new(0.1, 0.2, 0.97).normalized();
+    cam.min_distance = 321.0;
+    cam.max_distance = 4.5e10;
+    cam.near = 0.05;
+    cam.far = 900.0;
+    cam.sky = false;
+    cam.min_dot_px = Some(1.5);
+
+    #[derive(PartialEq, Debug)]
+    struct Snap {
+        distance: f64,
+        min_distance: f64,
+        max_distance: f64,
+        yaw: f64,
+        pitch: f64,
+        vel_yaw: f64,
+        vel_pitch: f64,
+        zoom: f64,
+        up: (f64, f64, f64),
+        near: f32,
+        far: f32,
+        sky: bool,
+        min_dot_px: Option<f64>,
+    }
+    let snap = |c: &OrbitCamera| Snap {
+        distance: c.distance,
+        min_distance: c.min_distance,
+        max_distance: c.max_distance,
+        yaw: c.yaw,
+        pitch: c.pitch,
+        vel_yaw: c.vel_yaw,
+        vel_pitch: c.vel_pitch,
+        zoom: c.zoom,
+        up: (c.up.x, c.up.y, c.up.z),
+        near: c.near,
+        far: c.far,
+        sky: c.sky,
+        min_dot_px: c.min_dot_px,
+    };
+    let before = snap(&cam);
+
+    let mut idx: Option<usize> = None;
+    for step in 0..4 {
+        let i = app::controls::next_focus(&vessels, idx).expect("vessels");
+        idx = Some(i);
+        cam.retarget(app::camera::CameraTarget::Vessel(vessels[i].clone()));
+        assert_eq!(
+            cam.target.name(),
+            vessels[step % 3],
+            "target follows F cycle step {step}"
+        );
+        assert_eq!(
+            snap(&cam),
+            before,
+            "orbit state reset on focus cycle step {step}"
+        );
+    }
+}
