@@ -28,21 +28,96 @@ pub fn default_addon_dir() -> PathBuf {
     }
 }
 
-/// Startup scan used by cli + app (T63): loads `default_addon_dir()/*.so`
-/// and logs the ModulesState line (files + classes) to stderr when
-/// non-empty. The in-game enable UI is a later milestone; everything the
-/// UI will need is on [`AddonRegistry::modules`].
+/// Startup scan used by cli + app (T63, T64): loads
+/// `default_addon_dir()/*.so` honouring the enable state in
+/// [`addons_cfg_path`] (disabled files are LISTED but never dlopened) and
+/// logs the ModulesState line (enabled files + classes) to stderr when
+/// non-empty.
 pub fn startup_scan() -> AddonRegistry {
-    let reg = AddonRegistry::scan(&default_addon_dir());
-    if !reg.modules().is_empty() {
-        let mods: Vec<String> = reg
-            .modules()
-            .iter()
-            .map(|m| format!("{}[{}]", m.file, m.classes.join(",")))
-            .collect();
+    let disabled = load_disabled_cfg(&addons_cfg_path());
+    let reg = AddonRegistry::scan_with(&default_addon_dir(), &disabled);
+    let mods: Vec<String> = reg
+        .modules()
+        .iter()
+        .filter(|m| m.enabled)
+        .map(|m| format!("{}[{}]", m.file, m.classes.join(",")))
+        .collect();
+    if !mods.is_empty() {
         eprintln!("addons loaded: {}", mods.join(" "));
     }
     reg
+}
+
+// ---- enable/disable persistence (T64, Config/addons.cfg) ----------------
+//
+// Our own INI-ish format (same shape as app's config.rs, one key per
+// module file): `NAME.so=true|false` per line, `#` comments and blank
+// lines skipped. A module absent from the file is ENABLED (classic
+// Modules dialog: unchecked in file = on). Malformed or bad-value lines
+// are skipped with a warning — unlike config.rs there is no whole-file
+// corrupt state, because a half-broken enable list must never disable
+// every addon.
+
+/// Path of the enable-state file: `Config/addons.cfg` under the process
+/// cwd; `ORBITER_CONFIG_DIR` replaces the `Config` directory (test seam,
+/// same spirit as `ORBITER_ADDON_DIR`).
+pub fn addons_cfg_path() -> PathBuf {
+    let dir = match std::env::var_os("ORBITER_CONFIG_DIR") {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => PathBuf::from("Config"),
+    };
+    dir.join("addons.cfg")
+}
+
+/// Parse addons.cfg text -> list of DISABLED module file names. See the
+/// module comment for the format and the lenient-line policy.
+pub fn parse_disabled_cfg(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bad = |why: &str| {
+            eprintln!("warning: addons.cfg line {}: {why} — skipped", i + 1);
+        };
+        let Some((k, v)) = line.split_once('=') else {
+            bad("expected NAME.so=true|false");
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim().to_ascii_lowercase());
+        if k.is_empty() {
+            bad("empty module file name");
+            continue;
+        }
+        match v.as_str() {
+            "true" => (),
+            "false" => out.push(k.to_string()),
+            _ => bad("value must be true|false"),
+        }
+    }
+    out
+}
+
+/// Read + parse the cfg file (missing file = nobody disabled).
+pub fn load_disabled_cfg(path: &Path) -> Vec<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse_disabled_cfg(&text),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Write the full enable state (`NAME.so=true|false` rows) to `path`,
+/// creating the parent directory. Round-trips through [`parse_disabled_cfg`].
+pub fn write_cfg_rows(path: &Path, rows: &[(String, bool)]) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let mut s = String::from("# orbiter-rs addon enable state — NAME.so=true|false\n");
+    for (file, enabled) in rows {
+        s.push_str(&format!("{file}={enabled}\n"));
+    }
+    std::fs::write(path, s).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// What one addon `.so` contributes (ModulesState entry).
@@ -50,8 +125,13 @@ pub fn startup_scan() -> AddonRegistry {
 pub struct ModuleInfo {
     /// File name of the `.so` (e.g. `testaddon_vessel.so`).
     pub file: String,
-    /// Vessel class names it registers.
+    /// Vessel class names it registers (EMPTY for a module listed but
+    /// disabled at scan time — classes are discovered by dlopen, so they
+    /// stay unknown until the module is enabled and loaded).
     pub classes: Vec<String>,
+    /// Enable state (Config/addons.cfg; unlisted = enabled). Disabled
+    /// modules resolve NO class and spawn NOTHING.
+    pub enabled: bool,
 }
 
 /// Vessel capabilities the addon reported from `clbkSetClassCaps`.
@@ -80,7 +160,9 @@ pub struct AddonVessel {
 
 /// Loaded addons + class registry (safe façade over [`crate::loader`]).
 pub struct AddonRegistry {
-    libs: Vec<AddonLib>,
+    /// (module file name, live lib) — only ENABLED-and-
+    /// loaded modules have an entry; AddonVessel.lib_idx indexes this.
+    libs: Vec<(String, AddonLib)>,
     modules: Vec<ModuleInfo>,
 }
 
@@ -103,6 +185,14 @@ impl AddonRegistry {
     /// not a shim addon (open/handshake failure) is SKIPPED with a stderr
     /// warning — a foreign `.so` never aborts the scan.
     pub fn scan(dir: &Path) -> Self {
+        Self::scan_with(dir, &[])
+    }
+
+    /// Scan honouring a disabled-file list (T64): a disabled `.so` still
+    /// gets a ModulesState row (`enabled = false`, empty classes — its
+    /// classes are only discoverable via dlopen) but is NEVER dlopened, so
+    /// resolving or spawning its classes is impossible until enabled.
+    pub fn scan_with(dir: &Path, disabled: &[String]) -> Self {
         let mut reg = Self::new();
         let mut entries: Vec<PathBuf> = match std::fs::read_dir(dir) {
             Ok(rd) => rd
@@ -113,18 +203,28 @@ impl AddonRegistry {
         };
         entries.sort(); // deterministic load order
         for path in entries {
+            let file = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            if disabled.iter().any(|d| d == &file) {
+                reg.modules.push(ModuleInfo {
+                    file,
+                    classes: Vec::new(),
+                    enabled: false,
+                });
+                continue;
+            }
             match loader::load_addon(&path) {
                 Ok(lib) => {
                     let classes = lib.class_names();
                     reg.modules.push(ModuleInfo {
-                        file: path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned(),
+                        file: file.clone(),
                         classes,
+                        enabled: true,
                     });
-                    reg.libs.push(lib);
+                    reg.libs.push((file, lib));
                 }
                 Err(e) => eprintln!("warning: addon {}: {e} — skipped", path.display()),
             }
@@ -138,17 +238,22 @@ impl AddonRegistry {
         &self.modules
     }
 
-    /// All registered class names across all modules.
+    /// All registered class names across ENABLED modules.
     pub fn classes(&self) -> impl Iterator<Item = (&str, &str)> {
         self.modules
             .iter()
+            .filter(|m| m.enabled)
             .flat_map(|m| m.classes.iter().map(move |c| (m.file.as_str(), c.as_str())))
     }
 
-    /// Registry-miss consult: `Some((module_file, class))` if any loaded
-    /// addon registers `class` (case-insensitive, upstream CLASSNAME rule).
+    /// Registry-miss consult (THE resolution choke point, T64):
+    /// `Some(module_file)` if any ENABLED addon registers `class`
+    /// (case-insensitive, upstream CLASSNAME rule). Disabled modules are
+    /// invisible here — cli `info`/`simulate` and every caller route
+    /// through this single gate.
     pub fn class(&self, class: &str) -> Option<&str> {
         self.modules.iter().find_map(|m| {
+            m.enabled.then(|| ())?;
             m.classes
                 .iter()
                 .find(|c| c.eq_ignore_ascii_case(class))
@@ -160,26 +265,74 @@ impl AddonRegistry {
     pub fn load_file(&mut self, path: &Path) -> Result<(), LoaderError> {
         let lib = loader::load_addon(path)?;
         let classes = lib.class_names();
+        let file = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         self.modules.push(ModuleInfo {
-            file: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            file: file.clone(),
             classes,
+            enabled: true,
         });
-        self.libs.push(lib);
+        self.libs.push((file, lib));
         Ok(())
     }
 
-    /// Instantiate `class`, run `clbkSetClassCaps`, return the live vessel.
-    pub fn spawn(&self, class: &str, sim_mjd: f64) -> Option<AddonVessel> {
-        let idx = self.libs.iter().position(|lib| {
-            lib.class_names()
+    /// Current enable state of a listed module (unknown file = enabled,
+    /// the unlisted-in-cfg default).
+    pub fn is_enabled(&self, file: &str) -> bool {
+        self.modules
+            .iter()
+            .find(|m| m.file == file)
+            .is_none_or(|m| m.enabled)
+    }
+
+    /// T64 live toggle. ENABLE dlopens `file` (from `dir`) at that moment
+    /// and fills its class list. DISABLE only drops it from resolution —
+    /// an already-mapped C++ addon is never dlclose'd (static state makes
+    /// hot-unload unsafe), so the lib stays resident until restart; the
+    /// Modules dialog states this. Unknown file = Err.
+    pub fn set_enabled(&mut self, dir: &Path, file: &str, enabled: bool) -> Result<(), String> {
+        let idx = self
+            .modules
+            .iter()
+            .position(|m| m.file == file)
+            .ok_or_else(|| format!("unknown module {file}"))?;
+        if self.modules[idx].enabled == enabled {
+            return Ok(());
+        }
+        if enabled {
+            if !self.libs.iter().any(|(f, _)| f == file) {
+                let lib =
+                    loader::load_addon(&dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
+                self.modules[idx].classes = lib.class_names();
+                self.libs.push((file.to_string(), lib));
+            }
+        }
+        self.modules[idx].enabled = enabled;
+        Ok(())
+    }
+
+    /// Persist the full enable state to `path` (see [`write_cfg_rows`]).
+    pub fn write_cfg(&self, path: &Path) -> Result<(), String> {
+        write_cfg_rows(
+            path,
+            &self
+                .modules
                 .iter()
-                .any(|c| c.eq_ignore_ascii_case(class))
-        })?;
-        let lib = &self.libs[idx];
+                .map(|m| (m.file.clone(), m.enabled))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// Instantiate `class`, run `clbkSetClassCaps`, return the live vessel.
+    /// The spawn choke point (T64): shares [`Self::class`], so a disabled
+    /// module's classes are refused here too.
+    pub fn spawn(&self, class: &str, sim_mjd: f64) -> Option<AddonVessel> {
+        let file = self.class(class)?;
+        let idx = self.libs.iter().position(|(f, _)| f == file)?;
+        let lib = &self.libs[idx].1;
         // loader island owns all unsafety; this returns None if create fn
         // missing. We pass through a raw pointer we only hand back to it.
         let obj = lib.create(class)?;
@@ -204,7 +357,7 @@ impl AddonRegistry {
 
     /// Read back the caps the vessel recorded during clbkSetClassCaps.
     pub fn caps(&self, v: &AddonVessel) -> AddonCaps {
-        let lib = &self.libs[v.lib_idx];
+        let lib = &self.libs[v.lib_idx].1;
         let raw = raw_caps(lib, v.obj);
         let mut out = AddonCaps {
             empty_mass_kg: raw.empty_mass_kg,
@@ -226,7 +379,7 @@ impl AddonRegistry {
             h.sim_time = sim_time;
             h.navmode = navmode;
         });
-        (self.libs[v.lib_idx].pre_step)(v.obj, sim_time, dt);
+        (self.libs[v.lib_idx].1.pre_step)(v.obj, sim_time, dt);
         loader::with_host(|h| h.throttle_out)
     }
 
@@ -235,12 +388,12 @@ impl AddonRegistry {
     pub fn msg(&self, v: &AddonVessel, msg: i32, param: &str) -> i32 {
         use std::ffi::CString;
         let c = CString::new(param).unwrap_or_default();
-        (self.libs[v.lib_idx].msg)(v.obj, msg, c.as_ptr())
+        (self.libs[v.lib_idx].1.msg)(v.obj, msg, c.as_ptr())
     }
 
     /// Read/force the host navmode the vessel sees (negative = read only).
     pub fn navmode(&self, v: &AddonVessel, set: i32) -> i32 {
-        (self.libs[v.lib_idx].navmode)(v.obj, set)
+        (self.libs[v.lib_idx].1.navmode)(v.obj, set)
     }
 
     /// Host log lines produced so far (debug strings, caps notes, stub

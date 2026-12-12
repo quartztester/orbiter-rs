@@ -34,8 +34,11 @@ pub const RUN_BUTTON: &str = "Run";
 pub const SETTINGS_BUTTON: &str = "Settings";
 /// Leave the application (Launchpad footer button).
 pub const QUIT_BUTTON: &str = "Quit";
+/// Open the Modules (addon enable) dialog — the classic Launchpad button
+/// word; doubles as the dialog heading (like SETTINGS_BUTTON/SETTINGS_HEADER).
+pub const MODULES_BUTTON: &str = "Modules";
 /// Keyboard hints row under the Launchpad buttons.
-pub const MENU_KEY_HINTS: &str = "Up/Down select | Enter = Run | Q quit";
+pub const MENU_KEY_HINTS: &str = "Up/Down select | Enter = Run | M modules | Q quit";
 /// Section header above the keyboard binding table.
 pub const KEYS_HEADER: &str = "keys";
 /// Section header above the gamepad binding table.
@@ -60,6 +63,8 @@ pub const WARP_SLOWER_FASTER: &str = "warp slower / faster";
 pub const FOCUS_NEXT_ACTION: &str = "focus next vessel";
 pub const SAVE_SCENARIO_ACTION: &str = "save scenario";
 pub const MENU_OVERLAY_ACTION: &str = "menu overlay on/off (no-op at launchpad)";
+/// Open the Modules dialog (KEYMAP row, T64).
+pub const MODULES_ACTION: &str = "modules (addon enable/disable)";
 pub const QUIT_ACTION: &str = "quit";
 
 // ---- Gamepad help table actions (menu::PADMAP) -------------------------
@@ -91,6 +96,17 @@ pub const CAMERA_SPEED_SUFFIX: &str = " x";
 pub const SAVE_DIR_LABEL: &str = "save dir (empty = scenario dir):";
 pub const SAVE_DIR_HINT: &str = "scenario directory";
 pub const CLOSE_SETTINGS_BUTTON: &str = "Close (Esc)";
+
+// ---- Modules dialog (T64) ------------------------------------------------
+
+/// Keys row in the Modules dialog.
+pub const MODULES_KEY_HINTS: &str = "Up/Down select | Enter/Space toggle | Esc close";
+/// Shown when the Addon dir holds no modules at all.
+pub const MODULES_EMPTY: &str = "(no addon modules found)";
+/// Honest note: disabling drops a module from class resolution now, but a
+/// loaded lib is never dlclose'd (hot-unload of C++ addons is unsafe) — it
+/// stays mapped until restart and is skipped by the next startup scan.
+pub const MODULES_DISABLE_NOTE: &str = "disable applies to new loads; loaded libs unmap at restart";
 pub const GRAPHICS_HEADER: &str = "Graphics";
 pub const FULLSCREEN_CHECK: &str = "fullscreen (borderless)";
 pub const PRESENT_MODE_NOTE: &str = "present mode takes effect after restart";
@@ -123,6 +139,7 @@ mod tests {
         (RUN_BUTTON, "RUN_BUTTON"),
         (SETTINGS_BUTTON, "SETTINGS_BUTTON"),
         (QUIT_BUTTON, "QUIT_BUTTON"),
+        (MODULES_BUTTON, "MODULES_BUTTON"),
         (MENU_KEY_HINTS, "MENU_KEY_HINTS"),
         (KEYS_HEADER, "KEYS_HEADER"),
         (GAMEPAD_HEADER, "GAMEPAD_HEADER"),
@@ -140,6 +157,7 @@ mod tests {
         (FOCUS_NEXT_ACTION, "FOCUS_NEXT_ACTION"),
         (SAVE_SCENARIO_ACTION, "SAVE_SCENARIO_ACTION"),
         (MENU_OVERLAY_ACTION, "MENU_OVERLAY_ACTION"),
+        (MODULES_ACTION, "MODULES_ACTION"),
         (QUIT_ACTION, "QUIT_ACTION"),
         (PAD_ROLL_ACTION, "PAD_ROLL_ACTION"),
         (PAD_PITCH_ACTION, "PAD_PITCH_ACTION"),
@@ -162,6 +180,9 @@ mod tests {
         (SAVE_DIR_LABEL, "SAVE_DIR_LABEL"),
         (SAVE_DIR_HINT, "SAVE_DIR_HINT"),
         (CLOSE_SETTINGS_BUTTON, "CLOSE_SETTINGS_BUTTON"),
+        (MODULES_KEY_HINTS, "MODULES_KEY_HINTS"),
+        (MODULES_EMPTY, "MODULES_EMPTY"),
+        (MODULES_DISABLE_NOTE, "MODULES_DISABLE_NOTE"),
         (GRAPHICS_HEADER, "GRAPHICS_HEADER"),
         (FULLSCREEN_CHECK, "FULLSCREEN_CHECK"),
         (PRESENT_MODE_NOTE, "PRESENT_MODE_NOTE"),

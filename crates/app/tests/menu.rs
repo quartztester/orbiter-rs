@@ -9,8 +9,8 @@
 use app::app::{parse_args, repo_scenarios_dir};
 use app::camera::{scale_event, scale_key_impulse, InputEvent, Key, OrbitCamera};
 use app::menu::{
-    back_to_menu, close_settings, confirm_selection, filter_entries, format_mjd_utc,
-    move_selection, open_settings, press_escape, scan_scenarios, MenuEntry, UiState,
+    back_to_menu, close_settings, confirm_selection, filter_entries, format_mjd_utc, module_row,
+    move_selection, open_modules, open_settings, press_escape, scan_scenarios, MenuEntry, UiState,
 };
 use std::path::PathBuf;
 
@@ -407,4 +407,90 @@ fn filter_narrows_by_name_or_description() {
     assert_eq!(f("ksc"), ["dg_launch"], "matches description");
     assert_eq!(f("orbit"), ["earth_flyover"], "substring in description");
     assert!(f("zzz").is_empty());
+}
+
+// ---- T64: Modules dialog seams (pure) ------------------------------------
+
+#[test]
+fn modules_view_transitions() {
+    assert_eq!(
+        open_modules(UiState::Menu),
+        (UiState::MenuModules, UiState::Menu)
+    );
+    assert_eq!(
+        open_modules(UiState::SimEsc),
+        (UiState::SimModules, UiState::SimEsc)
+    );
+    // Esc closes back onto the base (classic dialog behavior).
+    assert_eq!(press_escape(UiState::MenuModules), (UiState::Menu, false));
+    assert_eq!(press_escape(UiState::SimModules), (UiState::SimEsc, false));
+    // Scene stays behind the in-game variant only.
+    assert!(UiState::SimModules.in_sim());
+    assert!(!UiState::MenuModules.in_sim());
+    assert_eq!(back_to_menu(UiState::MenuModules), UiState::Menu);
+}
+
+#[test]
+fn module_row_shows_file_classes_and_state() {
+    use orbitersdk_shim::registry::ModuleInfo;
+    let on = ModuleInfo {
+        file: "x.so".into(),
+        classes: vec!["A".into(), "B".into()],
+        enabled: true,
+    };
+    let off = ModuleInfo {
+        file: "y.so".into(),
+        classes: vec![],
+        enabled: false,
+    };
+    let l = module_row(&on);
+    assert!(
+        l.contains("x.so") && l.contains("A,B") && l.contains("[enabled]"),
+        "{l}"
+    );
+    let l = module_row(&off);
+    assert!(l.contains("y.so") && l.contains("[disabled]"), "{l}");
+}
+
+/// App-level write path: toggling flips enable AND persists addons.cfg.
+/// Capability-gated on the real Addon/testaddon_vessel.so (skip if absent
+/// and unbuildable) — same policy as the shim modules tests.
+#[test]
+fn modules_toggle_writes_cfg() {
+    use app::app::App;
+    use orbitersdk_shim::registry::AddonRegistry;
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let so = root.join("Addon/testaddon_vessel.so");
+    if !so.exists() {
+        let ok = std::process::Command::new("bash")
+            .arg(root.join("scripts/build_addon.sh"))
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ok || !so.exists() {
+            eprintln!("SKIP: no C++ toolchain / addon .so");
+            return;
+        }
+    }
+    let dir = temp_scratch("modules-toggle");
+    let addon = dir.join("Addon");
+    std::fs::create_dir_all(&addon).unwrap();
+    std::fs::copy(&so, addon.join("testaddon_vessel.so")).unwrap();
+    let cfg = dir.join("Config/addons.cfg");
+
+    let mut reg = AddonRegistry::scan(&addon);
+    assert_eq!(reg.class("TestVessel"), Some("testaddon_vessel.so"));
+    // Toggle -> disabled: refused at the choke point + persisted false.
+    App::toggle_addon_module(&mut reg, &addon, &cfg, "testaddon_vessel.so").unwrap();
+    assert!(reg.class("TestVessel").is_none());
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    assert!(text.contains("testaddon_vessel.so=false"), "{text}");
+    // Toggle back -> live-enabled (dlopen delta) + persisted true.
+    App::toggle_addon_module(&mut reg, &addon, &cfg, "testaddon_vessel.so").unwrap();
+    assert_eq!(reg.class("TestVessel"), Some("testaddon_vessel.so"));
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    assert!(text.contains("testaddon_vessel.so=true"), "{text}");
 }

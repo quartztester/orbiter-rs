@@ -180,13 +180,20 @@ pub enum UiState {
     MenuSettings,
     /// Settings page opened from the Sim Esc overlay.
     SimSettings,
+    /// T64 Modules (addon enable) dialog opened from the Launchpad.
+    MenuModules,
+    /// T64 Modules dialog opened from the Sim Esc overlay.
+    SimModules,
 }
 
 impl UiState {
     /// True when a scene is loaded underneath (input/sim-stepping active
     /// only in plain `Sim`; the scene still DRAWS behind the Sim overlays).
     pub fn in_sim(self) -> bool {
-        matches!(self, UiState::Sim | UiState::SimEsc | UiState::SimSettings)
+        matches!(
+            self,
+            UiState::Sim | UiState::SimEsc | UiState::SimSettings | UiState::SimModules
+        )
     }
 
     /// True when the settings page is up (over either base state).
@@ -204,6 +211,8 @@ pub fn press_escape(s: UiState) -> (UiState, bool) {
         UiState::SimEsc => (UiState::Sim, false),
         UiState::MenuSettings => (UiState::Menu, false),
         UiState::SimSettings => (UiState::SimEsc, false),
+        UiState::MenuModules => (UiState::Menu, false),
+        UiState::SimModules => (UiState::SimEsc, false),
         UiState::Menu => (UiState::Menu, false),
     }
 }
@@ -219,6 +228,33 @@ pub fn open_settings(s: UiState) -> (UiState, UiState) {
 /// Close the settings page back onto the state it was opened from.
 pub fn close_settings(from: UiState) -> UiState {
     from
+}
+
+/// T64 MODULES opened from `s`: returns `(modules state, base to return
+/// to)` — same shape as [`open_settings`] (classic Launchpad Modules
+/// button; the Esc overlay offers it too so addons are enable-able
+/// in-game after launch).
+pub fn open_modules(s: UiState) -> (UiState, UiState) {
+    match s {
+        UiState::Menu | UiState::MenuModules => (UiState::MenuModules, UiState::Menu),
+        _ => (UiState::SimModules, UiState::SimEsc),
+    }
+}
+
+/// T64 Modules dialog row label: "file — ClassA,ClassB [enabled]"
+/// (disabled rows show "[disabled]"; classes are empty until a
+/// start-disabled module is enabled — see shim ModuleInfo docs).
+pub fn module_row(m: &orbitersdk_shim::registry::ModuleInfo) -> String {
+    format!(
+        "{} \u{2014} {} [{}]",
+        m.file,
+        if m.classes.is_empty() {
+            "\u{2014}".to_string()
+        } else {
+            m.classes.join(",")
+        },
+        if m.enabled { "enabled" } else { "disabled" }
+    )
 }
 
 /// "Back to main menu" from any state (the app drops the scene to match).
@@ -261,6 +297,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("F", crate::ui_text::FOCUS_NEXT_ACTION),
     ("F9", crate::ui_text::SAVE_SCENARIO_ACTION),
     ("Esc", crate::ui_text::MENU_OVERLAY_ACTION),
+    ("M", crate::ui_text::MODULES_ACTION),
     ("Q", crate::ui_text::QUIT_ACTION),
 ];
 

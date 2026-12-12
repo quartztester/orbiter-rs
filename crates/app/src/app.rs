@@ -949,6 +949,12 @@ enum UiAction {
     Resize(u32, u32),
     /// T36 graphics: toggle borderless fullscreen on the live window.
     SetFullscreen(bool),
+    /// T64: open the Modules dialog (Launchpad button / M key / Esc).
+    OpenModules,
+    /// T64: toggle enable state of one addon module (writes addons.cfg).
+    ToggleModule(String),
+    /// T64: close the Modules dialog back to its base state.
+    CloseModules,
 }
 
 /// Windowed app state; `None` until winit's Resumed creates the window.
@@ -967,6 +973,10 @@ pub struct App {
     selected: Option<usize>,
     /// T36 Launchpad filter box text (narrows the scenario list live).
     filter: String,
+    /// T64: state to return to when the Modules dialog closes.
+    modules_from: UiState,
+    /// T64: selected row in the Modules dialog list.
+    modules_sel: Option<usize>,
     /// T36: renderer moved OUT of Scene — it owns the window surface and
     /// must survive scenario load/unload (menu <-> sim round trips).
     renderer: Option<renderer::Renderer>,
@@ -1008,6 +1018,8 @@ impl App {
             entries: Vec::new(),
             selected: None,
             filter: String::new(),
+            modules_from: UiState::Menu,
+            modules_sel: None,
             renderer: None,
             scene: None,
             window: None,
@@ -1029,6 +1041,21 @@ impl App {
     /// ModulesState of the startup addon scan (file + class names per .so).
     pub fn addon_modules(&self) -> &[orbitersdk_shim::registry::ModuleInfo] {
         self.addons.modules()
+    }
+
+    /// T64: toggle one module and persist the FULL enable state — the
+    /// single write path shared by the dialog's keys and mouse clicks.
+    /// Enable dlopens now; disable refuses resolution now (see shim
+    /// `AddonRegistry::set_enabled` for the residency semantics).
+    pub fn toggle_addon_module(
+        reg: &mut orbitersdk_shim::registry::AddonRegistry,
+        addon_dir: &std::path::Path,
+        cfg_path: &std::path::Path,
+        file: &str,
+    ) -> Result<(), String> {
+        let now = !reg.is_enabled(file);
+        reg.set_enabled(addon_dir, file, now)?;
+        reg.write_cfg(cfg_path)
     }
 
     /// Scenario search path: `--scenario-dir` dirs first (they shadow),
@@ -1059,6 +1086,11 @@ impl App {
             self.selected = menu::move_selection(None, 0, self.entries.len());
             self.filter.clear();
         }
+        if matches!(next, UiState::MenuModules | UiState::SimModules)
+            && !matches!(self.ui, UiState::MenuModules | UiState::SimModules)
+        {
+            self.modules_sel = menu::move_selection(None, 0, self.addons.modules().len());
+        }
         self.ui = next;
     }
 
@@ -1087,6 +1119,22 @@ impl App {
                 self.ui = settings;
             }
             UiAction::CloseSettings => self.ui = menu::close_settings(self.settings_from),
+            UiAction::CloseModules => {
+                let base = self.modules_from;
+                self.apply_ui(base);
+            }
+            UiAction::OpenModules => {
+                let (next, from) = menu::open_modules(self.ui);
+                self.apply_ui(next);
+                self.modules_from = from;
+            }
+            UiAction::ToggleModule(file) => {
+                let dir = orbitersdk_shim::registry::default_addon_dir();
+                let cfg = orbitersdk_shim::registry::addons_cfg_path();
+                if let Err(e) = Self::toggle_addon_module(&mut self.addons, &dir, &cfg, &file) {
+                    eprintln!("warning: modules: {e}");
+                }
+            }
             UiAction::Resume => self.ui = UiState::Sim,
             UiAction::Save => {
                 let dir = self.effective_save_dir();
@@ -1298,6 +1346,38 @@ impl App {
                                 self.load_scenario(&p);
                             }
                         }
+                        // T64: M opens the classic Modules dialog.
+                        KeyCode::KeyM if !text_focus => {
+                            self.run_action(UiAction::OpenModules);
+                        }
+                        KeyCode::KeyQ => self.exit = true,
+                        _ => (),
+                    }
+                    return;
+                }
+                // T64 Modules dialog: list navigation (same arrow/Enter
+                // convention as the Launchpad list; Enter/Space toggles).
+                UiState::MenuModules | UiState::SimModules => {
+                    if repeat {
+                        return;
+                    }
+                    let n = self.addons.modules().len();
+                    match code {
+                        KeyCode::ArrowUp => {
+                            self.modules_sel = menu::move_selection(self.modules_sel, -1, n);
+                        }
+                        KeyCode::ArrowDown => {
+                            self.modules_sel = menu::move_selection(self.modules_sel, 1, n);
+                        }
+                        KeyCode::Enter | KeyCode::Space => {
+                            if let Some(f) = self
+                                .modules_sel
+                                .and_then(|i| self.addons.modules().get(i))
+                                .map(|m| m.file.clone())
+                            {
+                                self.run_action(UiAction::ToggleModule(f));
+                            }
+                        }
                         KeyCode::KeyQ => self.exit = true,
                         _ => (),
                     }
@@ -1307,6 +1387,11 @@ impl App {
                 // focus); all other keys are swallowed until it closes.
                 UiState::SimEsc | UiState::SimSettings | UiState::MenuSettings => {
                     let text_focus = self.egui_ctx.memory(|m| m.focused().is_some());
+                    // T64: M opens Modules from the Esc overlay too.
+                    if code == KeyCode::KeyM && self.ui == UiState::SimEsc && !text_focus {
+                        self.run_action(UiAction::OpenModules);
+                        return;
+                    }
                     if code == KeyCode::KeyQ && !text_focus {
                         self.exit = true;
                     }
@@ -1482,6 +1567,8 @@ impl App {
             entries,
             selected,
             filter,
+            addons,
+            modules_sel,
             renderer,
             scene,
             window,
@@ -1894,6 +1981,11 @@ impl App {
                                         if ui.button(ui_text::SETTINGS_BUTTON).clicked() {
                                             acts.push(UiAction::OpenSettings);
                                         }
+                                        // T64: the classic Launchpad Modules
+                                        // button (hidden until this existed).
+                                        if ui.button(ui_text::MODULES_BUTTON).clicked() {
+                                            acts.push(UiAction::OpenModules);
+                                        }
                                         if ui.button(ui_text::QUIT_BUTTON).clicked() {
                                             acts.push(UiAction::Quit);
                                         }
@@ -1949,12 +2041,55 @@ impl App {
                                     if ui.button(ui_text::SETTINGS_BUTTON).clicked() {
                                         acts.push(UiAction::OpenSettings);
                                     }
+                                    // T64: addons are enable-able IN-GAME.
+                                    if ui.button(ui_text::MODULES_BUTTON).clicked() {
+                                        acts.push(UiAction::OpenModules);
+                                    }
                                     if ui.button(ui_text::BACK_TO_MENU_BUTTON).clicked() {
                                         acts.push(UiAction::BackToMenu);
                                     }
                                     ui.separator();
                                     ui.label(
                                         egui::RichText::new(ui_text::ESC_KEY_HINTS).weak().small(),
+                                    );
+                                });
+                            });
+                    }
+                    UiState::MenuModules | UiState::SimModules => {
+                        egui::Area::new(egui::Id::new("orbiter-modules"))
+                            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                            .show(root, |ui| {
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.heading(ui_text::MODULES_BUTTON);
+                                    let mods = addons.modules();
+                                    if mods.is_empty() {
+                                        ui.label(ui_text::MODULES_EMPTY);
+                                    }
+                                    for (i, m) in mods.iter().enumerate() {
+                                        let resp = ui.selectable_label(
+                                            *modules_sel == Some(i),
+                                            menu::module_row(m),
+                                        );
+                                        if resp.hovered() {
+                                            *modules_sel = Some(i);
+                                        }
+                                        if resp.clicked() {
+                                            acts.push(UiAction::ToggleModule(m.file.clone()));
+                                        }
+                                    }
+                                    ui.separator();
+                                    ui.label(
+                                        egui::RichText::new(ui_text::MODULES_DISABLE_NOTE)
+                                            .weak()
+                                            .small(),
+                                    );
+                                    if ui.button(ui_text::CLOSE_SETTINGS_BUTTON).clicked() {
+                                        acts.push(UiAction::CloseModules);
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(ui_text::MODULES_KEY_HINTS)
+                                            .weak()
+                                            .small(),
                                     );
                                 });
                             });
