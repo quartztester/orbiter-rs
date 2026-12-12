@@ -50,6 +50,35 @@
 //! | `VESSEL4::Set/GetThrusterLevel` | implemented | host throttle outbox/inbox |
 //! | `VESSEL4::Get/SetNavMode`       | partial     | host-owned navmode int (0 KILLROT 1 HOLD 2 PROGRADE 3 RETROGRADE); Set logs only |
 //!
+//! ## T63 additions (SSVlib surface, issue #24 milestone 2)
+//!
+//! | symbol                          | status      | semantics |
+//! |---------------------------------|-------------|-----------|
+//! | `oapiWriteLog` / `oapiWriteLogV`| implemented | host log line (V = vsnprintf first) |
+//! | `oapiDebugString()` (no-arg)    | implemented | writable 512-byte debug buffer (classic overload) |
+//! | `oapiGetVesselInterface`        | implemented | alias cast (v0 OBJHANDLE == VESSEL4*) |
+//! | `oapiGetVesselCount/ByIndex`    | warn-stub   | -> 0 / NULL (no host vessel list) |
+//! | `oapiGetSize/SurfaceElevation`  | warn-stub   | -> 0.0 (no body/terrain model) |
+//! | `oapiGetRotationMatrix` /`...ObliquityMatrix` | warn-stub | -> identity |
+//! | `oapiGetPlanetPeriod`           | warn-stub   | -> 0.0 |
+//! | `oapiGlobalToLocal/LocalToGlobal`| warn-stub  | -> copy (frame rotation needs body state) |
+//! | `oapiEquToLocal`                | warn-stub   | -> zero |
+//! | `oapiWriteLine`, `oapiReadScenario_nextline`, `oapiWriteScenario_*`, `oapiVCTriggerRedrawArea` | warn-stub | no scenario stream / VC canvas in v0 |
+//! | `VESSEL4::GetHandle/GetMass`    | implemented | self / recorded empty mass |
+//! | `VESSEL4::GetThrusterCount/HandleByIndex/Dir/Ref/Level/Max` | implemented | recorded thrusters |
+//! | `VESSEL4::GetThrusterIsp`       | warn-stub   | -> 0.0 (no ISP model) |
+//! | `VESSEL4::GetRelativePos/Vel, GetGlobalPos, GetRotationMatrix, GetSurfaceRef, GetStatusEx, DefSetStateEx, Attachment*, Local2Global/Global2Local/LocalRot/GlobalRot` | warn-stub | neutral defaults (zero/identity/self/NULL) — needs host body & docking state |
+//! | `VESSEL4::CreateAnimation/AddAnimationComponent/SetAnimation` | warn-stub | -1/NULL (no animation rig) |
+//! | `clbkSetStateExt/clbkGetStateExt` | declared  | default no-op/0 |
+//!
+//! Math/typedef compat lives in `include/` (classic lowercase math,
+//! `PI/PI2/PI05/DEG/RAD`, `VESSEL`/`OBJHANDLE` collapse, `VESSELSTATUS2`,
+//! MGROUP_*); MSVC-isms (`sscanf_s`, `sprintf_s`, `_strnicmp`, `uint`,
+//! `UINT`, `DWORD`, global `max/min`, `std::exception("...")`,
+//! `<windows.h>` LARGE_INTEGER/QPC) live in `include/orbitersdk_compat.h`,
+//! force-included for TUs that include no Orbiter header (SSVlib
+//! FlipFlopD.cpp precedent). Gates: `tests/ssvlib_compat_sweep.rs`.
+//!
 //! # v0 limits (documented shortcuts)
 //! - ONE host process state slot per shim `.so` load ([`loader::HostState`]
 //!   is a process global): upgrade to per-ctx state when multiple live

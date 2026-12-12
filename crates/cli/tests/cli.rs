@@ -726,3 +726,44 @@ fn tle_to_scn_rejects_bad_checksum_and_verify_flag_passes() {
     let _ = std::fs::remove_file(good);
     let _ = std::fs::remove_file(bad);
 }
+
+/// T63 (issue #24): `simulate`/`info` resolve addon classes through the
+/// startup /Addon scan — addon_demo.scn now loads with production wiring
+/// (no test-only registry code). Capability-gated: skips without a C++
+/// toolchain or prebuilt Addon/testaddon_vessel.so.
+#[test]
+fn addon_class_resolves_via_startup_scan_in_cli() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let so = root.join("Addon/testaddon_vessel.so");
+    if !so.exists() {
+        let ok = std::process::Command::new("bash")
+            .arg(root.join("scripts/build_addon.sh"))
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ok || !so.exists() {
+            eprintln!("SKIP: no C++ toolchain / addon .so");
+            return;
+        }
+    }
+    let out = cli()
+        .arg("info")
+        .arg(fixture("addon_demo.scn"))
+        .env("ORBITER_ADDON_DIR", root.join("Addon"))
+        .output()
+        .expect("orbiter-cli info");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        stdout.contains("CLASS TestVessel resolved via addon testaddon_vessel.so"),
+        "expected addon resolution line, got:\n{stdout}"
+    );
+    // stderr startup line proves the scan (ModulesState) ran.
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        stderr.contains("addons loaded: testaddon_vessel.so[TestVessel]"),
+        "expected startup scan line, got:\n{stderr}"
+    );
+}

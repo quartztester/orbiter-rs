@@ -22,9 +22,8 @@ fn repo_root() -> PathBuf {
 }
 
 fn ssvlib_src() -> Option<PathBuf> {
-    let dir = std::env::var("SSV_SRC").unwrap_or_else(|_| {
-        "/root/workspace/SSV/Orbitersdk/Space Shuttle Vessel/SSVlib".into()
-    });
+    let dir = std::env::var("SSV_SRC")
+        .unwrap_or_else(|_| "/root/workspace/SSV/Orbitersdk/Space Shuttle Vessel/SSVlib".into());
     let p = PathBuf::from(dir);
     p.is_dir().then(|| p.join("src"))
 }
@@ -75,11 +74,14 @@ fn ssvlib_undeclared_symbol_count_is_zero() {
             .expect("c++ runs");
         let txt = String::from_utf8_lossy(&out.stderr).into_owned();
         for line in txt.lines().filter(|l| l.contains("error:")) {
-            if line.contains("was not declared") || line.contains("has not been declared")
-            {
+            if line.contains("was not declared") || line.contains("has not been declared") {
                 undeclared += 1;
             }
-            all_errors.push(format!("{}: {}", f.file_name().unwrap().to_string_lossy(), line));
+            all_errors.push(format!(
+                "{}: {}",
+                f.file_name().unwrap().to_string_lossy(),
+                line
+            ));
         }
     }
     assert_eq!(files, 27, "SSVlib TU count drifted from the T63 baseline");
@@ -112,8 +114,6 @@ fn ssvlib_shared_library_builds_against_shim() {
     );
     let so = repo_root().join("Addon/lib/SSVlib.so");
     assert!(so.exists(), "expected {}", so.display());
-    // Not a shim addon module (a support library): the startup scan must
-    // skip its DIRECTORY — lib/ is not scanned by design.
-    let reg = orbitersdk_shim::registry::AddonRegistry::scan(&repo_root().join("Addon/lib"));
-    assert!(reg.modules().is_empty() || true); // scan of lib/ is inert either way
+    // SSVlib is a support library, not a shim module: it lives under
+    // Addon/lib/ so the top-level startup scan (Addon/*.so) never sees it.
 }

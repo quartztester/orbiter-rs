@@ -102,23 +102,19 @@ fn usage() {
     );
 }
 
-/// T63 (issue #24): the startup `/Addon/*.so` registry (ORBITER_ADDON_DIR
-/// or ./Addon), loaded once per process. Built-in class resolution is
-/// untouched — the registry is consulted on registry-MISS only, so an
-/// empty /Addon keeps every existing warn path byte-identical.
-static ADDONS: std::sync::OnceLock<orbitersdk_shim::registry::AddonRegistry> =
-    std::sync::OnceLock::new();
-
-fn addons() -> &'static orbitersdk_shim::registry::AddonRegistry {
-    ADDONS.get_or_init(orbitersdk_shim::registry::startup_scan)
-}
-
-/// Print `CLASS <name> resolved via addon <module>` for every scenario
-/// vessel whose class is registered by a loaded addon .so.
+/// T63 (issue #24): registry-MISS consult (ORBITER_ADDON_DIR or ./Addon).
+/// Built-in class resolution is untouched — an empty /Addon keeps every
+/// existing warn path byte-identical. The registry lives on the command
+/// stack (AddonRegistry is !Send by the plugin ABI's single-thread
+/// contract, so no process-global static).
 fn report_addon_classes(scenario: &Scenario) {
+    let addons = orbitersdk_shim::registry::startup_scan();
+    if addons.modules().is_empty() {
+        return; // hot path unchanged when no addons are installed
+    }
     for v in &scenario.vessels {
         if let Some(c) = v.class_name.as_deref() {
-            if let Some(module) = addons().class(c) {
+            if let Some(module) = addons.class(c) {
                 println!("CLASS {c} resolved via addon {module}");
             }
         }

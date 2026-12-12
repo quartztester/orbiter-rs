@@ -40,7 +40,10 @@ fn run(thrust_on: bool, secs: f64) -> (BodyState, Vec<String>) {
         &shim_smoke_support::repo_root().join("Addon"),
     );
     let (sc, _mjd, st) = fixture_state();
-    let class = sc.vessels[0].class_name.as_deref().expect("fixture CLASSNAME");
+    let class = sc.vessels[0]
+        .class_name
+        .as_deref()
+        .expect("fixture CLASSNAME");
     assert_eq!(
         reg.class(class),
         Some("testaddon_vessel.so"),
