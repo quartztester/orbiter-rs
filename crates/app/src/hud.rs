@@ -59,6 +59,10 @@ pub struct Hud {
     pub warp: f64,
     /// Focus-vessel flight telemetry from `VesselSim` (T20; None = no sim).
     pub flight: Option<FlightReadout>,
+    /// T43 (issue #3) AP readout: the focused vessel's autopilot label
+    /// (e.g. `"ALT HOLD tgt 2000 m"`), painted as one `AP …` line in the
+    /// classic NAV vocabulary. `None` = AP off (line omitted).
+    pub ap: Option<String>,
     /// T25 orbit readout: classical elements of the focus vessel's state
     /// around its primary (`physics::orbital::kepler_elements`, mu/radius
     /// from `VesselSim::primary` — bridge-seeded from the planetary
@@ -68,8 +72,8 @@ pub struct Hud {
 
 /// Keybinding help line painted verbatim — must mirror `app::key_action`
 /// exactly (T36 rule: never show bindings the code does not implement).
-pub const KEY_HELP: &str = "T/G thr +/- | X cut | P/R/H pro/ret/hold | [ ] warp \
-                            | F focus | F9 save | WASD/arrows cam | wheel zoom \
+pub const KEY_HELP: &str = "T/G thr +/- | X cut | P/R/H pro/ret/hold | N ap cycle | B brake \
+                            | [ ] warp | F focus | F9 save | WASD/arrows cam | wheel zoom \
                             | drag orbit | Esc menu | Q quit";
 
 /// Live flight telemetry for the focus vessel (T20; filled by
@@ -101,6 +105,7 @@ impl Hud {
             speed_km_s: None,
             warp: 1.0,
             flight: None,
+            ap: None,
             orbit: None,
         }
     }
@@ -140,6 +145,11 @@ impl Hud {
                 "thr {:.0}% | {} | warp {:.1} s/step | mjd {:.5}",
                 f.throttle_pct, f.mode, f.warp_dt, f.mjd
             ));
+        }
+        // T43: one AP readout line, appended after the flight line so the
+        // pinned lines[0..3] indices keep their meaning.
+        if let Some(label) = &self.ap {
+            v.push(format!("AP {label}"));
         }
         // T25: orbit apses + eccentricity (appended after the T20 lines so
         // the pinned lines[0..3] exact-match tests keep their indices).

@@ -99,6 +99,19 @@ pub fn to_scn_text(vessels: &[ScnVessel<'_>], mjd: Mjd, focus: Option<&str>) -> 
                 // (Vessel.cpp:8338-8340); no VROT landed (VROT's slot
                 // doubles as ALT there, Vesselstatus.cpp:322).
                 push_arot(&mut out, sim);
+                // T43 parking brake. No upstream scn token exists: grep of
+                // the ref tree Src/, Config/, Scenarios/ for PARKING/BRAKE
+                // finds only the DG *airbrake* record
+                // (`AerodynSubsys.cpp:332 SaveState(scn, "AIRBRAKE")`), a
+                // different subsystem — so we serialise inside OUR landed
+                // block as our own record; the `scn` parser tolerates
+                // unknown vessel keys verbatim (`Vessel::unknown`,
+                // scn parser.rs:584), so the file stays upstream-grammar
+                // legal.
+                out.push_str(&format!(
+                    "  PARKING_BRAKE {}\n",
+                    if sim.parking_brake { 1 } else { 0 }
+                ));
             }
             _ => {
                 out.push_str("  STATUS\n  {\n");
@@ -249,6 +262,16 @@ pub fn from_scn_text(
                         _ => obcore::Quat::IDENTITY,
                     }),
                 };
+                // T43: our landed PARKING_BRAKE record (see to_scn_text);
+                // absent = landed default (ON, Orbiter #508 semantics —
+                // what VesselSim::landed already set above).
+                if let Some((_, rest)) = v
+                    .unknown
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("PARKING_BRAKE"))
+                {
+                    s.parking_brake = rest.trim().starts_with('1');
+                }
                 s
             } else {
                 let mut s = VesselSim::orbital(

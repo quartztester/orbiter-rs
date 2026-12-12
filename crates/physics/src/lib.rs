@@ -33,6 +33,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod autopilot;
 pub mod bridge;
 pub mod clock;
 pub mod kepler;
@@ -41,6 +42,7 @@ pub mod orbital;
 pub mod persist;
 pub mod vessel;
 
+pub use autopilot::{cycle_ap, toggle_ap, ApKind, ApMode, Autopilot};
 pub use bridge::initial_states;
 pub use clock::SimTime;
 pub use orbital::{kepler_elements, OrbitalElements};

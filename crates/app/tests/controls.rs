@@ -300,3 +300,27 @@ fn shot_bin_writes_nonblack_png_without_display() {
     );
     let _ = std::fs::remove_file(&out);
 }
+
+/// T43 (issue #3): the AP-cycle and parking-brake bindings classify to
+/// their effects and reach the app loop as Commands.
+#[test]
+fn ap_and_brake_bindings_classify() {
+    let ev = |k| controls::classify(&Event::Key(k));
+    assert_eq!(ev(KeyAction::ApCycle), Some(Effect::ApCycle));
+    assert_eq!(ev(KeyAction::BrakeToggle), Some(Effect::BrakeToggle));
+    // physical keys (must mirror app::key_action / KEY_HELP, T36 rule)
+    assert_eq!(key_action(&code(KeyCode::KeyN)), Some(KeyAction::ApCycle));
+    assert_eq!(
+        key_action(&code(KeyCode::KeyB)),
+        Some(KeyAction::BrakeToggle)
+    );
+    // folding must not touch throttle/warp, only emit the command
+    let mut c = Controls {
+        throttle: 0.4,
+        warp: 8.0,
+    };
+    assert_eq!(c.apply(ev(KeyAction::ApCycle)), Command::ApCycle);
+    assert_eq!(c.apply(ev(KeyAction::BrakeToggle)), Command::BrakeToggle);
+    assert_eq!(c.throttle, 0.4);
+    assert_eq!(c.warp, 8.0);
+}

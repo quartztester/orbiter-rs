@@ -155,6 +155,11 @@ pub enum BurnDir {
     Normal,
     /// Nose against orbit normal.
     AntiNormal,
+    /// T43: nose along the **current body +Z** — thrust follows the live
+    /// attitude instead of snapping to an orbit-frame reference (used by
+    /// the SPEED-hold law, which steers with the attitude PD and must not
+    /// have its thrust vector yanked elsewhere; cf. `thrust_accel`).
+    Body,
     /// T26: nose along a fixed **inertial (primary-centred) direction** —
     /// the direction the scenario-Lua `vessel:burn(dx,dy,dz,dt)` force
     /// vector points. Attitude is state-independent (unlike the six
@@ -361,6 +366,8 @@ pub fn attitude_for(state: BodyState, dir: BurnDir) -> Quat {
         // fixed inertial aim; hint = ecliptic pole (look_rot handles the
         // degenerate d parallel-to-hint case)
         BurnDir::Inertial(d) => (d, Vec3::Z),
+        // T43: live-attitude passthrough (see BurnDir::Body docs)
+        BurnDir::Body => return state.quat.unwrap_or_default(),
     };
     quat_from_rot(look_rot(fwd, hint))
 }
@@ -469,6 +476,19 @@ pub struct VesselSim {
     /// derived from the partner every step and its own thrust/attitude
     /// controls are ignored (v0 limit, logged not panicked).
     pub dock: Option<DockLink>,
+    /// T43 autopilot (issue #3 parity): DG AP mode set with corrected
+    /// anti-oscillation laws — see [`crate::autopilot`].
+    pub ap: crate::autopilot::Autopilot,
+    /// T43 parking brake: while `true` and in ground contact (Orbital
+    /// mode), a static-friction clamp pins the vessel to the co-rotating
+    /// ground and prevents roll (`step_rotation` torque is zeroed at the
+    /// clamp). Landed vessels start with it ON (Orbiter #508 semantics).
+    pub parking_brake: bool,
+    /// T43 main-engine throttle multiplier 0..1: `thrust_accel` scales
+    /// `config.thrust_n` by it (default 1.0 = unchanged pre-T43
+    /// behaviour). The SPEED-hold law drives it; the app/agc keep their
+    /// existing `config.thrust_n` scaling, which composes multiplicatively.
+    pub throttle: f64,
 }
 
 impl VesselSim {
@@ -494,6 +514,9 @@ impl VesselSim {
             rcs_empty: false,
             atm: None,
             dock: None,
+            ap: crate::autopilot::Autopilot::default(),
+            parking_brake: false,
+            throttle: 1.0,
         }
     }
 
@@ -513,6 +536,8 @@ impl VesselSim {
         let mut s = Self::orbital(config, primary, BodyState::default());
         s.nav = NavMode::Surface;
         s.anchor = Some((lat, lon, alt, rot0));
+        // T43 (Orbiter #508): a landed vessel sits on its parking brake.
+        s.parking_brake = true;
         s.advect_surface();
         s
     }
@@ -614,7 +639,8 @@ impl VesselSim {
         // snap attitude to the burn reference at the current state (no
         // control dynamics — simplified vs upstream control loops)
         let rot = attitude_for(s, dir).to_mat3();
-        rot * (-self.config.engine_dir.normalized()) * (self.config.thrust_n / self.mass())
+        rot * (-self.config.engine_dir.normalized())
+            * (self.config.thrust_n * self.throttle / self.mass())
     }
 
     fn accel(&self, t: f64, s: BodyState) -> Vec3 {
@@ -694,8 +720,13 @@ impl VesselSim {
         self.state.quat.unwrap_or_default()
     }
 
-    /// Autopilot target attitude for the current state, or None.
+    /// Autopilot target attitude for the current state, or None. T43: the
+    /// [`crate::autopilot`] mode set takes precedence over the legacy
+    /// `attitude` field (P/R/H keys keep writing `attitude` unchanged).
     fn attitude_target(&self) -> Option<Quat> {
+        if let Some(q) = crate::autopilot::attitude_target(self) {
+            return Some(q);
+        }
         let target = match self.attitude? {
             AttitudeMode::Hold(q) => q,
             AttitudeMode::Prograde => attitude_for(self.state, BurnDir::Prograde),
@@ -751,7 +782,7 @@ impl VesselSim {
         if !burning || self.fuel <= 0.0 || self.config.thrust_n <= 0.0 {
             return Vec3::ZERO;
         }
-        let f_body = -self.config.engine_dir.normalized() * self.config.thrust_n;
+        let f_body = -self.config.engine_dir.normalized() * (self.config.thrust_n * self.throttle);
         arm.cross(f_body)
     }
 
@@ -773,7 +804,7 @@ impl VesselSim {
     }
 
     fn rotation_substep(&mut self, dt: f64) {
-        let mut levels = if self.attitude.is_some() {
+        let mut levels = if self.attitude.is_some() || self.ap.drives_attitude() {
             self.autopilot_levels()
         } else {
             self.rcs_input.levels()
@@ -861,6 +892,7 @@ impl VesselSim {
                     if self.burn_overlap(self.t, dt) > 0.0
                         || self.rcs_input.0 != 0
                         || self.attitude.is_some()
+                        || self.ap.kind().is_some()
                     {
                         eprintln!(
                             "debug: docked vessel controls ignored (T30 v0: state is partner-derived)"
@@ -868,6 +900,17 @@ impl VesselSim {
                     }
                     self.t += dt;
                     return;
+                }
+                // T43 SPEED hold: the throttle law owns the main engine
+                // while engaged (thrust along the live body axis, open-
+                // ended burn window; manual burn plans are overridden).
+                if let Some(cmd) = self.ap.speed_step(self.state.vel.norm(), dt) {
+                    self.throttle = cmd;
+                    self.burn = if cmd > 0.0 {
+                        Some((self.t, f64::INFINITY, BurnDir::Body))
+                    } else {
+                        None
+                    };
                 }
                 // fixed-step RK4 over pos/vel with time-dependent accel
                 let h = dt * 0.5;
@@ -925,8 +968,49 @@ impl VesselSim {
                         self.primary.mu,
                     );
                 }
+                // T43 parking brake (Orbiter #508): while engaged and in
+                // ground contact, an ideal static-friction clamp pins the
+                // vessel to the co-rotating ground — slip up to
+                // BRAKE_MAX_SLIP is annihilated (velocity set exactly to
+                // the ground velocity) and rotation is frozen (omega zero,
+                // rotation step skipped): a landed vessel under RCS torque
+                // neither slides nor tumbles. Beyond the slip limit, or
+                // while thrust exceeds weight (liftoff), the brake holds
+                // nothing — same unilateral-contact logic as the clamp.
+                // shortcut: upstream models wheel brakes as a transient
+                // per-frame deceleration in its landing-gear physics (no
+                // persistent static clamp, no scn token — grep of the ref
+                // tree `Src/ Config/ Scenarios/` for PARKING/BRAKE hits
+                // only the DG *airbrake*, AerodynSubsys.cpp:332); this is
+                // our corrected, stateful equivalent.
+                let brake_hold = self.parking_brake && {
+                    let r = self.state.pos.norm();
+                    let contact = r <= self.primary.radius * (1.0 + 1e-9)
+                        && !self.thrust_exceeds_weight(self.t);
+                    let omega = if self.primary.rot_period != 0.0 {
+                        TAU / self.primary.rot_period
+                    } else {
+                        0.0
+                    };
+                    let v_ground =
+                        Vec3::new(-omega * self.state.pos.y, omega * self.state.pos.x, 0.0);
+                    contact
+                        && (self.state.vel - v_ground).norm() <= crate::autopilot::BRAKE_MAX_SLIP
+                };
+                if brake_hold {
+                    let omega = if self.primary.rot_period != 0.0 {
+                        TAU / self.primary.rot_period
+                    } else {
+                        0.0
+                    };
+                    self.state.vel =
+                        Vec3::new(-omega * self.state.pos.y, omega * self.state.pos.x, 0.0);
+                    self.omega = Vec3::ZERO;
+                }
                 // rotational dynamics (T14), torques evaluated at step-start t
-                self.step_rotation(dt);
+                if !brake_hold {
+                    self.step_rotation(dt);
+                }
                 self.t += dt;
             }
         }

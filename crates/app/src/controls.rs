@@ -38,6 +38,14 @@ pub enum KeyAction {
     WarpSlower,
     WarpFaster,
     FocusNext,
+    /// T43 (issue #3): cycle the DG autopilot mode set on the focus
+    /// vessel (`N`; upstream's A/E/S/D/Q/W AP zone is fully taken here
+    /// by the camera WASD + Q-quit + E-zoom, so one cycle key stands in
+    /// — see `app::key_action` docs).
+    ApCycle,
+    /// T43: toggle the parking brake (`B`; upstream DG binds `B` to the
+    /// airbrake, unimplemented in this physics, so the key is free).
+    BrakeToggle,
     /// T27: persist the live sim to a `.scn` (F9).
     Save,
     Quit,
@@ -78,6 +86,10 @@ pub enum Effect {
     Warp(f64),
     /// F: cycle camera focus to the next scenario vessel.
     Focus,
+    /// N: cycle the focus vessel's autopilot mode (T43).
+    ApCycle,
+    /// B: toggle the focus vessel's parking brake (T43).
+    BrakeToggle,
     /// F9: save the live scenario (T27).
     Save,
     /// q/ESC: leave the event loop.
@@ -116,6 +128,8 @@ pub fn classify(ev: &Event) -> Option<Effect> {
             KeyAction::WarpSlower => Effect::Warp(1.0 / WARP_FACTOR),
             KeyAction::WarpFaster => Effect::Warp(WARP_FACTOR),
             KeyAction::FocusNext => Effect::Focus,
+            KeyAction::ApCycle => Effect::ApCycle,
+            KeyAction::BrakeToggle => Effect::BrakeToggle,
             KeyAction::Save => Effect::Save,
             KeyAction::Quit => Effect::Quit,
         },
@@ -135,6 +149,10 @@ pub enum Command {
     SetAttitude(Attitude),
     /// Advance the focus to the next vessel.
     Focus,
+    /// Cycle the focused vessel's autopilot mode (T43).
+    ApCycle,
+    /// Toggle the focused vessel's parking brake (T43).
+    BrakeToggle,
     /// Write the live sim to a `.scn` (F9, T27).
     Save,
     /// Exit the event loop.
@@ -180,6 +198,8 @@ impl Controls {
             Some(Effect::Camera(ev)) => Command::Camera(ev),
             Some(Effect::Attitude(m)) => Command::SetAttitude(m),
             Some(Effect::Focus) => Command::Focus,
+            Some(Effect::ApCycle) => Command::ApCycle,
+            Some(Effect::BrakeToggle) => Command::BrakeToggle,
             Some(Effect::Save) => Command::Save,
             Some(Effect::Quit) => Command::Quit,
         }

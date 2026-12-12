@@ -184,6 +184,13 @@ pub fn key_action(key: &PhysicalKey) -> Option<KeyAction> {
         KeyCode::BracketLeft => KeyAction::WarpSlower,
         KeyCode::BracketRight => KeyAction::WarpFaster,
         KeyCode::KeyF => KeyAction::FocusNext,
+        // T43 (issue #3): AP cycle + parking brake. Upstream's DG AP zone
+        // A/E/S/D/Q/W is fully occupied here (WASD camera, Q quit, E zoom),
+        // so the whole mode set cycles on one free key (N); B toggles the
+        // parking brake (upstream DG uses B for the airbrake, which this
+        // physics does not implement).
+        KeyCode::KeyN => KeyAction::ApCycle,
+        KeyCode::KeyB => KeyAction::BrakeToggle,
         // T27: F9 saves the live sim to a .scn (F1..F8/F10.. unbound)
         KeyCode::F9 => KeyAction::Save,
         // quit: q (T36: Escape is the menu key, handled by the app state
@@ -1229,6 +1236,24 @@ impl App {
                     scene.camera.target = CameraTarget::Vessel(name);
                 }
             }
+            controls::Command::ApCycle | controls::Command::BrakeToggle => {
+                let idx = scene.focus_idx.and_then(|i| {
+                    scene
+                        .hud
+                        .summary
+                        .vessels
+                        .get(i)
+                        .and_then(|n| scene.sims.iter().position(|(s, _)| s == n))
+                });
+                if let Some(i) = idx {
+                    match cmd {
+                        controls::Command::ApCycle => {
+                            physics::autopilot::cycle_ap(&mut scene.sims[i].1)
+                        }
+                        _ => scene.sims[i].1.parking_brake = !scene.sims[i].1.parking_brake,
+                    }
+                }
+            }
             controls::Command::Save => {
                 let focus = scene.hud.focused.clone();
                 match save_scenario(
@@ -1330,6 +1355,8 @@ impl App {
                 .map(|(_, s)| s);
             scene.hud.alt_km = sim.map(|s| (s.state.distance() - s.primary.radius) / 1.0e3);
             scene.hud.speed_km_s = sim.map(|s| s.state.speed() / 1.0e3);
+            // T43: AP readout (`None` = AP off -> line omitted).
+            scene.hud.ap = sim.and_then(|s| s.ap.hud_label());
             // T25 orbit readout: mu/radius come off the sim's Primary (the
             // bridge seeded it from the planetary registry — no extra sol()
             // lookup needed). Unbound/radial states keep the last None.

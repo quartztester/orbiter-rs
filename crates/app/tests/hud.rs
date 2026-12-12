@@ -187,3 +187,35 @@ fn orbit_line_and_mfd_block_are_exact() {
     assert_eq!(m2[0], "MFD  focus Mir  |  -  |  warp 1x");
     assert_eq!(m2.last().unwrap(), "orbit: -");
 }
+
+/// T43 (issue #3): the HUD paints exactly one `AP <MODE> tgt <val>` line
+/// while the AP is engaged and none when it is off; lines[0..3] stay put.
+#[test]
+fn ap_readout_line() {
+    let s = hud::ScenarioSummary {
+        name: "t".into(),
+        vessels: vec!["DG".into()],
+        focus: Some("DG".into()),
+        body_count: 1,
+    };
+    let mut h = Hud::new(s);
+    assert!(!h.lines().iter().any(|l| l.starts_with("AP ")));
+    h.ap = Some("ALT HOLD tgt 2000 m".into());
+    let lines = h.lines();
+    assert_eq!(
+        lines[0..3],
+        [
+            "t | focus DG | fps 0".to_string(),
+            "bodies 1 | vessels [DG]".to_string(),
+            "alt - km | vel - km/s | warp 1x".to_string(),
+        ][..]
+    );
+    assert!(
+        lines.iter().any(|l| l == "AP ALT HOLD tgt 2000 m"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.last().unwrap().contains("N ap cycle | B brake"),
+        "KEY_HELP must list the new keys"
+    );
+}
