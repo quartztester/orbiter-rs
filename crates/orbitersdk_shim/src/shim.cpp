@@ -19,6 +19,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h> /* strcasecmp (mesh key normalisation) */
+#include <ctype.h>
 #include <set>
 #include <string>
 
@@ -105,6 +107,22 @@ extern "C" void orbitersdk_addon_caps(void *v, ShimVesselCaps *out)
     *out = static_cast<VESSEL4 *>(v)->Caps();
 }
 
+/* ---- T66 OPTIONAL mesh readback (see orbitersdk_shim_abi.h) ---- */
+extern "C" int orbitersdk_addon_mesh_count(void *v)
+{
+    return v ? (int)static_cast<VESSEL4 *>(v)->MeshNames().size() : 0;
+}
+extern "C" int orbitersdk_addon_mesh_name(void *v, int idx, char *buf, int buflen)
+{
+    if (!v || !buf || buflen <= 0)
+        return 0;
+    const std::vector<std::string> &names = static_cast<VESSEL4 *>(v)->MeshNames();
+    if (idx < 0 || idx >= (int)names.size())
+        return 0;
+    snprintf(buf, (size_t)buflen, "%s", names[(size_t)idx].c_str());
+    return 1;
+}
+
 extern "C" void orbitersdk_addon_destroy(void *v)
 {
     delete static_cast<VESSEL4 *>(v);
@@ -147,11 +165,56 @@ extern "C" void oapiFgrav(const VECTOR3 *r, VECTOR3 *acc)
     (void)r;
 }
 
+// ---- T66: real mesh-name registry (issue #24 milestone 4) ----------------
+// Upstream oapiLoadMeshGlobal resolves a mesh file into the global mesh
+// library; the shim resolves it into the VENDORED addon mesh table (same
+// keys + normalisation as renderer/src/addon_meshes.rs — HR1.cpp:283
+// AddMesh("HR1"), Luna3.cpp:93 AddMesh("Luna3")). A known key returns a
+// real (stable, library-lived) DeclMESH* whose name is the registry key;
+// the host reads the per-vessel mesh list back through the OPTIONAL
+// orbitersdk_addon_mesh_count/_mesh_name exports below. Unknown names
+// (e.g. HR1_VC, an interior mesh we do not vendor) still warn once and
+// return NULL — honest unimplemented, same rule as everywhere else.
+static std::string shim_mesh_key(const char *fname)
+{
+    // strip leading dirs, strip .msh, lowercase (mirrors normalize_mesh_key).
+    std::string s = fname ? fname : "";
+    size_t slash = s.find_last_of("/\\");
+    if (slash != std::string::npos)
+        s = s.substr(slash + 1);
+    if (s.size() > 4 && strcasecmp(s.c_str() + s.size() - 4, ".msh") == 0)
+        s.erase(s.size() - 4);
+    for (char &c : s)
+        c = (char)tolower((unsigned char)c);
+    return s;
+}
+
+// mesh-key -> vendored file (provenance: renderer/assets/addons/README.md).
+static const DeclMESH *shim_mesh_lookup(const char *fname)
+{
+    static const DeclMESH lib[] = {
+        {"hr1", NULL},   // renderer/assets/addons/HR1/HR1.msh
+        {"luna3", NULL}, // renderer/assets/addons/Luna3/Luna3.msh
+    };
+    std::string key = shim_mesh_key(fname);
+    for (const DeclMESH &m : lib)
+        if (key == m.name)
+            return &m;
+    return NULL;
+}
+
 extern "C" DeclMESH *oapiLoadMeshGlobal(const char *fname)
 {
-    (void)fname;
-    warn_once("oapiLoadMeshGlobal"); // mesh registry hook: next milestone
-    return NULL;
+    const DeclMESH *m = shim_mesh_lookup(fname);
+    if (!m) {
+        warn_once("oapiLoadMeshGlobal(unknown mesh)");
+        return NULL;
+    }
+    char buf[128];
+    snprintf(buf, sizeof(buf), "mesh: oapiLoadMeshGlobal(\"%s\") -> vendored \"%s\"",
+             fname ? fname : "", m->name);
+    shim_log(buf);
+    return const_cast<DeclMESH *>(m);
 }
 
 extern "C" void *oapiCreateVesselEx(const char *clsname, const char *name,
@@ -528,8 +591,7 @@ void VESSEL4::SetSize(double x, double y, double z)
 void VESSEL4::SetMesh(int meshgrp, const char *fname, MATRIX3 *, VECTOR3 *)
 {
     (void)meshgrp;
-    (void)fname;
-    warn_once("VESSEL4::SetMesh");
+    record_mesh(fname);
 }
 
 int VESSEL4::AddThruster(int group, int model, const VECTOR3 &pos,
@@ -615,15 +677,29 @@ VESSEL4::VESSEL4(OBJHANDLE hVessel, int flightmodel)
     (void)flightmodel;
 }
 
-int VESSEL4::AddMesh(const char *, const MATRIX3 *, const VECTOR3 *, int)
+int VESSEL4::AddMesh(const char *fname, const MATRIX3 *, const VECTOR3 *, int)
 {
-    warn_once("AddMesh");
-    return 0;
+    return record_mesh(fname);
 }
-int VESSEL4::AddMesh(const char *, const VECTOR3 *, int)
+int VESSEL4::AddMesh(const char *fname, const VECTOR3 *, int)
 {
-    warn_once("AddMesh");
-    return 0;
+    return record_mesh(fname);
+}
+// T66: record the normalised mesh key this vessel asked for, returning the
+// upstream-style mesh index; a key with no vendored host mesh warns once
+// and returns -1 (upstream's "mesh not loaded" return value).
+int VESSEL4::record_mesh(const char *fname)
+{
+    const DeclMESH *m = shim_mesh_lookup(fname);
+    if (!m) {
+        warn_once("mesh name not in vendored addon mesh table");
+        return -1;
+    }
+    meshnames.push_back(m->name);
+    char buf[128];
+    snprintf(buf, sizeof(buf), "caps: mesh[%d] \"%s\"", (int)meshnames.size() - 1, m->name);
+    shim_log(buf);
+    return (int)meshnames.size() - 1;
 }
 PROPELLANT_HANDLE VESSEL4::CreatePropellantResource(double)
 {
@@ -727,10 +803,10 @@ void VESSEL4::SetCameraRotationRange(double, double, double, double)
 {
     warn_once("SetCameraRotationRange");
 }
-int VESSEL4::AddMesh(MESHHANDLE, const VECTOR3 *, int)
+int VESSEL4::AddMesh(MESHHANDLE mh, const VECTOR3 *, int)
 {
-    warn_once("AddMesh(MESHHANDLE)");
-    return 0;
+    const DeclMESH *m = (const DeclMESH *)mh; // oapiLoadMeshGlobal result (or NULL)
+    return record_mesh(m ? m->name : NULL);
 }
 extern "C" SURFHANDLE oapiRegisterExhaustTexture(const char *)
 {
@@ -751,7 +827,7 @@ void VESSEL4::SetThrusterRef(THRUSTER_HANDLE, const VECTOR3 &)
 {
     warn_once("SetThrusterRef");
 }
-void VESSEL4::ClearMeshes(int) { warn_once("ClearMeshes"); }
+void VESSEL4::ClearMeshes(int) { meshnames.clear(); }
 int VESSEL4::GetAttitudeMode() const { warn_once("GetAttitudeMode"); return 0; }
 void VESSEL4::SetAttitudeMode(int) { warn_once("SetAttitudeMode"); }
 bool VESSEL4::ActivateNavmode(int m)
@@ -786,10 +862,9 @@ void VESSEL4::AddForce(const VECTOR3 &, const VECTOR3 &)
 {
     warn_once("AddForce");
 }
-int VESSEL4::InsertMesh(const char *, int, const VECTOR3 *)
+int VESSEL4::InsertMesh(const char *fname, int, const VECTOR3 *)
 {
-    warn_once("InsertMesh");
-    return 0;
+    return record_mesh(fname);
 }
 void VESSEL4::SetEnableFocus(bool) { warn_once("SetEnableFocus"); }
 

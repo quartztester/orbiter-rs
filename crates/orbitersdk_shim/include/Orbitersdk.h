@@ -43,7 +43,7 @@ void oapiUserStatusline(int line, const char *text); /* implemented (host log) *
 double oapiGetSimTime(void);                       /* implemented */
 double oapiGetSimMJD(void);                        /* implemented */
 void oapiFgrav(const VECTOR3 *r, VECTOR3 *acc);    /* v0: |g| along -Z body */
-DeclMESH *oapiLoadMeshGlobal(const char *fname);   /* warn-stub -> NULL */
+DeclMESH *oapiLoadMeshGlobal(const char *fname);   /* T66: vendored addon mesh table; NULL unknown */
 void *oapiCreateVesselEx(const char *clsname, const char *name, void *ctx,
                          int model = 1);           /* warn-stub -> NULL */
 

@@ -372,6 +372,13 @@ impl AddonRegistry {
         out
     }
 
+    /// T66: mesh keys this vessel instance asked for (AddMesh/SetMesh/
+    /// InsertMesh during clbkSetClassCaps), read through the OPTIONAL
+    /// shim exports. Empty = readback unavailable (older `.so`).
+    pub fn mesh_names(&self, v: &AddonVessel) -> Vec<String> {
+        raw_mesh_names(&self.libs[v.lib_idx].1, v.obj)
+    }
+
     /// One host step for the vessel: publish the host clock/navmode, run
     /// `clbkPreStep`, return the throttle the addon commanded.
     pub fn pre_step(&self, v: &AddonVessel, sim_time: f64, dt: f64, navmode: i32) -> f64 {
@@ -420,6 +427,27 @@ fn raw_caps(lib: &AddonLib, obj: *mut std::os::raw::c_void) -> loader::ShimVesse
     let mut raw = loader::ShimVesselCaps::default();
     (lib.caps)(obj, &mut raw);
     raw
+}
+
+/// T66: mesh keys the vessel recorded via AddMesh/SetMesh/InsertMesh,
+/// read through the OPTIONAL exports (empty when the `.so` predates them).
+fn raw_mesh_names(lib: &AddonLib, obj: *mut std::os::raw::c_void) -> Vec<String> {
+    let (Some(count), Some(name)) = (lib.mesh_count, lib.mesh_name) else {
+        return Vec::new();
+    };
+    let n = count(obj).max(0) as usize;
+    let mut out = Vec::with_capacity(n.min(64));
+    for i in 0..n.min(64) {
+        let mut buf = [0i8; 128];
+        if name(obj, i as i32, buf.as_mut_ptr(), buf.len() as i32) == 1 {
+            // Copy bytes up to the NUL (fn contract: NUL-terminated on 1)
+            // — no unsafe CStr here, this crate denies unsafe (lib.rs).
+            let bytes: Vec<u8> = buf.iter().map(|c| *c as u8).collect();
+            let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+            out.push(String::from_utf8_lossy(&bytes[..end]).into_owned());
+        }
+    }
+    out
 }
 
 impl Drop for AddonVessel {

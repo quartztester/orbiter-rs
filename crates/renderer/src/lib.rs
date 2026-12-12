@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod addon_meshes;
 pub mod animation;
 pub mod bodies;
 pub mod camera;

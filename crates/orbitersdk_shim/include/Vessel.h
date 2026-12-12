@@ -196,7 +196,7 @@ public:
     void SetSize(double dim);         // [m], recorded + host-notified
     void SetSize(double x, double y, double z); // upstream 3-arg form: records max
     void SetMesh(int meshgrp, const char *fname, MATRIX3 *rot = NULL,
-                 VECTOR3 *pos = NULL); // warn-stub (mesh registry v0)
+                 VECTOR3 *pos = NULL); // T66: records the mesh key (rot/pos ignored)
     int AddThruster(int group, int model, const VECTOR3 &pos, double maxthrust,
                     double maxlim = 1.0); // recorded; default dir -Z
     bool SetThrusterDir(int idx, const VECTOR3 &dir); // recorded
@@ -244,9 +244,9 @@ public:
     // ---- T65 classic vessel-definition surface (HR1/Luna3/Pylon walls;
     // coverage discipline: warn-stub = accepts the call, changes nothing) --
     int AddMesh(const char *fname, const MATRIX3 *rot = NULL,
-                const VECTOR3 *pos = NULL, int meshgrp = 0); // warn-stub -> 0
+                const VECTOR3 *pos = NULL, int meshgrp = 0); // T66 -> mesh index, -1 unknown
     int AddMesh(const char *fname, const VECTOR3 *pos,
-                int meshgrp = 0);                   // warn-stub -> 0
+                int meshgrp = 0);                   // T66 -> mesh index, -1 unknown
     PROPELLANT_HANDLE CreatePropellantResource(double maxprop); // warn-stub
     THRUSTER_HANDLE CreateThruster(const VECTOR3 &pos, const VECTOR3 &dir,
                                    double maxthrust, PROPELLANT_HANDLE prp,
@@ -265,7 +265,7 @@ public:
     bool SetThrusterGroupLevel(int group, double level); // warn-stub (v0 = main throttle)
     void SetPropellantMass(PROPELLANT_HANDLE h, double m); // warn-stub
     void SetThrusterRef(THRUSTER_HANDLE h, const VECTOR3 &pos); // warn-stub
-    void ClearMeshes(int meshgrp = 0);              // warn-stub (no mesh registry)
+    void ClearMeshes(int meshgrp = 0);              // T66: clears recorded mesh keys
     void SetEnableFocus(bool enable);               // warn-stub
     bool SetThrusterLevel(THRUSTER_HANDLE h, double level); // warn-stub (2010 per-thruster form)
     bool SendBufferedKey(int key, bool down, char *kstate); // warn-stub -> false
@@ -279,7 +279,7 @@ public:
     bool DetachChild(ATTACHMENTHANDLE &att, double vel); // warn-stub -> false
     void AddForce(const VECTOR3 &f, const VECTOR3 &pos); // warn-stub (no force rig)
     int InsertMesh(const char *fname, int meshgrp = 0,
-                   const VECTOR3 *pos = NULL); // warn-stub -> 0
+                   const VECTOR3 *pos = NULL); // T66 -> mesh index, -1 unknown
     void GetAttachmentParams(ATTACHMENTHANDLE ah, VECTOR3 &pos, VECTOR3 &dir,
                              VECTOR3 &rot) const;    // warn-stub -> zeros
     void AddParticleStream(PARTICLESTREAMSPEC *css, const VECTOR3 &pos,
@@ -289,7 +289,7 @@ public:
                                  AirfoilDataFn fndata, double d1, double d2,
                                  double d3, double d4); // warn-stub -> NULL
     int AddMesh(MESHHANDLE mh, const VECTOR3 *offset = NULL,
-                int meshgrp = 0);               // warn-stub -> 0
+                int meshgrp = 0);               // T66: mh from oapiLoadMeshGlobal; -1 if NULL
     void SetMeshVisibilityMode(int meshgrp, int vismode); // v0: no-op
     CTRLSURFHANDLE CreateControlSurface3(int type, double size1, double size2,
                                          const VECTOR3 &pos, int axis,
@@ -318,12 +318,18 @@ public:
     void DrivePreStep(double simt, double simdt) { clbkPreStep(simt, simdt); }
     int DriveMsg(int msg, const char *p) { return clbkMsg(msg, p); }
     ShimVesselCaps Caps() const;
+    int record_mesh(const char *fname); // T66 (shim.cpp mesh table)
+    const std::vector<std::string> &MeshNames() const { return meshnames; }
 
 protected:
     void *vesselctx;
     std::string name;
     double empty_mass;
     double size;
+    /* T66: normalised mesh keys requested via AddMesh/SetMesh/InsertMesh
+     * (vendored addon mesh table only); read back by the host through the
+     * optional orbitersdk_addon_mesh_count/_mesh_name exports. */
+    std::vector<std::string> meshnames;
     struct Thruster {
         VECTOR3 pos, dir;
         double maxthrust;

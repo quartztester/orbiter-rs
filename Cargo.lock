@@ -1987,6 +1987,7 @@ dependencies = [
  "image",
  "msh",
  "obcore",
+ "orbitersdk_shim",
  "physics",
  "png",
  "scn",

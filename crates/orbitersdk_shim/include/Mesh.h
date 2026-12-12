@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 orbiter-rs contributors
 // T62 shim: DeclMESH declaration stub. Upstream (MIT, orbiter-ref) defines
-// the full mesh type in Mesh.h; the shim v0 treats meshes as opaque — the
-// only way to obtain a DeclMESH is oapiLoadMeshGlobal, which is a warn-once
-// stub until the mesh-registry hookup lands (coverage table, src/lib.rs).
+// the full mesh type in Mesh.h; the shim treats meshes as NAME HANDLES:
+// since T66 the only way to obtain a DeclMESH is oapiLoadMeshGlobal, which
+// resolves the normalised name against the vendored addon mesh table
+// (shim.cpp; bytes vendored under crates/renderer/assets/addons/) and
+// returns a stable handle whose `name` is the registry key. Geometry itself
+// is parsed and drawn host-side (renderer::addon_meshes). Unknown names
+// still warn once and return NULL.
 #ifndef ORBITERSDK_SHIM_MESH_H
 #define ORBITERSDK_SHIM_MESH_H
 

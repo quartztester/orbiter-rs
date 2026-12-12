@@ -129,6 +129,11 @@ pub fn mesh_for_class(class: &str) -> Option<Mesh> {
         // Solarsail.cpp:66 `oapiLoadMeshGlobal("SolarSail")`; the class cfg
         // (Src/Vessel/Solarsail/Config/SolarSail.cfg) carries no Meshname.
         Some(embedded("SolarSail"))
+    } else if let Some(m) = crate::addon_meshes::addon_mesh_for_class(class) {
+        // T66: runtime addon classes (HR1/Luna3): code-loaded via
+        // AddMesh("<Class>") in the addon .so; vendored bytes + the
+        // class->key rationale live in crate::addon_meshes.
+        Some(m)
     } else {
         None
     }

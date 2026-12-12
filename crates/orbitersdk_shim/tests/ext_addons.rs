@@ -135,6 +135,16 @@ fn ext_addons_build_load_spawn_and_integrate() {
         let v = reg.spawn(class, 52000.0).expect("spawn");
         let caps = reg.caps(&v);
         assert!(caps.size_m > 0.0, "{class}: clbkSetClassCaps ran (size)");
+        // T66 load proof: the addon's own AddMesh("<Class>") ran through
+        // the shim's real mesh registry; read the requested key back and
+        // check the host has vendored bytes for it.
+        let meshes = reg.mesh_names(&v);
+        eprintln!("T66 {class}: addon requested meshes {meshes:?}");
+        assert_eq!(
+            meshes,
+            vec![class.to_ascii_lowercase()],
+            "{class}: shim mesh readback must report the addon's AddMesh key"
+        );
         // CPU integration: gravity orbit step moves the state; the addon's
         // clbkPreStep runs every tick through the shim.
         let cfg = orbitersdk_shim::physics_bridge::vessel_config(&caps);

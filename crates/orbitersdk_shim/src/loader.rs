@@ -239,6 +239,10 @@ pub struct AddonLib {
     pub navmode: extern "C" fn(*mut std::os::raw::c_void, i32) -> i32,
     pub caps: extern "C" fn(*mut std::os::raw::c_void, *mut ShimVesselCaps),
     pub destroy: extern "C" fn(*mut std::os::raw::c_void),
+    /// T66 OPTIONAL mesh readback (see abi header): `None` on an older
+    /// `.so` without the exports — everything else unaffected.
+    pub mesh_count: Option<extern "C" fn(*mut std::os::raw::c_void) -> i32>,
+    pub mesh_name: Option<extern "C" fn(*mut std::os::raw::c_void, i32, *mut c_char, i32) -> i32>,
 }
 
 fn last_dlerror(fallback: &str) -> String {
@@ -373,6 +377,31 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
             "orbitersdk_addon_destroy",
             extern "C" fn(*mut std::os::raw::c_void)
         ),
+        // OPTIONAL (T66): null symbol = feature absent, NOT a load failure.
+        mesh_count: {
+            let name = CString::new("orbitersdk_addon_mesh_count").unwrap();
+            let p = sym_raw(handle, name.as_ptr());
+            (!p.is_null())
+                // SAFETY group 4 repeat: abi header freezes the signature.
+                .then(|| unsafe {
+                    std::mem::transmute::<
+                        *mut std::os::raw::c_void,
+                        extern "C" fn(*mut std::os::raw::c_void) -> i32,
+                    >(p)
+                })
+        },
+        mesh_name: {
+            let name = CString::new("orbitersdk_addon_mesh_name").unwrap();
+            let p = sym_raw(handle, name.as_ptr());
+            (!p.is_null())
+                // SAFETY group 4 repeat: abi header freezes the signature.
+                .then(|| unsafe {
+                    std::mem::transmute::<
+                        *mut std::os::raw::c_void,
+                        extern "C" fn(*mut std::os::raw::c_void, i32, *mut c_char, i32) -> i32,
+                    >(p)
+                })
+        },
     })
 }
 

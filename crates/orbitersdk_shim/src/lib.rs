@@ -35,7 +35,7 @@
 //! | `oapiGetSimTime`                | implemented | host sim clock [s] |
 //! | `oapiGetSimMJD`                 | implemented | host sim date (MJD) |
 //! | `oapiFgrav`                     | partial     | \|g\| at vessel, along -Z body axis only (no arbitrary-r field resolution) |
-//! | `oapiLoadMeshGlobal`            | warn-stub   | -> NULL; mesh registry hookup is the next milestone |
+//! | `oapiLoadMeshGlobal`            | T66 real    | vendored addon mesh table (HR1/Luna3 keys) -> stable DeclMESH* handle; unknown name warn-once -> NULL |
 //! | `oapiCreateVesselEx`            | warn-stub   | -> NULL; v0 spawns are host-side (registry-driven) |
 //! | `VESSEL4::clbkSetClassCaps`     | implemented | driven by host after create |
 //! | `VESSEL4::clbkPreStep`          | implemented | driven every host step |
@@ -46,7 +46,7 @@
 //! | `VESSEL4::SetSize` (1+3 arg)    | implemented | 3-arg records max |
 //! | `VESSEL4::AddThruster`          | partial     | records pos/dir/maxthrust (one main group); group semantics ignored |
 //! | `VESSEL4::SetThrusterDir`       | implemented | recorded |
-//! | `VESSEL4::SetMesh`              | warn-stub   | ignored (mesh registry pending) |
+//! | `VESSEL4::SetMesh`              | T66 real    | records the mesh key on the vessel (rot/pos ignored); read back via optional `orbitersdk_addon_mesh_count/_name` |
 //! | `VESSEL4::Set/GetThrusterLevel` | implemented | host throttle outbox/inbox |
 //! | `VESSEL4::Get/SetNavMode`       | partial     | host-owned navmode int (0 KILLROT 1 HOLD 2 PROGRADE 3 RETROGRADE); Set logs only |
 //!

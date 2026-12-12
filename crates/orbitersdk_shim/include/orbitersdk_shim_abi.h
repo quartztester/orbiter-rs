@@ -85,6 +85,19 @@ int orbitersdk_addon_navmode(void *vessel, int set);
 void orbitersdk_addon_caps(void *vessel, ShimVesselCaps *out);
 void orbitersdk_addon_destroy(void *vessel);
 
+/* ---- T66 OPTIONAL mesh readback (issue #24 milestone 4) ----
+ * Additive exports: NO ShimHostFunctions/ShimVesselCaps layout and NO
+ * existing entry-point signature changed, so OSDK_SHIM_ABI_VERSION stays 1
+ * (the two-sided magic/version gate covers exactly those). The host
+ * resolves these OPTIONALLY via dlsym: an older .so without them behaves
+ * exactly as before (no mesh introspection, spawn/physics unaffected),
+ * and an older host simply never calls them.
+ * mesh_name copies the vessel's idx-th recorded mesh key (normalised,
+ * lowercase, no dirs, no .msh) into buf; returns 1 on success, 0 when out
+ * of range / bad args. Keys resolve host-side via renderer::addon_meshes. */
+int orbitersdk_addon_mesh_count(void *vessel);
+int orbitersdk_addon_mesh_name(void *vessel, int idx, char *buf, int buflen);
+
 /* upstream message ids (subset) */
 #define MESG_DOCKSTATECHANGE 0x0002
 
