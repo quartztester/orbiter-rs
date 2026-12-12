@@ -16,6 +16,7 @@ pub mod ground;
 pub mod luna;
 #[rustfmt::skip]
 mod luna_data;
+pub mod spk;
 #[rustfmt::skip]
 mod vsop87_data;
 pub mod vsop87;

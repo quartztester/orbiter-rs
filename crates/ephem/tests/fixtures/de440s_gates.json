@@ -1,0 +1,17 @@
+{
+  "purpose": "issue #22 residual gate calibration (de440s.rs kernel_vs_de441_snapshots_residual_gate)",
+  "gate_rule": "per-body max(50, 3x measured), baked into crates/ephem/tests/de440s.rs RESID_GATES_KM",
+  "measured_km": {
+    "Mercury": 4045.9,
+    "Venus": 2406.7,
+    "Earth": 2085.2,
+    "Mars": 1531.2,
+    "Jupiter": 987.5,
+    "Saturn": 832.9,
+    "Uranus": 2133.1,
+    "Neptune": 943.8
+  },
+  "measured_fixture_km": 9.5e-7,
+  "note": "measured_km = reader-vs-Horizons-DE441-snapshot worst residuals (parity.rs snapshot machinery; the env-gated test feeds mjd + 0.5 - 64.184/86400 so the fixture-pinned seam ET=(MJD-51545)*86400+64.184 hits the snapshots' TDB instants). Same order as the VSOP87B parity gates -> dominated by the snapshot-compare convention + DE440s-vs-DE441, NOT kernel accuracy. measured_fixture_km = reader vs committed CSPICE ground truth (3 epochs x 9 helio bodies + Sun/EMB SSB) - the actual sub-km accuracy proof. Earlier values in this file were garbage from a buggy comparison script.",
+  "measured_on": "2026-12-12, kernel sha256 c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2"
+}

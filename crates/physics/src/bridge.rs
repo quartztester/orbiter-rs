@@ -60,6 +60,7 @@ pub fn initial_states(
     let eph = Ephemeris {
         system: system.clone(),
         vsop87e: None,
+        spk: None,
     };
     initial_states_with(scenario, &eph, mjd)
 }

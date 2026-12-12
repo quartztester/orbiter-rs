@@ -64,15 +64,17 @@ fn usage() {
          \x20              [--attitude prograde|retrograde|hold]  RCS attitude autopilot on first Orbit vessel\n\
          \x20              [--undock VESSEL]             break that vessel's dock link at t=0\n\
          \x20              [--save-out FILE.scn]                  write final states as scenario file\n\
-         \x20              [--vsop87e DIR]                   planets from user-downloaded VSOP87E data (T34)\n\
+         \x20              [--vsop87e DIR]                   planets from user-downloaded VSOP87E data (T34)
+\
+         \x20              [--de440s FILE]                   planets/Moon from a user-supplied DE440s SPK kernel (issue #22)\n\
          \x20              [--mass kg] [--thrust N] [--isp s]        vessel params for --burn\n\
          \x20 bodies                                      list the Sol body registry\n\
          \x20 render-msh <file.msh> --out out.png [--texture <dds/png>] [--width N] [--height N]\n\
          \x20                                              offscreen lit+textured render (default 128x128)\n\
-         \x20 render-scene <ISO8601> [--focus Body] [--distance km] --out out.png [--width N] [--height N] [--all] [--vsop87e DIR]\n\
+         \x20 render-scene <ISO8601> [--focus Body] [--distance km] --out out.png [--width N] [--height N] [--all] [--vsop87e DIR] [--de440s FILE]\n\
          \x20                                             solar-system PNG (default Earth, 20000 km up, 512x512;\n\
          \x20                                             --all: ecliptic top-down of all planets from 3 AU)\n\
-         \x20 render <file.scn> --out out.png [--cam earth|system] [--width N] [--height N] [--vsop87e DIR]\n\
+         \x20 render <file.scn> --out out.png [--cam earth|system] [--width N] [--height N] [--vsop87e DIR] [--de440s FILE]\n\
          \x20                                             scenario PNG: planets at MJD + vessels by CLASSNAME mesh\n\
          \x20                                             (earth: 800 km over the limb, focus vessel centered-left;\n\
          \x20                                             system: ecliptic top-down; default 1280x720)\n\
@@ -233,6 +235,9 @@ struct SimOpts {
     /// `--vsop87e DIR` (T34): planet positions from user-downloaded
     /// VSOP87E series files in DIR instead of the embedded VSOP87B.
     vsop87e: Option<String>,
+    /// `--de440s FILE` (issue #22): planet/Moon positions from a
+    /// user-supplied DE440s SPK kernel instead of the embedded VSOP87B.
+    de440s: Option<String>,
 }
 
 /// True for legacy `STATUS Landed <body>` grammar. Landed vessels are
@@ -294,6 +299,7 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
         save_out: None,
         undock: None,
         vsop87e: None,
+        de440s: None,
     };
     let mut i = 1;
     while i < args.len() {
@@ -351,6 +357,7 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
             "--save-out" => opts.save_out = Some(v),
             "--undock" => opts.undock = Some(v),
             "--vsop87e" => opts.vsop87e = Some(v),
+            "--de440s" => opts.de440s = Some(v),
             "--mass" | "--thrust" | "--isp" => match v.parse::<f64>() {
                 Ok(x) if x > 0.0 => match flag {
                     "--mass" => opts.mass = x,
@@ -376,8 +383,17 @@ fn parse_sim_opts(args: &[String]) -> Result<SimOpts, ()> {
 /// VSOP87B planet series for user-downloaded VSOP87E files in DIR
 /// (`--vsop87e DIR`; the repo ships no E data — IMCCE terms, see
 /// crates/ephem/README.md).
-fn build_eph(vsop87e: Option<&str>) -> Option<ephem::Ephemeris> {
+fn build_eph(vsop87e: Option<&str>, de440s: Option<&str>) -> Option<ephem::Ephemeris> {
     let mut eph = ephem::Ephemeris::new();
+    if let Some(file) = de440s {
+        match ephem::spk::SpkTable::load(file) {
+            Ok(t) => eph = eph.with_de440s(t),
+            Err(e) => {
+                eprintln!("error: --de440s: {e}");
+                return None;
+            }
+        }
+    }
     if let Some(dir) = vsop87e {
         match ephem::vsop87e::load_vsop87e_dir(dir) {
             Ok(table) => eph = eph.with_vsop87e(table),
@@ -398,7 +414,7 @@ fn cmd_simulate(args: &[String]) -> i32 {
         return 1;
     };
     let system = sol();
-    let Some(base_eph) = build_eph(opts.vsop87e.as_deref()) else {
+    let Some(base_eph) = build_eph(opts.vsop87e.as_deref(), opts.de440s.as_deref()) else {
         return 1;
     };
     let start_mjd = scenario.environment.date.unwrap_or(obcore::Mjd::new(0.0));
@@ -529,6 +545,7 @@ fn cmd_simulate(args: &[String]) -> i32 {
         let eph = ephem::Ephemeris {
             system: system.clone(),
             vsop87e: base_eph.vsop87e.clone(),
+            spk: base_eph.spk.clone(),
         };
         let end_mjd = clock.advanced(opts.dt * opts.steps as f64).mjd;
         let start = bridge::landed_surface_state(&eph, body_name, lat, lon, 0.0, &start_mjd);
@@ -625,6 +642,7 @@ fn cmd_simulate(args: &[String]) -> i32 {
     let eph_save = ephem::Ephemeris {
         system: system.clone(),
         vsop87e: base_eph.vsop87e.clone(),
+        spk: base_eph.spk.clone(),
     };
     let end_mjd = clock.advanced(opts.dt * opts.steps as f64).mjd;
     for (name, state) in &states {
@@ -1220,6 +1238,7 @@ fn cmd_render_scene(args: &[String]) -> i32 {
     let (mut width, mut height) = (512u32, 512u32);
     let mut all = false;
     let mut vsop87e: Option<String> = None;
+    let mut de440s: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -1236,6 +1255,7 @@ fn cmd_render_scene(args: &[String]) -> i32 {
                     "--focus" => focus = v.clone(),
                     "--out" => out = v.clone(),
                     "--vsop87e" => vsop87e = Some(v.clone()),
+                    "--de440s" => de440s = Some(v.clone()),
                     "--distance" => match v.parse() {
                         Ok(d) if d > 0.0 => dist_km = d,
                         _ => {
@@ -1269,7 +1289,7 @@ fn cmd_render_scene(args: &[String]) -> i32 {
         eprintln!("error: render-scene needs --out out.png");
         return 1;
     }
-    let Some(eph) = build_eph(vsop87e.as_deref()) else {
+    let Some(eph) = build_eph(vsop87e.as_deref(), de440s.as_deref()) else {
         return 1;
     };
     if !all && !renderer::focus_ok(&eph, &focus) {
@@ -1334,6 +1354,7 @@ fn cmd_render(args: &[String]) -> i32 {
     let mut out = String::new();
     let mut cam = "earth".to_string();
     let mut vsop87e: Option<String> = None;
+    let mut de440s: Option<String> = None;
     let (mut width, mut height) = (1280u32, 720u32);
     let mut i = 1;
     while i < args.len() {
@@ -1345,6 +1366,7 @@ fn cmd_render(args: &[String]) -> i32 {
         match flag {
             "--out" => out = v,
             "--vsop87e" => vsop87e = Some(v),
+            "--de440s" => de440s = Some(v),
             "--cam" => {
                 if v != "earth" && v != "system" {
                     eprintln!("error: --cam must be earth|system, got {v:?}");
@@ -1385,7 +1407,7 @@ fn cmd_render(args: &[String]) -> i32 {
     if scenario.environment.date.is_none() {
         println!("NOTE: scenario has no Date — rendering at J2000 MJD 51545.0");
     }
-    let Some(eph) = build_eph(vsop87e.as_deref()) else {
+    let Some(eph) = build_eph(vsop87e.as_deref(), de440s.as_deref()) else {
         return 1;
     };
     let mut r = match renderer::Renderer::headless(width, height) {

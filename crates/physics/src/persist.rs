@@ -210,6 +210,7 @@ pub fn from_scn_text(
     let eph = ephem::Ephemeris {
         system: system.clone(),
         vsop87e: None,
+        spk: None,
     };
     let mut out = Vec::new();
     for (name, state) in states {

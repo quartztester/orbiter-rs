@@ -55,6 +55,10 @@ const ROT_OFFSET: &[(&str, f64)] = &[
 pub struct Ephemeris {
     pub system: PlanetarySystem,
     pub vsop87e: Option<std::sync::Arc<crate::vsop87e::Vsop87Table>>,
+    /// Opt-in DE440s kernel (issue #22, `--de440s`): when set, planet and
+    /// Moon positions come from the kernel instead of VSOP/ELP (see
+    /// [`crate::spk`] for the frame/time conventions).
+    pub spk: Option<std::sync::Arc<crate::spk::SpkTable>>,
 }
 
 impl Default for Ephemeris {
@@ -69,7 +73,16 @@ impl Ephemeris {
         Ephemeris {
             system: sol(),
             vsop87e: None,
+            spk: None,
         }
+    }
+
+    /// Attach a DE440s-class SPK kernel (issue #22). Positions then come
+    /// from the kernel (dispatch SPK > VSOP87E > embedded B); the Moon is
+    /// the kernel's geocentric 301@3 vector on the kernel's Earth.
+    pub fn with_de440s(mut self, table: crate::spk::SpkTable) -> Self {
+        self.spk = Some(std::sync::Arc::new(table));
+        self
     }
 
     /// Swap the planet position source to a user-supplied VSOP87E table
@@ -83,6 +96,12 @@ impl Ephemeris {
     /// Planet heliocentric position [m]: user VSOP87E table (barycentric
     /// minus Sun) when attached, else the embedded VSOP87B arrays.
     fn planet_pos(&self, name: &str, mjd: f64) -> Option<Vec3> {
+        if let Some(t) = &self.spk {
+            if let Some(p) = t.heliocentric_m(name, mjd) {
+                return Some(p);
+            }
+            // outside kernel coverage: fall through to the VSOP paths
+        }
         if let Some(t) = &self.vsop87e {
             return t.heliocentric_m(name, mjd);
         }
@@ -106,6 +125,12 @@ impl Ephemeris {
             return self.planet_pos(body.name, mjd.0);
         }
         if body.name.eq_ignore_ascii_case("Moon") {
+            // DE440s: kernel geocentric lunar vector on kernel Earth.
+            if let Some(t) = &self.spk {
+                if let Some(p) = t.heliocentric_m("Moon", mjd.0) {
+                    return Some(p);
+                }
+            }
             // T17: real lunar ephemeris. See luna.rs module docs for the
             // frame and the barycentre shortcut (documented, intended).
             let earth = self.planet_pos("Earth", mjd.0)?;
