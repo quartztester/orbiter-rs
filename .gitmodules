@@ -1,0 +1,4 @@
+[submodule "SSV"]
+	path = SSV
+	url = https://github.com/GLS-SSV/SSV
+	shallow = true
