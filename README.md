@@ -63,6 +63,8 @@ ISS mesh, dds textures, Atlantis at the docking port. Reproduce:*
 
 ## Quick start
 
+Development guidelines: [CONTRIBUTING.md](CONTRIBUTING.md).
+
 Rust stable, Vulkan-capable GPU or software driver (llvmpipe works).
 
 ```
@@ -173,9 +175,8 @@ gates are keyed to exact adapter names. Debug artifacts go to `temp_dir()`.
 
 ## Credits and license
 
-Upstream [Orbitersim/Orbiter](https://github.com/orbitersim/orbiter) for the
-simulation semantics this reimplements (citations to `file:line` throughout
-the sources). Planet textures: Solar System Scope (CC-BY-4.0) and public-domain
+Upstream Orbiter (C++ reference implementation, cited by `file:line`
+throughout the sources; referenced by name only per CONTRIBUTING etiquette). Planet textures: Solar System Scope (CC-BY-4.0) and public-domain
 NASA imagery — see `assets/CREDITS.md`. Vendored vessel meshes are byte-identical
 copies of upstream `.msh` files, provenance noted in
 `crates/renderer/assets/vessels/README.md`.
