@@ -52,6 +52,18 @@ struct MGROUP_TRANSLATE : MGROUP_TRANSFORM {
     }
 };
 
+/* T65 (HR1): scale transform, same data-holder pattern. */
+struct MGROUP_SCALE : MGROUP_TRANSFORM {
+    int mesh;
+    const UINT *grps;
+    int ngrps;
+    VECTOR3 center, scale;
+    MGROUP_SCALE(int mesh_, const UINT *grps_, int n, VECTOR3 c, VECTOR3 s)
+        : mesh(mesh_), grps(grps_), ngrps(n), center(c), scale(s)
+    {
+    }
+};
+
 typedef MGROUP_TRANSFORM *ANIMATIONCOMPONENT_HANDLE;
 
 /* classic Mesh.h helper macros: LOCALVERTEXLIST selects the mesh's own

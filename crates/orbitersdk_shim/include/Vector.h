@@ -184,4 +184,23 @@ inline MATRIX3 operator/(const MATRIX3 &m, double s)
     return r;
 }
 
+/* classic Vector.h helper functions (upstream, MIT). Value/reference
+ * forms first (the classic originals), pointer aliases after. */
+inline void veccpy(VECTOR3 &dst, const VECTOR3 &src) { dst = src; }
+inline void veccpy(VECTOR3 *dst, const VECTOR3 *src) { *dst = *src; }
+inline void vecadd(VECTOR3 *dst, const VECTOR3 *a, const VECTOR3 *b)
+{
+    *dst = *a + *b;
+}
+inline void vecsub(VECTOR3 *dst, const VECTOR3 *a, const VECTOR3 *b)
+{
+    *dst = *a - *b;
+}
+inline double vecdot(const VECTOR3 *a, const VECTOR3 *b) { return dotp(*a, *b); }
+inline void vcross(VECTOR3 *dst, const VECTOR3 *a, const VECTOR3 *b)
+{
+    *dst = crossp(*a, *b);
+}
+inline double vecnorm(const VECTOR3 *v) { return length(*v); }
+
 #endif // ORBITERSDK_SHIM_VECTOR_H

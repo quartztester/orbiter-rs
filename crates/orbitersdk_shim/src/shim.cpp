@@ -603,3 +603,293 @@ ShimVesselCaps VESSEL4::Caps() const
     }
     return c;
 }
+
+// ---------------------------------------------------------------------------
+// T65 third-party addon surface (declared in Vessel.h/Orbitersdk.h).
+// Coverage: warn-once stubs except CreateThruster (records like AddThruster)
+// and the classic ctor (stores ctx). Mesh/anim/exhaust rigs land later.
+// ---------------------------------------------------------------------------
+VESSEL4::VESSEL4(OBJHANDLE hVessel, int flightmodel)
+    : vesselctx((void *)hVessel), empty_mass(0.0), size(0.0)
+{
+    (void)flightmodel;
+}
+
+int VESSEL4::AddMesh(const char *, const MATRIX3 *, const VECTOR3 *, int)
+{
+    warn_once("AddMesh");
+    return 0;
+}
+int VESSEL4::AddMesh(const char *, const VECTOR3 *, int)
+{
+    warn_once("AddMesh");
+    return 0;
+}
+PROPELLANT_HANDLE VESSEL4::CreatePropellantResource(double)
+{
+    warn_once("CreatePropellantResource");
+    return (PROPELLANT_HANDLE)(uintptr_t)1; // one opaque "available" resource
+}
+THRUSTER_HANDLE VESSEL4::CreateThruster(const VECTOR3 &pos, const VECTOR3 &dir,
+                                        double maxthrust, PROPELLANT_HANDLE,
+                                        double)
+{
+    warn_once("CreateThruster");
+    Thruster t;
+    t.pos = pos;
+    t.dir = dir;
+    t.maxthrust = maxthrust;
+    thrusters.push_back(t);
+    return GetThrusterHandleByIndex((unsigned int)thrusters.size() - 1);
+}
+THGROUP_HANDLE VESSEL4::CreateThrusterGroup(const THRUSTER_HANDLE *, int, int)
+{
+    warn_once("CreateThrusterGroup");
+    return (THGROUP_HANDLE)(uintptr_t)1;
+}
+void VESSEL4::AddExhaust(THRUSTER_HANDLE, double, double, const VECTOR3 &,
+                         const VECTOR3 &, const void *)
+{
+    warn_once("AddExhaust");
+}
+double VESSEL4::GetEmptyMass() const { return empty_mass; }
+double VESSEL4::GetPropellantMass(PROPELLANT_HANDLE) const
+{
+    warn_once("GetPropellantMass");
+    return 0.0;
+}
+double VESSEL4::GetPropellantMaxMass(PROPELLANT_HANDLE) const
+{
+    warn_once("GetPropellantMaxMass");
+    return 0.0;
+}
+unsigned int VESSEL4::GetPropellantCount() const
+{
+    warn_once("GetPropellantCount");
+    return 0;
+}
+PROPELLANT_HANDLE VESSEL4::GetPropellantHandleByIndex(unsigned int) const
+{
+    warn_once("GetPropellantHandleByIndex");
+    return 0;
+}
+double VESSEL4::GetThrusterGroupLevel(int) const
+{
+    warn_once("GetThrusterGroupLevel");
+    return GetThrusterLevel(); // v0: single host throttle = all groups
+}
+bool VESSEL4::SetThrusterLevel(THRUSTER_HANDLE, double level)
+{
+    warn_once("SetThrusterLevel(handle)");
+    SetThrusterLevel(level);
+    return true;
+}
+bool VESSEL4::SendBufferedKey(int, bool, char *)
+{
+    warn_once("SendBufferedKey");
+    return false;
+}
+void VESSEL4::GetAttachmentParams(ATTACHMENTHANDLE, VECTOR3 &pos, VECTOR3 &dir,
+                                  VECTOR3 &rot) const
+{
+    warn_once("GetAttachmentParams");
+    pos = dir = rot = _V(0, 0, 0);
+}
+void VESSEL4::AddParticleStream(PARTICLESTREAMSPEC *, const VECTOR3 &,
+                                const VECTOR3 &, const double *, int)
+{
+    warn_once("AddParticleStream");
+}
+AIRFOILHANDLE VESSEL4::CreateAirfoil3(int, const VECTOR3 &, AirfoilDataFn,
+                                      double, double, double, double)
+{
+    warn_once("CreateAirfoil3");
+    return NULL;
+}
+void VESSEL4::SetMeshVisibilityMode(int meshgrp, int vismode)
+{
+    (void)meshgrp; (void)vismode; /* v0: no mesh registry to hide */
+}
+CTRLSURFHANDLE VESSEL4::CreateControlSurface3(int, double, double,
+                                              const VECTOR3 &, int, double)
+{
+    warn_once("CreateControlSurface3");
+    return NULL;
+}
+double VESSEL4::GetAirspeed() const { warn_once("GetAirspeed"); return 0.0; }
+double VESSEL4::GetMachNumber() const { warn_once("GetMachNumber"); return 0.0; }
+void VESSEL4::SetCameraOffset(const VECTOR3 &) { warn_once("SetCameraOffset"); }
+void VESSEL4::SetCameraDefaultDirection(const VECTOR3 &, double)
+{
+    warn_once("SetCameraDefaultDirection");
+}
+void VESSEL4::SetCameraRotationRange(double, double, double, double)
+{
+    warn_once("SetCameraRotationRange");
+}
+int VESSEL4::AddMesh(MESHHANDLE, const VECTOR3 *, int)
+{
+    warn_once("AddMesh(MESHHANDLE)");
+    return 0;
+}
+extern "C" SURFHANDLE oapiRegisterExhaustTexture(const char *)
+{
+    warn_once("oapiRegisterExhaustTexture");
+    return NULL;
+}
+bool VESSEL4::SetThrusterGroupLevel(int, double level)
+{
+    warn_once("SetThrusterGroupLevel");
+    SetThrusterLevel(level);
+    return true;
+}
+void VESSEL4::SetPropellantMass(PROPELLANT_HANDLE, double)
+{
+    warn_once("SetPropellantMass");
+}
+void VESSEL4::SetThrusterRef(THRUSTER_HANDLE, const VECTOR3 &)
+{
+    warn_once("SetThrusterRef");
+}
+void VESSEL4::ClearMeshes(int) { warn_once("ClearMeshes"); }
+int VESSEL4::GetAttitudeMode() const { warn_once("GetAttitudeMode"); return 0; }
+void VESSEL4::SetAttitudeMode(int) { warn_once("SetAttitudeMode"); }
+bool VESSEL4::ActivateNavmode(int m)
+{
+    warn_once("ActivateNavmode");
+    SetNavMode(m);
+    return true;
+}
+bool VESSEL4::DeactivateNavmode(int)
+{
+    warn_once("DeactivateNavmode");
+    SetNavMode(0);
+    return true;
+}
+char *VESSEL4::GetClassName()
+{
+    warn_once("GetClassName");
+    static char cls[] = "ShimVessel";
+    return cls;
+}
+bool VESSEL4::AttachChild(OBJHANDLE, ATTACHMENTHANDLE &, ATTACHMENTHANDLE &)
+{
+    warn_once("AttachChild");
+    return false;
+}
+bool VESSEL4::DetachChild(ATTACHMENTHANDLE &, double)
+{
+    warn_once("DetachChild");
+    return false;
+}
+void VESSEL4::AddForce(const VECTOR3 &, const VECTOR3 &)
+{
+    warn_once("AddForce");
+}
+int VESSEL4::InsertMesh(const char *, int, const VECTOR3 *)
+{
+    warn_once("InsertMesh");
+    return 0;
+}
+void VESSEL4::SetEnableFocus(bool) { warn_once("SetEnableFocus"); }
+
+double oapiGetSimStep(void) { warn_once("oapiGetSimStep"); return 0.0; }
+double oapiTime2MJD(double) { warn_once("oapiTime2MJD"); return 0.0; }
+OBJHANDLE oapiGetObjectByName(const char *)
+{
+    warn_once("oapiGetObjectByName");
+    return NULL;
+}
+OBJHANDLE oapiGetVesselByName(const char *)
+{
+    warn_once("oapiGetVesselByName");
+    return NULL;
+}
+OBJHANDLE oapiGetGbodyByName(const char *)
+{
+    warn_once("oapiGetGbodyByName");
+    return NULL;
+}
+OBJHANDLE oapiGetGbodyByIndex(unsigned int)
+{
+    warn_once("oapiGetGbodyByIndex");
+    return NULL;
+}
+void oapiSetFocusObject(OBJHANDLE) { warn_once("oapiSetFocusObject"); }
+void oapiDeleteVessel(OBJHANDLE) { warn_once("oapiDeleteVessel"); }
+void oapiCameraSetCockpitDir(double, double)
+{
+    warn_once("oapiCameraSetCockpitDir");
+}
+double oapiCameraAperture(void) { warn_once("oapiCameraAperture"); return 1.0; }
+void oapiCameraSetAperture(double) { warn_once("oapiCameraSetAperture"); }
+void SetAttachmentParams(ATTACHMENTHANDLE, VECTOR3 &, VECTOR3 &, VECTOR3 &)
+{
+    warn_once("SetAttachmentParams");
+}
+void VESSEL4::SetTouchdownPoints(const TOUCHDOWNVTX *, int, int)
+{
+    warn_once("SetTouchdownPoints");
+}
+void VESSEL4::SetDockParams(const VECTOR3 &, const VECTOR3 &, const VECTOR3 &)
+{
+    warn_once("SetDockParams");
+}
+void VESSEL4::ParseScenarioLineEx(const char *, void *)
+{
+    warn_once("ParseScenarioLineEx");
+}
+void VESSEL4::SaveDefaultState(FILEHANDLE)
+{
+    warn_once("SaveDefaultState");
+}
+void VESSEL4::clbkLoadStateEx(FILEHANDLE, void *) {}
+void VESSEL4::clbkSaveState(FILEHANDLE) {}
+int VESSEL4::clbkConsumeBufferedKey(int, bool, char *) { return 0; }
+bool VESSEL4::clbkLoadVC(int) { return true; }
+
+extern "C" {
+double oapiGetInducedDrag(double, double, double)
+{
+    warn_once("oapiGetInducedDrag");
+    return 0.0;
+}
+double oapiGetWaveDrag(double, double, double, double, double)
+{
+    warn_once("oapiGetWaveDrag");
+    return 0.0;
+}
+
+// OrbiterSoundSDK40.h compat stub entries (warn-once no-ops, see header).
+int PlaySound(const char *, int, double, double, double, int)
+{
+    warn_once("OrbiterSound:PlaySound");
+    return 0;
+}
+void EndOrbiterSound(void) { warn_once("OrbiterSound:EndOrbiterSound"); }
+int ConnectToOrbiterSoundDLL(OBJHANDLE)
+{
+    warn_once("OrbiterSound:ConnectToOrbiterSoundDLL");
+    return 0;
+}
+int RequestLoadVesselWave(int, int, const char *, int)
+{
+    warn_once("OrbiterSound:RequestLoadVesselWave");
+    return 0;
+}
+int PlayVesselWave(int, int, int, int)
+{
+    warn_once("OrbiterSound:PlayVesselWave");
+    return 0;
+}
+int IsPlaying(int, int)
+{
+    warn_once("OrbiterSound:IsPlaying");
+    return 0;
+}
+void StopVesselWave(int, int) { warn_once("OrbiterSound:StopVesselWave"); }
+void ReplaceStockSound(int, const char *, int)
+{
+    warn_once("OrbiterSound:ReplaceStockSound");
+}
+} // extern "C" (T65 free functions)

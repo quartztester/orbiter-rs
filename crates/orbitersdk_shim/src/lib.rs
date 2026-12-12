@@ -71,6 +71,22 @@
 //! | `VESSEL4::CreateAnimation/AddAnimationComponent/SetAnimation` | warn-stub | -1/NULL (no animation rig) |
 //! | `clbkSetStateExt/clbkGetStateExt` | declared  | default no-op/0 |
 //!
+//! ## T65 additions (third-party addons HR1/Luna3/Pylon, issue #24 milestone 3)
+//!
+//! | symbol                          | status      | semantics |
+//! |---------------------------------|-------------|-----------|
+//! | classic `DLLCLBK ovcInit/ovcExit/InitModule` addons | built | HR1.so + Luna3.so link unmodified via `scripts/build_addons_ext.sh` + `src/classic_glue.cpp` bridge |
+//! | `VESSEL4(OBJHANDLE,int)` ctor   | implemented | stores handle (classic form) |
+//! | `VESSEL4::CreateThruster`       | partial     | records like AddThruster (int handle) |
+//! | `VESSEL4::CreatePropellantResource/CreateThrusterGroup/AddExhaust/AddMesh/InsertMesh/AddParticleStream/AddForce/SetTouchdownPoints/SetDockParams/ClearMeshes/Camera*/Attitude/Navmode/AttachChild/DetachChild/Get/SetPropellantMass/Get-SetThrusterGroupLevel/GetClassName/SendBufferedKey/SetAttachmentParams` | warn-stub | accepted, no rig behind them yet (anim/mesh/dock/force/atmosphere) |
+//! | `oapiGetInducedDrag/oapiGetWaveDrag/oapiGetSimStep/oapiTime2MJD/oapiGet*ByName/oapiGetGbody*/oapiSetFocusObject/oapiDeleteVessel/oapiCamera*` | warn-stub | 0/NULL/1 (no bodies/graphics in host yet) |
+//! | OrbiterSound 4.0 (`PlaySound`, `*VesselWave`, `IsPlaying`, `ConnectToOrbiterSoundDLL`, ...) | warn-stub | no audio host (`include/OrbiterSoundSDK40.h`) |
+//! | compat typedefs `VESSEL2/SURFHANDLE/MESHHANDLE/PROPELLANT_HANDLE/THGROUP_HANDLE(int)/AIRFOILHANDLE/CTRLSURFHANDLE/VISHANDLE`, `THGROUP_*`, `AIRCTRL_*`, `LIFT_*`, `RCS_*`, `OAPI_KEY_*`, `KEYDOWN(k,sc)`, `KEYMOD_*`, `TOUCHDOWNVTX`, `PARTICLESTREAMSPEC`, `MGROUP_SCALE`, `veccpy/...`, `INT/SHORT`, `_snprintf_s/strncpy_s` | declared | classic vocabulary so real addons compile unchanged |
+//! | Pylon `.so`                     | WALL        | MSVC inline `__asm{}` stack probes (cpylonrt.cpp x2) + `return false` from `char*` (own bug) — not header-fixable, sources are read-only |
+//! | XR1 (XRVessels-2.x) `.so`       | WALL        | 2024-era API + partial checkout (XRGlobals.h absent); T63 modern-handle measurement (OV=2101) still stands — syntax-sweep report only |
+//!
+//! Gates: `tests/ext_addons.rs` (capability-gated on `ADDON_SRC`).
+//!
 //! Math/typedef compat lives in `include/` (classic lowercase math,
 //! `PI/PI2/PI05/DEG/RAD`, `VESSEL`/`OBJHANDLE` collapse, `VESSELSTATUS2`,
 //! MGROUP_*); MSVC-isms (`sscanf_s`, `sprintf_s`, `_strnicmp`, `uint`,

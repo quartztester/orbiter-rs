@@ -45,7 +45,7 @@ double oapiGetSimMJD(void);                        /* implemented */
 void oapiFgrav(const VECTOR3 *r, VECTOR3 *acc);    /* v0: |g| along -Z body */
 DeclMESH *oapiLoadMeshGlobal(const char *fname);   /* warn-stub -> NULL */
 void *oapiCreateVesselEx(const char *clsname, const char *name, void *ctx,
-                         int model);               /* warn-stub -> NULL */
+                         int model = 1);           /* warn-stub -> NULL */
 
 /* T63 additions (SSVlib surface). Coverage: oapiWriteLog/V + scenario
  * writers are REAL (host log / host scenario outbox where present); body
@@ -69,6 +69,105 @@ void oapiGlobalToLocal(OBJHANDLE hObj, const VECTOR3 *r, VECTOR3 *loc); /* warn-
 void oapiLocalToGlobal(OBJHANDLE hObj, const VECTOR3 *loc, VECTOR3 *r); /* warn-stub -> copy */
 void oapiEquToLocal(OBJHANDLE hPlanet, double lng, double lat, double rad, VECTOR3 *V); /* warn-stub -> zero */
 void oapiVCTriggerRedrawArea(oapiVCRef vcr, int i); /* warn-stub */
+
+/* T65 additions (HR1 aerodynamics surface; warn-stubs -> 0). Classic
+ * signatures: induced drag from cl, wave drag from Mach + shape params. */
+double oapiGetInducedDrag(double cl, double f, double dpdcl); /* warn-stub */
+double oapiGetWaveDrag(double mach, double mstart, double mend, double mkink,
+                       double dkdcl);                /* warn-stub */
+
+/* T65: classic module-export vocabulary (Linux ovcInit-style addons).
+ * Upstream: DLLCLBK marks the DLL entry points; MODULEHANDLE identifies
+ * the loaded module (opaque here). */
+typedef void *HINSTANCE;
+typedef void *MODULEHANDLE;
+#ifndef DLLCLBK
+#define DLLCLBK extern "C"
+#endif
+
+/* buffered-key vocabulary (clbkConsumeBufferedKey args). Upstream 2016
+ * form is function-like over the keystate array. */
+#define KEYMOD_SHIFT(kstate)   ((kstate)[2] & 0x01)
+#define KEYMOD_CONTROL(kstate) ((kstate)[2] & 0x02)
+#define KEYMOD_ALT(kstate)     ((kstate)[2] & 0x04)
+#define OAPI_KEY_0 0x30
+#define OAPI_KEY_1 0x31
+#define OAPI_KEY_2 0x32
+#define OAPI_KEY_3 0x33
+#define OAPI_KEY_4 0x34
+#define OAPI_KEY_5 0x35
+#define OAPI_KEY_6 0x36
+#define OAPI_KEY_7 0x37
+#define OAPI_KEY_8 0x38
+#define OAPI_KEY_9 0x39
+#define OAPI_KEY_A 0x41
+#define OAPI_KEY_B 0x42
+#define OAPI_KEY_C 0x43
+#define OAPI_KEY_D 0x44
+#define OAPI_KEY_E 0x45
+#define OAPI_KEY_F 0x46
+#define OAPI_KEY_G 0x47
+#define OAPI_KEY_H 0x48
+#define OAPI_KEY_I 0x49
+#define OAPI_KEY_J 0x4A
+#define OAPI_KEY_K 0x4B
+#define OAPI_KEY_L 0x4C
+#define OAPI_KEY_M 0x4D
+#define OAPI_KEY_N 0x4E
+#define OAPI_KEY_O 0x4F
+#define OAPI_KEY_P 0x50
+#define OAPI_KEY_Q 0x51
+#define OAPI_KEY_R 0x52
+#define OAPI_KEY_S 0x53
+#define OAPI_KEY_T 0x54
+#define OAPI_KEY_U 0x55
+#define OAPI_KEY_V 0x56
+#define OAPI_KEY_W 0x57
+#define OAPI_KEY_X 0x58
+#define OAPI_KEY_Y 0x59
+#define OAPI_KEY_Z 0x5A
+#define OAPI_KEY_NUMPAD0 0x60
+#define OAPI_KEY_NUMPAD1 0x61
+#define OAPI_KEY_NUMPAD2 0x62
+#define OAPI_KEY_NUMPAD3 0x63
+#define OAPI_KEY_NUMPAD4 0x64
+#define OAPI_KEY_NUMPAD5 0x65
+#define OAPI_KEY_NUMPAD6 0x66
+#define OAPI_KEY_NUMPAD7 0x67
+#define OAPI_KEY_NUMPAD8 0x68
+#define OAPI_KEY_NUMPAD9 0x69
+#define OAPI_KEY_DIVIDE 0x6F
+#define OAPI_KEY_MULTIPLY 0x6A
+#define OAPI_KEY_SUBTRACT 0x6D
+#define OAPI_KEY_ADD 0x6E
+#define OAPI_KEY_PERIOD 0xBE
+#define OAPI_KEY_LSHIFT 0xA0
+#define OAPI_KEY_RSHIFT 0xA1
+#define OAPI_KEY_LCONTROL 0xA2
+#define OAPI_KEY_RCONTROL 0xA3
+#define OAPI_KEY_LALT 0xA4
+#define OAPI_KEY_RALT 0xA5
+/* keystate array test (upstream macro: sc = OAPI_KEY_*, kstate[sc] & 0x80) */
+#define KEYDOWN(k, sc) ((k)[sc] & 0x80)
+
+/* T65: exhaust texture registration (SURFHANDLE = opaque, Vessel.h) */
+SURFHANDLE oapiRegisterExhaustTexture(const char *fname); /* warn-stub */
+
+/* T65: Pylon (2005-era) free-function walls. All warn-stubs; global-object
+ * lookups have no host registry in v0 and return NULL/0. */
+double oapiGetSimStep(void);                      /* warn-stub -> 0 */
+double oapiTime2MJD(double t);                    /* warn-stub -> 0 */
+OBJHANDLE oapiGetObjectByName(const char *name);  /* warn-stub -> NULL */
+OBJHANDLE oapiGetVesselByName(const char *name);  /* warn-stub -> NULL */
+OBJHANDLE oapiGetGbodyByName(const char *name);   /* warn-stub -> NULL */
+OBJHANDLE oapiGetGbodyByIndex(unsigned int i);    /* warn-stub -> NULL */
+void oapiSetFocusObject(OBJHANDLE hObj);          /* warn-stub */
+void oapiDeleteVessel(OBJHANDLE hVessel);         /* warn-stub */
+void oapiCameraSetCockpitDir(double rot, double pitch = 0.0); /* warn-stub */
+double oapiCameraAperture(void);                  /* warn-stub -> 1 */
+void oapiCameraSetAperture(double aperture);      /* warn-stub */
+void SetAttachmentParams(ATTACHMENTHANDLE ah, VECTOR3 &pos, VECTOR3 &dir,
+                         VECTOR3 &rot);           /* warn-stub (2005 global) */
 
 #ifdef __cplusplus
 } /* extern "C" */

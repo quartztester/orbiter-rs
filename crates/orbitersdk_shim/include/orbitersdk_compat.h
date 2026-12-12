@@ -51,6 +51,7 @@
 #include <stdlib.h>
 #include <stdexcept>
 #include <string>
+#include <string.h>
 #include <strings.h>
 #include <vector>
 
@@ -60,11 +61,15 @@
 typedef unsigned int uint;
 typedef unsigned int UINT;
 typedef unsigned int DWORD;
+typedef int INT;
+typedef short SHORT;
 #endif
 
 // --- MSVC secure-CRT + case-insensitive helpers ----------------------------
-#define sscanf_s  sscanf
-#define sprintf_s snprintf
+#define sscanf_s      sscanf
+#define sprintf_s     snprintf
+#define _snprintf_s(buf, n, fmt, ...) snprintf(buf, n, fmt, __VA_ARGS__)
+#define strncpy_s(dst, n, src, cnt) strncpy(dst, src, cnt)
 #define _strnicmp strncasecmp
 
 // --- MSVC <windows.h> max/min ----------------------------------------------
