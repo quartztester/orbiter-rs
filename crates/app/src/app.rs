@@ -953,6 +953,8 @@ enum UiAction {
 
 /// Windowed app state; `None` until winit's Resumed creates the window.
 pub struct App {
+    /// T63: addons discovered at startup (see [`Self::addon_modules`]).
+    pub addons: orbitersdk_shim::registry::AddonRegistry,
     args: Args,
     /// T36: persisted settings (HUD on/off, camera speed, save dir).
     config: Config,
@@ -994,6 +996,10 @@ pub struct App {
 
 impl App {
     pub fn new(args: Args) -> Self {
+        // T63 (issue #24): startup /Addon/*.so scan. The in-game enable UI
+        // is a later milestone; addon_modules() is the accessor it (and
+        // tests) read. Empty /Addon -> empty list, no behavior change.
+        let addons = orbitersdk_shim::registry::startup_scan();
         App {
             args,
             config: Config::load(),
@@ -1016,7 +1022,13 @@ impl App {
             pads: pad_registry::PadRegistry::new(),
             pad_rcs: [0.0; 3],
             pad_throttle: 0.0,
+            addons,
         }
+    }
+
+    /// ModulesState of the startup addon scan (file + class names per .so).
+    pub fn addon_modules(&self) -> &[orbitersdk_shim::registry::ModuleInfo] {
+        self.addons.modules()
     }
 
     /// Scenario search path: `--scenario-dir` dirs first (they shadow),

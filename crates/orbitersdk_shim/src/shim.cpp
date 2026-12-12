@@ -15,6 +15,8 @@
 #include "orbitersdk_shim_abi.h"
 
 #include <math.h>
+#include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <set>
@@ -160,6 +162,145 @@ extern "C" void *oapiCreateVesselEx(const char *clsname, const char *name,
     return NULL;
 }
 
+// ---- T63: SSVlib-surface free functions ----------------------------------
+static char g_debug_buf[512];
+
+char *oapiDebugString(void) // C++ overload of the extern "C" sink above
+{
+    return g_debug_buf;
+}
+
+extern "C" void oapiWriteLog(const char *text)
+{
+    shim_log(text ? text : "");
+}
+
+extern "C" void oapiWriteLogV(const char *fmt, ...)
+{
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt ? fmt : "", ap);
+    va_end(ap);
+    shim_log(buf);
+}
+
+extern "C" void oapiWriteLine(FILEHANDLE scn, const char *line)
+{
+    (void)scn; (void)line;
+    warn_once("oapiWriteLine"); // scenario-stream writer: not host-backed yet
+}
+
+extern "C" int oapiReadScenario_nextline(FILEHANDLE scn, char *line)
+{
+    (void)scn; (void)line;
+    warn_once("oapiReadScenario_nextline"); // no host scenario stream in v0
+    return 0; /* NULL-ish: end of stream */
+}
+
+extern "C" void oapiWriteScenario_string(FILEHANDLE scn, const char *label,
+                                         const char *val)
+{
+    (void)scn; (void)label; (void)val;
+    warn_once("oapiWriteScenario_string");
+}
+
+extern "C" void oapiWriteScenario_float(FILEHANDLE scn, const char *label,
+                                        double val)
+{
+    (void)scn; (void)label; (void)val;
+    warn_once("oapiWriteScenario_float");
+}
+
+extern "C" unsigned int oapiGetVesselCount(void)
+{
+    warn_once("oapiGetVesselCount"); // host vessel list not exposed in v0
+    return 0;
+}
+
+extern "C" OBJHANDLE oapiGetVesselByIndex(unsigned int i)
+{
+    (void)i;
+    warn_once("oapiGetVesselByIndex");
+    return NULL;
+}
+
+extern "C" VESSEL4 *oapiGetVesselInterface(OBJHANDLE hV)
+{
+    return hV; // v0 collapse: OBJHANDLE *is* the vessel pointer (Vessel.h)
+}
+
+extern "C" double oapiGetSize(OBJHANDLE hObj)
+{
+    warn_once("oapiGetSize");
+    (void)hObj;
+    return 0.0;
+}
+
+extern "C" double oapiSurfaceElevation(OBJHANDLE hBody, double lng, double lat)
+{
+    warn_once("oapiSurfaceElevation"); // no terrain mesh in v0
+    (void)hBody; (void)lng; (void)lat;
+    return 0.0;
+}
+
+extern "C" void oapiGetRotationMatrix(OBJHANDLE hObj, MATRIX3 *m)
+{
+    warn_once("oapiGetRotationMatrix");
+    (void)hObj;
+    if (m)
+        *m = identity();
+}
+
+extern "C" void oapiGetPlanetObliquityMatrix(OBJHANDLE hPlanet, MATRIX3 *m,
+                                             int orbitref)
+{
+    warn_once("oapiGetPlanetObliquityMatrix");
+    (void)hPlanet; (void)orbitref;
+    if (m)
+        *m = identity();
+}
+
+extern "C" double oapiGetPlanetPeriod(OBJHANDLE hPlanet)
+{
+    warn_once("oapiGetPlanetPeriod");
+    (void)hPlanet;
+    return 0.0;
+}
+
+extern "C" void oapiGlobalToLocal(OBJHANDLE hObj, const VECTOR3 *r,
+                                  VECTOR3 *loc)
+{
+    warn_once("oapiGlobalToLocal"); // frame rotation needs host body state
+    (void)hObj;
+    if (r && loc)
+        *loc = *r;
+}
+
+extern "C" void oapiLocalToGlobal(OBJHANDLE hObj, const VECTOR3 *loc,
+                                  VECTOR3 *r)
+{
+    warn_once("oapiLocalToGlobal");
+    (void)hObj;
+    if (loc && r)
+        *r = *loc;
+}
+
+extern "C" void oapiEquToLocal(OBJHANDLE hPlanet, double lng, double lat,
+                               double rad, VECTOR3 *V)
+{
+    warn_once("oapiEquToLocal");
+    (void)hPlanet; (void)lng; (void)lat; (void)rad;
+    if (V)
+        *V = _V(0.0, 0.0, 0.0);
+}
+
+extern "C" void oapiVCTriggerRedrawArea(oapiVCRef vcr, int i)
+{
+    warn_once("oapiVCTriggerRedrawArea"); // no VC canvas in v0
+    (void)vcr; (void)i;
+}
+
 // ---------------------------------------------------------------------------
 // VESSEL4 base implementation
 // ---------------------------------------------------------------------------
@@ -175,6 +316,192 @@ void VESSEL4::clbkPreStep(double, double) {}
 void VESSEL4::clbkPostStep(double, double, double) {}
 int VESSEL4::clbkMsg(int, const char *) { return 0; }
 void VESSEL4::clbkTACChange(int, int) {}
+void VESSEL4::clbkSetStateExt(VESSELSTATUS2 *) {}
+int VESSEL4::clbkGetStateExt(VESSELSTATUS2 *) { return 0; }
+
+// ---- T63 vessel-query surface (declarations + per-line coverage in
+// include/Vessel.h; warn-stubs use the same warn_once channel) ----
+OBJHANDLE VESSEL4::GetHandle() { return this; }
+double VESSEL4::GetMass() const { return empty_mass; }
+
+void VESSEL4::GetRelativePos(OBJHANDLE hObj, VECTOR3 &rpos) const
+{
+    warn_once("VESSEL4::GetRelativePos");
+    (void)hObj;
+    rpos = _V(0.0, 0.0, 0.0);
+}
+
+void VESSEL4::GetGlobalPos(VECTOR3 &pos) const
+{
+    warn_once("VESSEL4::GetGlobalPos");
+    pos = _V(0.0, 0.0, 0.0);
+}
+
+void VESSEL4::GetRelativeVel(OBJHANDLE hObj, VECTOR3 &rvel) const
+{
+    warn_once("VESSEL4::GetRelativeVel");
+    (void)hObj;
+    rvel = _V(0.0, 0.0, 0.0);
+}
+
+void VESSEL4::GetRotationMatrix(MATRIX3 &m) const
+{
+    warn_once("VESSEL4::GetRotationMatrix");
+    m = identity();
+}
+
+OBJHANDLE VESSEL4::GetSurfaceRef()
+{
+    warn_once("VESSEL4::GetSurfaceRef");
+    return this; // v0: "surface body" resolves to self -> elevation stub 0
+}
+
+void VESSEL4::GetStatusEx(VESSELSTATUS2 *status) const
+{
+    warn_once("VESSEL4::GetStatusEx");
+    if (status) {
+        memset(status, 0, sizeof(*status));
+        status->version = 2;
+    }
+}
+
+void VESSEL4::DefSetStateEx(const VESSELSTATUS2 *)
+{
+    warn_once("VESSEL4::DefSetStateEx");
+}
+
+unsigned int VESSEL4::AttachmentCount(bool excludeExternal) const
+{
+    (void)excludeExternal;
+    warn_once("VESSEL4::AttachmentCount"); // docking tree not host-backed v0
+    return 0;
+}
+
+ATTACHMENTHANDLE VESSEL4::GetAttachmentHandle(bool excludeExternal,
+                                              unsigned int idx) const
+{
+    (void)excludeExternal; (void)idx;
+    warn_once("VESSEL4::GetAttachmentHandle");
+    return NULL;
+}
+
+OBJHANDLE VESSEL4::GetAttachmentStatus(ATTACHMENTHANDLE ah) const
+{
+    (void)ah;
+    warn_once("VESSEL4::GetAttachmentStatus");
+    return NULL;
+}
+
+unsigned int VESSEL4::GetThrusterCount() const
+{
+    return (unsigned int)thrusters.size();
+}
+
+THRUSTER_HANDLE VESSEL4::GetThrusterHandleByIndex(unsigned int idx) const
+{
+    // v0 handle = index+1 (NULL reserved for out-of-range, classic style).
+    if (idx >= thrusters.size())
+        return NULL;
+    return (THRUSTER_HANDLE)(uintptr_t)(idx + 1);
+}
+
+static int th_idx(THRUSTER_HANDLE h, unsigned int n)
+{
+    uintptr_t raw = (uintptr_t)h;
+    return (raw >= 1 && raw <= n) ? (int)(raw - 1) : -1;
+}
+
+bool VESSEL4::GetThrusterDir(THRUSTER_HANDLE h, VECTOR3 &dir) const
+{
+    int i = th_idx(h, (unsigned int)thrusters.size());
+    if (i < 0)
+        return false;
+    dir = thrusters[i].dir;
+    return true;
+}
+
+bool VESSEL4::GetThrusterRef(THRUSTER_HANDLE h, VECTOR3 &ref) const
+{
+    int i = th_idx(h, (unsigned int)thrusters.size());
+    if (i < 0)
+        return false;
+    ref = thrusters[i].pos;
+    return true;
+}
+
+bool VESSEL4::GetThrusterLevel(THRUSTER_HANDLE h, double &level) const
+{
+    if (th_idx(h, (unsigned int)thrusters.size()) < 0)
+        return false;
+    level = GetThrusterLevel(); // v0: single host throttle drives all groups
+    return true;
+}
+
+double VESSEL4::GetThrusterLevel(THRUSTER_HANDLE h) const
+{
+    double level = 0.0;
+    GetThrusterLevel(h, level); // 2010 scalar form over the bool record form
+    return level;
+}
+
+double VESSEL4::GetThrusterMax(THRUSTER_HANDLE h) const
+{
+    int i = th_idx(h, (unsigned int)thrusters.size());
+    return i < 0 ? 0.0 : thrusters[i].maxthrust;
+}
+
+double VESSEL4::GetThrusterIsp(THRUSTER_HANDLE h) const
+{
+    (void)h;
+    warn_once("VESSEL4::GetThrusterIsp"); // no ISP model in v0
+    return 0.0;
+}
+
+void VESSEL4::Local2Global(const VECTOR3 &l, VECTOR3 &g) const
+{
+    warn_once("VESSEL4::Local2Global"); // attitude not host-backed v0
+    g = l;
+}
+
+void VESSEL4::Global2Local(const VECTOR3 &g, VECTOR3 &l) const
+{
+    warn_once("VESSEL4::Global2Local");
+    l = g;
+}
+
+void VESSEL4::LocalRot(const VECTOR3 &l, VECTOR3 &g) const
+{
+    warn_once("VESSEL4::LocalRot");
+    g = l;
+}
+
+void VESSEL4::GlobalRot(const VECTOR3 &g, VECTOR3 &l) const
+{
+    warn_once("VESSEL4::GlobalRot");
+    l = g;
+}
+
+int VESSEL4::CreateAnimation(double t0)
+{
+    (void)t0;
+    warn_once("VESSEL4::CreateAnimation"); // animation rig not modelled v0
+    return -1;
+}
+
+ANIMATIONCOMPONENT_HANDLE VESSEL4::AddAnimationComponent(
+    int anim, double t0, double t1, MGROUP_TRANSFORM *transf,
+    ANIMATIONCOMPONENT_HANDLE parent)
+{
+    (void)anim; (void)t0; (void)t1; (void)transf; (void)parent;
+    warn_once("VESSEL4::AddAnimationComponent");
+    return NULL;
+}
+
+void VESSEL4::SetAnimation(int anim, double t)
+{
+    (void)anim; (void)t;
+    warn_once("VESSEL4::SetAnimation");
+}
 
 void VESSEL4::SetEmptyMass(double mass)
 {

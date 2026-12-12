@@ -102,6 +102,29 @@ fn usage() {
     );
 }
 
+/// T63 (issue #24): the startup `/Addon/*.so` registry (ORBITER_ADDON_DIR
+/// or ./Addon), loaded once per process. Built-in class resolution is
+/// untouched — the registry is consulted on registry-MISS only, so an
+/// empty /Addon keeps every existing warn path byte-identical.
+static ADDONS: std::sync::OnceLock<orbitersdk_shim::registry::AddonRegistry> =
+    std::sync::OnceLock::new();
+
+fn addons() -> &'static orbitersdk_shim::registry::AddonRegistry {
+    ADDONS.get_or_init(orbitersdk_shim::registry::startup_scan)
+}
+
+/// Print `CLASS <name> resolved via addon <module>` for every scenario
+/// vessel whose class is registered by a loaded addon .so.
+fn report_addon_classes(scenario: &Scenario) {
+    for v in &scenario.vessels {
+        if let Some(c) = v.class_name.as_deref() {
+            if let Some(module) = addons().class(c) {
+                println!("CLASS {c} resolved via addon {module}");
+            }
+        }
+    }
+}
+
 fn load(path: &str) -> Result<Scenario, ()> {
     match scn::parse_file(path) {
         Ok(s) => Ok(s),
@@ -203,6 +226,7 @@ fn cmd_info(args: &[String]) -> i32 {
         return 1;
     };
     let Ok(scenario) = load(path) else { return 1 };
+    report_addon_classes(&scenario);
     println!("FILE: {path}");
     match &scenario.description {
         Some(d) => {
@@ -505,6 +529,7 @@ fn cmd_simulate(args: &[String]) -> i32 {
     let Ok(scenario) = load(&opts.path) else {
         return 1;
     };
+    report_addon_classes(&scenario);
     let system = sol();
     let Some(base_eph) = build_eph(opts.vsop87e.as_deref(), opts.de440s.as_deref()) else {
         return 1;

@@ -18,6 +18,33 @@ use std::path::{Path, PathBuf};
 
 use crate::loader::{self, AddonLib, HostState, LoaderError};
 
+/// Startup addon directory: `ORBITER_ADDON_DIR` when set, else `./Addon`
+/// relative to the process cwd (the repo root when run from a checkout).
+/// A missing dir is not an error — [`AddonRegistry::scan`] yields empty.
+pub fn default_addon_dir() -> PathBuf {
+    match std::env::var_os("ORBITER_ADDON_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from("Addon"),
+    }
+}
+
+/// Startup scan used by cli + app (T63): loads `default_addon_dir()/*.so`
+/// and logs the ModulesState line (files + classes) to stderr when
+/// non-empty. The in-game enable UI is a later milestone; everything the
+/// UI will need is on [`AddonRegistry::modules`].
+pub fn startup_scan() -> AddonRegistry {
+    let reg = AddonRegistry::scan(&default_addon_dir());
+    if !reg.modules().is_empty() {
+        let mods: Vec<String> = reg
+            .modules()
+            .iter()
+            .map(|m| format!("{}[{}]", m.file, m.classes.join(",")))
+            .collect();
+        eprintln!("addons loaded: {}", mods.join(" "));
+    }
+    reg
+}
+
 /// What one addon `.so` contributes (ModulesState entry).
 #[derive(Debug, Clone)]
 pub struct ModuleInfo {

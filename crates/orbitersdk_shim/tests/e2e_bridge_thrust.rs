@@ -30,12 +30,23 @@ fn fixture_state() -> (scn::Scenario, Mjd, BodyState) {
 }
 
 fn run(thrust_on: bool, secs: f64) -> (BodyState, Vec<String>) {
-    let Some(so) = shim_smoke_support::prepared_addon() else {
+    let Some(_so) = shim_smoke_support::prepared_addon() else {
         panic!("capability gate: prepared_addon() returned None in caller");
     };
-    let mut reg = orbitersdk_shim::registry::AddonRegistry::new();
-    reg.load_file(&so).expect("handshake");
-    let v = reg.spawn("TestVessel", 52000.0).expect("spawn");
+    // T63: production path — scan the /Addon directory (same call the cli
+    // and app make at startup) and resolve the fixture's CLASSNAME through
+    // the registry instead of test-only load_file wiring.
+    let reg = orbitersdk_shim::registry::AddonRegistry::scan(
+        &shim_smoke_support::repo_root().join("Addon"),
+    );
+    let (sc, _mjd, st) = fixture_state();
+    let class = sc.vessels[0].class_name.as_deref().expect("fixture CLASSNAME");
+    assert_eq!(
+        reg.class(class),
+        Some("testaddon_vessel.so"),
+        "fixture class must resolve through the AddonRegistry"
+    );
+    let v = reg.spawn(class, 52000.0).expect("spawn");
     let caps = reg.caps(&v);
     let cfg = orbitersdk_shim::physics_bridge::vessel_config(&caps).expect("usable caps");
     let log_setup = reg.take_log();
@@ -43,7 +54,6 @@ fn run(thrust_on: bool, secs: f64) -> (BodyState, Vec<String>) {
     let system = planetary::sol();
     let earth = system.lookup("Earth").expect("Earth in registry");
     let primary = Primary::from_body(earth);
-    let (_sc, _mjd, st) = fixture_state();
     let mut sim = VesselSim::orbital(cfg, primary, st);
     // Open-ended burn window in the physics sense; the ADDON owns the
     // throttle level through clbkPreStep (navmode PROGRADE=2 or KILLROT=0).

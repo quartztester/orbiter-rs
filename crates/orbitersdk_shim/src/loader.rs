@@ -194,7 +194,39 @@ mod raw {
         pub fn dlclose(handle: *mut std::ffi::c_void) -> std::ffi::c_int;
         pub fn dlerror() -> *mut c_char;
     }
-    pub const RTLD: std::ffi::c_int = 2 | 0; // RTLD_NOW | RTLD_LOCAL
+    pub const RTLD: std::ffi::c_int = if cfg!(target_os = "macos") {
+        2 | 4 // RTLD_NOW | RTLD_LOCAL (macOS values)
+    } else {
+        2 | 0 // RTLD_NOW | RTLD_LOCAL (glibc values)
+    };
+}
+
+#[cfg(windows)]
+mod raw {
+    use std::ffi::c_char;
+    // SAFETY group 1w: kernel32 loader API, default-linked on Windows;
+    // `extern "system"` matches WINAPI stdcall (32-bit) / x64 convention.
+    // Same island as crates/plugin/src/loader.rs.
+    extern "system" {
+        pub fn LoadLibraryA(filename: *const c_char) -> *mut std::ffi::c_void;
+        pub fn GetProcAddress(
+            module: *mut std::ffi::c_void,
+            symbol: *const c_char,
+        ) -> *mut std::ffi::c_void;
+        pub fn FreeLibrary(module: *mut std::ffi::c_void) -> i32;
+        pub fn GetLastError() -> u32;
+    }
+}
+
+/// Platform symbol lookup (dlsym / GetProcAddress) on a live handle.
+fn sym_raw(handle: *mut std::os::raw::c_void, name: *const c_char) -> *mut std::os::raw::c_void {
+    #[cfg(unix)]
+    // SAFETY group 3 (repeat): own handle; null = not found.
+    let p = unsafe { raw::dlsym(handle, name) };
+    #[cfg(windows)]
+    // SAFETY group 3w: GetProcAddress on our own live module handle.
+    let p = unsafe { raw::GetProcAddress(handle, name) };
+    p
 }
 
 /// A loaded shim addon library: mapping + resolved entry points.
@@ -221,10 +253,13 @@ fn last_dlerror(fallback: &str) -> String {
             unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
+        // SAFETY group 2bw: GetLastError is always callable, returns a u32.
         let _ = fallback;
-        "shim addons are unix-only in v0".to_string()
+        format!("LoadLibrary failed (Win32 error {})", unsafe {
+            raw::GetLastError()
+        })
     }
 }
 
@@ -233,8 +268,9 @@ fn open_lib(path: &CStr) -> Result<*mut std::os::raw::c_void, LoaderError> {
     // SAFETY group 2: valid NUL-terminated path; null return diagnosed via
     // dlerror immediately after.
     let h = unsafe { raw::dlopen(path.as_ptr(), raw::RTLD) };
-    #[cfg(not(unix))]
-    let h: *mut std::os::raw::c_void = std::ptr::null_mut();
+    #[cfg(windows)]
+    // SAFETY group 2w: LoadLibraryA with a valid NUL-terminated path.
+    let h = unsafe { raw::LoadLibraryA(path.as_ptr()) };
     if h.is_null() {
         return Err(LoaderError::Open(last_dlerror("dlopen failed")));
     }
@@ -250,7 +286,7 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
     // Handshake: install the host function table.
     let init_sym = CString::new("orbitersdk_shim_init").unwrap();
     // SAFETY group 4a: live handle; symbol presence checked by dlsym.
-    let init_p = unsafe { raw::dlsym(handle, init_sym.as_ptr()) };
+    let init_p = sym_raw(handle, init_sym.as_ptr());
     if init_p.is_null() {
         return Err(LoaderError::SymbolMissing("orbitersdk_shim_init"));
     }
@@ -269,7 +305,7 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
     // Class table.
     let classes_sym = CString::new("orbitersdk_addon_classes").unwrap();
     // SAFETY group 3 (repeat): own handle.
-    let cls_p = unsafe { raw::dlsym(handle, classes_sym.as_ptr()) };
+    let cls_p = sym_raw(handle, classes_sym.as_ptr());
     if cls_p.is_null() {
         return Err(LoaderError::SymbolMissing("orbitersdk_addon_classes"));
     }
@@ -303,7 +339,7 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
             let name = CString::new($n).unwrap();
             // SAFETY group 3 (repeat): own handle + group 4: cast to $t,
             // the abi header freezes the signature.
-            let p = unsafe { raw::dlsym(handle, name.as_ptr()) };
+            let p = sym_raw(handle, name.as_ptr());
             if p.is_null() {
                 return Err(LoaderError::SymbolMissing($n));
             }
@@ -368,6 +404,13 @@ impl Drop for AddonLib {
     fn drop(&mut self) {
         // SAFETY group 2c: our non-null handle; live vessel pointers are a
         // documented misuse (registry drops instances first).
-        unsafe { raw::dlclose(self.handle) };
+        #[cfg(unix)]
+        unsafe {
+            raw::dlclose(self.handle)
+        };
+        #[cfg(windows)]
+        unsafe {
+            raw::FreeLibrary(self.handle)
+        };
     }
 }

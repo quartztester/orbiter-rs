@@ -24,3 +24,4 @@ egui = { workspace = true }
 # separate wgpu majors cannot share the renderer's device/queue. The app
 # paints egui's tessellated output itself (app.rs EguiPainter).
 egui-winit = { workspace = true }
+orbitersdk_shim = { path = "../orbitersdk_shim" }

@@ -20,3 +20,4 @@ physics = { path = "../physics" }
 renderer = { path = "../renderer" }
 agc = { path = "../agc" }
 script = { path = "../script" }
+orbitersdk_shim = { path = "../orbitersdk_shim" }
