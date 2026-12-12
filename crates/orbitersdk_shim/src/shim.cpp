@@ -996,14 +996,84 @@ void VESSEL4::SetLiftCoeffFunc(LIFTFUNCTION, void *)
 {
     warn_once("SetLiftCoeffFunc");
 }
-void VESSEL4::AddExhaust(THRUSTER_HANDLE, double, double, double, SURFHANDLE)
+/* T70: 2016 exhaust/particle + vessel surface (Atlantis wall). Warn-stub
+ * definitions; return values documented in Vessel.h (NULL/0/false). */
+PARTICULATEHANDLE VESSEL4::AddExhaust(THRUSTER_HANDLE, double, double, double,
+                                      SURFHANDLE)
 {
     warn_once("AddExhaust(2010)");
+    return NULL;
 }
 void VESSEL4::AddExhaustStream(THRUSTER_HANDLE, const PARTICLESTREAMSPEC *)
 {
     warn_once("AddExhaustStream");
 }
+PARTICULATEHANDLE VESSEL4::AddExhaustStream(THRUSTER_HANDLE, const VECTOR3 &,
+                                            const PARTICLESTREAMSPEC *)
+{
+    warn_once("AddExhaustStream(pos)");
+    return NULL;
+}
+void VESSEL4::DelExhaustStream(PARTICULATEHANDLE) { warn_once("DelExhaustStream"); }
+void VESSEL4::DelExhaust(PARTICULATEHANDLE) { warn_once("DelExhaust"); }
+void VESSEL4::AddExhaust(THRUSTER_HANDLE, double, double, double)
+{
+    warn_once("AddExhaust(4-arg)");
+}
+PARTICULATEHANDLE VESSEL4::AddExhaust(THRUSTER_HANDLE, double, double,
+                                      const VECTOR3 &, const VECTOR3 &,
+                                      SURFHANDLE)
+{
+    warn_once("AddExhaust(6-arg)");
+    return NULL;
+}
+void VESSEL4::SetThrusterResource(THRUSTER_HANDLE, PROPELLANT_HANDLE)
+{
+    warn_once("SetThrusterResource");
+}
+void VESSEL4::SetThrusterMax0(THRUSTER_HANDLE, double) { warn_once("SetThrusterMax0"); }
+void VESSEL4::SetThrusterMax(THRUSTER_HANDLE, double) { warn_once("SetThrusterMax"); }
+void VESSEL4::SetThrusterIsp(THRUSTER_HANDLE, double, double) { warn_once("SetThrusterIsp"); }
+void VESSEL4::ShiftCG(const VECTOR3 &) { warn_once("ShiftCG"); }
+void VESSEL4::SetGravityGradientDamping(double) { warn_once("SetGravityGradientDamping"); }
+void VESSEL4::SetGravityGradientCoefficient(const VECTOR3 &)
+{
+    warn_once("SetGravityGradientCoefficient");
+}
+void VESSEL4::ClearVariableDragElements() { warn_once("ClearVariableDragElements"); }
+double VESSEL4::GetManualControlLevel(int, int, int)
+{
+    warn_once("GetManualControlLevel");
+    return 0.0;
+}
+bool VESSEL4::DetachChild(ATTACHMENTHANDLE)
+{
+    warn_once("DetachChild(ah)");
+    return false;
+}
+bool VESSEL4::DetachChild(OBJHANDLE)
+{
+    warn_once("DetachChild(child)");
+    return false;
+}
+bool VESSEL4::clbkPlaybackEvent(double, double, const char *, const char *) { return false; }
+void VESSEL4::clbkAnimate(double) {}
+int VESSEL4::clbkConsumeDirectKey(char *) { return 0; }
+bool VESSEL4::clbkLoadGenericCockpit() { return true; }
+bool VESSEL4::clbkVCMouseEvent(int, int, VECTOR3 &) { return false; }
+bool VESSEL4::clbkVCRedrawEvent(int, int, SURFHANDLE) { return false; }
+bool VESSEL4::clbkDrawHUD(int, const HUDPAINTSPEC *, oapi::Sketchpad *) { return false; }
+int VESSEL4::clbkGeneric(int, int, void *) { return 0; }
+void VESSEL4::SetPropellantMaxMass(PROPELLANT_HANDLE, double) { warn_once("SetPropellantMaxMass"); }
+void VESSEL4::SetClipRadius(double) { warn_once("SetClipRadius"); }
+void VESSEL4::ClearAirfoilDefinitions() { warn_once("ClearAirfoilDefinitions"); }
+void VESSEL4::SetADCtrlMode(int) { warn_once("SetADCtrlMode"); }
+int VESSEL4::RegisterMFDMode(const MFDMODESPECEX &)
+{
+    warn_once("RegisterMFDMode");
+    return 0;
+}
+void VESSEL4::UnregisterMFDMode(int) { warn_once("UnregisterMFDMode"); }
 extern "C" {
 SURFHANDLE oapiLoadTexture(const char *)
 {

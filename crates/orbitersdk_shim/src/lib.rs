@@ -86,6 +86,8 @@
 //! | XR1 (XRVessels-2.x) `.so`       | WALL        | 2024-era API + partial checkout (XRGlobals.h absent); T63 modern-handle measurement (OV=2101) still stands — syntax-sweep report only |
 //! | SSV module sweep (313 TUs)      | T68         | native ssvmeshc builds + replays vcxproj prebuild → `build/meshres/*.h` (`scripts/ssv_gen_meshres.sh`, GPL source unmodified); `DrawAPI.h`/GDI re-declared; backslash includes aliased; gate `crates/orbitersdk_shim/tests/ssv_module_sweep.rs` pins SRB/OTS/IUS_SRM1/OBSS at ZERO |
 //!
+//! | T70 gcCoreAPI + 2016 VC/HUD surface | `include/gcCoreAPI.h` re-declared from SSV usage (classic D3D9Client header unobtainable; only gcGetCoreInterface/gcCore 3 methods/CUSTOMCAM_DEFAULTS — cameras warn-stub no-op). Minimal MFDAPI re-declaration (`MFD2`/`MFDMODESPECEX`/`MFDBUTTONMENU` opaque; framework NOT reimplemented), HUDPAINTSPEC/VCHUDSPEC/NoteHandle/annotation/keys/GDI + 2016 vessel surface (AddExhaustStream handles, ShiftCG, GetManualControlLevel, RegisterMFDMode...) as warn-stubs. SSVlib Subsystem.h EmptySubsystem mem-init is an MSVC-ism gcc rejects — not header-fixable |
+//!
 //! Gates: `tests/ext_addons.rs` (capability-gated on `ADDON_SRC`).
 //!
 //! Math/typedef compat lives in `include/` (classic lowercase math,

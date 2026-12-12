@@ -96,6 +96,20 @@ static inline BOOL RestoreDC(HDC dc, int n) { (void)dc; (void)n; return 1; }
 static inline int SetBkMode(HDC dc, int m) { (void)dc; (void)m; return 0; }
 static inline HGDIOBJ GetStockObject(int i) { (void)i; return 0; }
 static inline HDC CreateCompatibleDC(HDC dc) { (void)dc; return 0; }
+/* T70: remaining GDI bits (Atlantis texture-blit helpers; warn-stub 0) */
+#define HALFTONE 4
+#define COLORONCOLOR 3
+static inline int SetStretchBltMode(HDC dc, int mode) { (void)dc; (void)mode; return 1; }
+static inline int StretchBlt(HDC d, int x, int y, int w, int h, HDC s,
+                             int xs, int ys, int sw, int sh, DWORD rop) {
+    (void)d; (void)x; (void)y; (void)w; (void)h; (void)s; (void)xs; (void)ys;
+    (void)sw; (void)sh; (void)rop; return 1;
+}
+static inline BOOL DeleteDC(HDC dc) { (void)dc; return 1; }
+static inline HBITMAP CreateBitmap(int w, int h, int planes, int bpp,
+                                   const void *bits) {
+    (void)w; (void)h; (void)planes; (void)bpp; (void)bits; return 0;
+}
 static inline HBITMAP CreateCompatibleBitmap(HDC dc, int w, int h) { (void)dc; (void)w; (void)h; return 0; }
 
 typedef union LARGE_INTEGER {

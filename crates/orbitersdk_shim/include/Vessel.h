@@ -63,7 +63,10 @@ typedef int THGROUP_HANDLE;      /* thruster group */
 typedef void *AIRFOILHANDLE;     /* aerodynamic control surface */
 typedef void *CTRLSURFHANDLE;    /* control surface (animation-linked) */
 typedef VESSEL4 VESSEL2;         /* Orbiter 2005-era vessel base name
-                                  * (Pylon); same collapsed v0 class */
+                                  * (Pylon); same collapsed v0 class. T70:
+                                  * SSV OV/VCAI.h writes `class VESSEL2;` —
+                                  * legal as an ELaborated-TypeSpecifier
+                                  * re-declaration of this alias's class. */
 typedef VESSEL4 VESSEL3;         /* Orbiter 2008-era vessel base name (T68) */
 typedef void *SURFHANDLE;        /* texture/surface registration handle */
 typedef void *PSTREAM_HANDLE;    /* classic particle-stream handle (T68) */
@@ -101,9 +104,47 @@ enum AirfoilAxisEnum {
 #define MESHVIS_VC        0x04
 #define MESHVIS_EXTPASS   0x10
 
+/* classic particle/exhaust-stream handle (AddExhaustStream/AddExhaust
+ * return value, 2010 VesselAPI.h; opaque PARTICULATE*) */
+typedef void *PARTICULATEHANDLE;
+
+/* T70 forward decls for clbkDrawHUD (full definitions: HUDPAINTSPEC in
+ * Orbitersdk.h, Sketchpad in DrawAPI.h — DrawAPI includes Vessel.h, so
+ * only forward names are visible here) */
+struct HUDPAINTSPEC;
+namespace oapi { class Sketchpad; }
+
+/* manual-control device/mode vocabulary (GetManualControlLevel args) */
+enum ManualControlDevice { MANCTRL_ANYDEVICE = 0, MANCTRL_JOYSTICK,
+                           MANCTRL_RHC, MANCTRL_THC, MANCTRL_MDC };
+enum ManualControlMode { MANCTRL_ANYMODE = 0, MANCTRL_ATTITUDEMODE,
+                         MANCTRL_ATTMODE = MANCTRL_ATTITUDEMODE,
+                         MANCTRL_TRANSLATIONMODE };
+
+/* classic nav-mode ids (Atlantis ActivateNavmode set; 2010 VesselAPI.h) */
+enum Navmode {
+    NAVMODE_KILLROT = 0, NAVMODE_HLDATTITUDE, NAVMODE_HOLD,
+    NAVMODE_PROGRADE, NAVMODE_RETROGRADE, NAVMODE_RADIAL,
+    NAVMODE_ANTIRADIAL, NAVMODE_CIRCULARIZE, NAVMODE_HOLDALT,
+    NAVMODE_INCLINATION, NAVMODE_KILLROT2 /* SSV spelling alias, inert */
+};
+
+/* MFD-addon mode-registration spec (third-party MFDAPI circa 2010-2016;
+ * MFDAPI.h itself is NOT vendored — minimal re-declaration of ONLY the
+ * fields Atlantis touches; Register/UnregisterMFDMode are warn-stubs). */
+struct MFDMODESPECEX {
+    const char *name;
+    int key;
+    void *context;
+    int (*msgproc)(unsigned int msg, unsigned int mfd, WPARAM wparam,
+                   LPARAM lparam);
+};
+/* opaque MFD button-menu record (MDU/CRT pass it through; never read here) */
+struct MFDBUTTONMENU;
+
 /* classic thruster-group ids used by CreateThrusterGroup (2010 enum, the
  * NA_* enum above is the navmode-group subset; names/values upstream) */
-enum ThrusterGroupClassicEnum {
+enum ThrusterGroupType {
     THGROUP_MAIN = 0, THGROUP_RETRO, THGROUP_HOVER, THGROUP_REFUEL,
     THGROUP_DOCK, THGROUP_USER,
     THGROUP_ATT_PITCHUP, THGROUP_ATT_PITCHDOWN, THGROUP_ATT_BANKLEFT,
@@ -111,6 +152,9 @@ enum ThrusterGroupClassicEnum {
     THGROUP_ATT_LEFT, THGROUP_ATT_RIGHT, THGROUP_ATT_UP, THGROUP_ATT_DOWN,
     THGROUP_ATT_FORWARD, THGROUP_ATT_BACK
 };
+/* thruster-group type name (2016 spelling; SSV casts
+ * static_cast<THGROUP_TYPE>(THGROUP_USER+n) in Atlantis/OV) */
+typedef enum ThrusterGroupType THGROUP_TYPE;
 
 /* classic CreateAirfoil3 type argument */
 enum LiftModelEnum { LIFT_VERTICAL = 0, LIFT_HORIZONTAL, LIFT_NORMAL };
@@ -118,7 +162,11 @@ enum LiftModelEnum { LIFT_VERTICAL = 0, LIFT_HORIZONTAL, LIFT_NORMAL };
 /* classic touchdown point record (SetTouchdownPoints payload) */
 struct TOUCHDOWNVTX {
     VECTOR3 pos;
-    float size, rsize, sstatic, sdynamic;
+    /* T70: classic 2010 names (stiffness/damping/mu/mu_lng). The
+     * size/rsize/sstatic/sdynamic spellings below must stay: SRB/OTS
+     * positional brace-init maps 1e5,1e2,0.5[,0.005] onto them. */
+    float stiffness = 0.f, damping = 0.f, mu = 0.f, mu_lng = 0.f;
+    float size = 0.f, rsize = 0.f, sstatic = 0.f, sdynamic = 0.f;
 };
 
 /* classic colour records (VesselAPI.h; PARTICLESTREAMSPEC + light specs
@@ -165,7 +213,14 @@ struct PARTICLESTREAMSPEC {
     /* T67: SSV attaches a texture to exhaust/contrail specs (SSV 2017
      * build; upstream has no such field — appended, so the positional
      * 15-value classic brace inits above keep matching). */
-    SURFHANDLE tex;
+    SURFHANDLE tex = NULL;
+    /* T70: SSV's 2016 PSSpec field spelling (RCS/exhaust specs, assigned
+     * by name; appended after tex so positional classic inits unaffected). */
+    VECTOR3 srcpos;
+    double srcsize = 0.0, srcrate = 0.0, v0 = 0.0, srcspread = 0.0,
+           lifetime = 0.0, growthrate = 0.0, atmslowdown = 0.0,
+           lmin = 0.0, lmax = 0.0, atmsmin = 0.0, atmsmax = 0.0;
+    int ltype = DIFFUSE;
 };
 
 /* ---- T67 classic light + mesh-edit records (SSV SRB/CT/OV walls) -------
@@ -180,6 +235,11 @@ public:
     virtual ~LightEmitter() {}
     void Activate(bool enable);      // shim.cpp: warn-stub
     bool IsActive() const { return active; }
+    /* T70: SSV moves/mutes its SSME/SRB lights every frame (warn-stub
+     * inline: v0 has no light rig). */
+    void SetPosition(const VECTOR3 &pos) { (void)pos; }
+    void SetDirection(const VECTOR3 &dir) { (void)dir; }
+    void SetEnabledState(bool enable) { active = enable; }
 private:
     bool active = false;
 };
@@ -273,6 +333,8 @@ public:
     /* T68: VMSG vocabulary (values shim-internal; syntax surface only) */
 #define VMSG_LUAINTERPRETER 1000
 #define VMSG_LUAINSTANCE    1001
+    /* T70: user-message base (SSV clbkGeneric protocol) */
+#define VMSG_USER 0x10000
     virtual void clbkTACChange(int id1, int id2);
     // T63: extended state exchange (classic signatures; shim default =
     // no-op/0, addons overriding them get called through GetStatusEx path
@@ -427,10 +489,58 @@ public:
     void SetPMI(const VECTOR3 &pmi);                // warn-stub
     void SetCrossSections(const VECTOR3 &cs);       // warn-stub
     void SetLiftCoeffFunc(LIFTFUNCTION fn, void *param = NULL); // warn-stub
-    void AddExhaust(THRUSTER_HANDLE hthr, double len, double rad,
-                    double tail, SURFHANDLE tex = NULL); // warn-stub (2010 form)
+    PARTICULATEHANDLE AddExhaust(THRUSTER_HANDLE hthr, double len, double rad,
+                                 double tail, SURFHANDLE tex); // warn-stub (2010 form; T70: returns stream handle, SSV stores it)
     void AddExhaustStream(THRUSTER_HANDLE hthr,
                           const PARTICLESTREAMSPEC *css); // warn-stub
+    /* T70: SSV (2016) spellings: 3-pos-arg + meshgroup forms returning the
+     * stream handle, DelExhaustStream, and the 6-arg AddExhaust whose
+     * handle SSV stores. Warn-stubs -> NULL (no particle rig in v0).
+     * The 5-arg AddExhaust above lost its tex default (returns the handle
+     * now); a distinct 4-arg form keeps ET's 4-arg calls unambiguous. */
+    void AddExhaust(THRUSTER_HANDLE hthr, double len, double rad,
+                    double tail);                  // warn-stub (4-arg)
+    PARTICULATEHANDLE AddExhaust(THRUSTER_HANDLE hthr, double len, double rad,
+                                 const VECTOR3 &pos, const VECTOR3 &dir,
+                                 SURFHANDLE tex);   // warn-stub -> NULL
+    PARTICULATEHANDLE AddExhaustStream(THRUSTER_HANDLE hthr, const VECTOR3 &pos,
+                                       const PARTICLESTREAMSPEC *css);
+    void DelExhaustStream(PARTICULATEHANDLE hstream); // warn-stub
+    void DelExhaust(PARTICULATEHANDLE hexh);          // warn-stub
+
+    // ---- T70 2016 vessel surface (Atlantis wall; warn-stubs) ----
+    void SetThrusterResource(THRUSTER_HANDLE hthr, PROPELLANT_HANDLE hres); // warn-stub
+    void SetPropellantMaxMass(PROPELLANT_HANDLE hres, double max); // warn-stub
+    void SetClipRadius(double r);                 // warn-stub (VC camera)
+    void ClearAirfoilDefinitions();               // warn-stub
+    void SetADCtrlMode(int mode);                 // warn-stub (flight-dir)
+    void SetThrusterMax0(THRUSTER_HANDLE hthr, double max0);    // warn-stub
+    void SetThrusterMax(THRUSTER_HANDLE hthr, double max);      // warn-stub
+    void SetThrusterIsp(THRUSTER_HANDLE hthr, double isp0, double isp1); // warn-stub
+    void ShiftCG(const VECTOR3 &shift);               // warn-stub
+    void SetGravityGradientDamping(double damp);      // warn-stub
+    void ClearVariableDragElements();                 // warn-stub
+    void SetGravityGradientCoefficient(const VECTOR3 &gg); // warn-stub
+    double GetManualControlLevel(int thgattr, int device = MANCTRL_ANYDEVICE,
+                                 int mode = MANCTRL_ANYMODE); // warn-stub -> 0
+    bool DetachChild(ATTACHMENTHANDLE ah);            // warn-stub -> false
+    bool DetachChild(OBJHANDLE child);                // warn-stub -> false
+    /* MFD-addon registration (warn-stub: id 0 = default; no MFD host) */
+    int RegisterMFDMode(const MFDMODESPECEX &spec);   // warn-stub -> 0
+    void UnregisterMFDMode(int id);                   // warn-stub
+
+    // ---- T70 classic callback virtuals (Atlantis override set; default
+    // no-op/0 so the `override` markers match) ----
+    virtual bool clbkPlaybackEvent(double simt, double event_t,
+                                   const char *event_type, const char *event);
+    virtual void clbkAnimate(double simt);
+    virtual int clbkConsumeDirectKey(char *kstate);
+    virtual bool clbkLoadGenericCockpit();
+    virtual bool clbkVCMouseEvent(int id, int event, VECTOR3 &p);
+    virtual bool clbkVCRedrawEvent(int id, int event, SURFHANDLE surf);
+    virtual bool clbkDrawHUD(int mode, const HUDPAINTSPEC *hps,
+                             oapi::Sketchpad *skp); /* HUDPAINTSPEC + Sketchpad forward-declared above; full types in Orbitersdk.h/DrawAPI.h */
+    virtual int clbkGeneric(int operation, int code, void *ref);
 
     // ---- T65 classic callback virtuals (default no-op/0) ----
     virtual void clbkLoadStateEx(FILEHANDLE scn, void *status);

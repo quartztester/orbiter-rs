@@ -147,6 +147,19 @@ typedef void *MODULEHANDLE;
 #define OAPI_KEY_RCONTROL 0xA3
 #define OAPI_KEY_LALT 0xA4
 #define OAPI_KEY_RALT 0xA5
+/* T70: arrow keys (Atlantis clbkConsumeBufferedKey) */
+#define OAPI_KEY_LEFT  0x25
+#define OAPI_KEY_UP    0x26
+#define OAPI_KEY_RIGHT 0x27
+#define OAPI_KEY_DOWN  0x28
+#define OAPI_KEY_INSERT 0x2D
+#define OAPI_KEY_DELETE 0x2E
+#define OAPI_KEY_RETURN 0x0D
+#define OAPI_KEY_BACK   0x08
+#define OAPI_KEY_MINUS 0x6D
+#define OAPI_KEY_PERIOD 0x6E
+#define OAPI_KEY_COMMA 0x6B
+#define OAPI_KEY_SEMICOLON 0x6C
 /* keystate array test (upstream macro: sc = OAPI_KEY_*, kstate[sc] & 0x80) */
 #define KEYDOWN(k, sc) ((k)[sc] & 0x80)
 
@@ -234,9 +247,103 @@ void oapiWriteScenario_uint(FILEHANDLE scn, const char *label, unsigned int val)
 
 #ifdef __cplusplus
 } /* extern "C" */
+
+/* ==== T70: 2016 VC/HUD/annotation surface (Atlantis wall) ==============
+ * Declared C++-side: HUDPAINTSPEC/VCHUDSPEC/NoteHandle are class/struct
+ * types. All behaviour is warn-stub or inert data — compile surface is the
+ * goal; the v0 host has no HUD painter, annotation overlay or VC canvas. */
+
+/* classic HUD paint spec (clbkDrawHUD payload; 2010 VesselAPI.h) */
+struct HUDPAINTSPEC {
+    int mode;                     /* HUD mode id */
+    int W, H;                     /* HUD surface size [px] */
+    int CX, CY;                   /* HUD centre [px] */
+    double FOV;                   /* field of view [rad] */
+    double Scale;                 /* px per degree */
+};
+
+/* classic virtual-cockpit HUD spec (clbkVCSetNeighbours-era AddHUD;
+ * SSV 2016 writes ngroup/nmesh/hudcnt/size) */
+struct VCHUDSPEC {
+    VECTOR3 hudcnt;               /* HUD centre in VC space */
+    float size;                   /* HUD physical size [m] */
+    int nmesh;                    /* VC mesh group carrying the HUD quads */
+    int ngroup;                   /* mesh group id for HUD geometry */
+};
+
+/* classic annotation handle (NOTEHANDLE opaque typedef already in
+ * Vessel.h; v0 overlay ops warn-stub nothing — no annotation layer) */
+inline NOTEHANDLE oapiCreateAnnotation(bool defvis = false, double fontsize = 1.0,
+                                       const VECTOR3 *color = NULL) {
+    (void)defvis; (void)fontsize; (void)color; return NULL;
+}
+inline void oapiDeleteAnnotation(NOTEHANDLE nh) { (void)nh; }
+inline void oapiAnnotationSetPos(NOTEHANDLE nh, double x, double y,
+                                 double w, double h) {
+    (void)nh; (void)x; (void)y; (void)w; (void)h;
+}
+inline void oapiAnnotationSetText(NOTEHANDLE nh, const char *text) {
+    (void)nh; (void)text;
+}
+
+/* surface create/destroy (v0: 1-byte malloc stand-ins so SSV's non-NULL
+ * guards pass; oapiBlt/oapiGetSketchpad stay warn-stubs) */
+inline SURFHANDLE oapiCreateSurface(unsigned int w, unsigned int h,
+                                    const void *init = NULL) {
+    (void)w; (void)h; (void)init; return (SURFHANDLE)malloc(1);
+}
+inline SURFHANDLE oapiCreateEmptySurface(unsigned int w, unsigned int h,
+                                         const void *init = NULL) {
+    (void)w; (void)h; (void)init; return (SURFHANDLE)malloc(1);
+}
+inline void oapiDestroySurface(SURFHANDLE h) { free(h); }
+
+/* misc 2016 free functions (Atlantis clbkPreStep/clbkRender paths) */
+inline double oapiGetTimeAcceleration() { return 1.0; } /* warn-stub value */
+inline double oapiGetMass(OBJHANDLE h) { (void)h; return 0.0; }
+inline bool oapiCameraInternal() { return false; }
+inline bool oapiCameraExternal() { return true; }
+inline bool oapiCameraCockpitView() { return false; }
+inline OBJHANDLE oapiCameraGetActiveVessel() { return NULL; }
+/* VC HUD registration + neighbour cameras (VC navigation mesh) */
+inline void oapiVCSetNeighbours(int id, int l, int f, int r) {
+    (void)id; (void)l; (void)f; (void)r;
+}
+inline void oapiVCRegisterHUD(const VCHUDSPEC *spec) { (void)spec; }
+/* focus-object shortcuts (Atlantis clbkConsumeBufferedKey/PreStep paths) */
+inline VESSEL4 *oapiGetFocusInterface() { return NULL; }
+inline void oapiGetFocusObjectPos(VECTOR3 *pos) { if (pos) *pos = _V(0, 0, 0); }
+/* propellant resource deletion (classic global form) */
+inline void DelPropellantResource(PROPELLANT_HANDLE h) { (void)h; }
+
+/* classic keystate reset macros (Atlantis RESETKEY in clbkConsumeBufferedKey) */
+#define RESETKEY(k, sc) ((k)[sc] = 0)
+#define RESETSCANCEL(k) /* clears ESC/ENTER state in classic; inert here */
+
 /* classic no-arg debug-buffer form; C++ linkage so it can overload the
  * extern "C" sink above ([dcl.link] allows one C-linkage + C++ overloads). */
 char *oapiDebugString(void);
+
+/* ==== T70: MFD-addon base class (third-party MFDAPI re-declaration) ====
+ * MFDAPI.h is NOT vendored and its framework is NOT reimplemented: MFD2
+ * carries ONLY the virtual surface SSV's CRT/MDU override (all default
+ * no-op). Behaviourless by design — see coverage table in src/lib.rs. */
+class MFDBASEMODE {
+public:
+    virtual ~MFDBASEMODE() {}
+    virtual char *ButtonLabel(int bt) { (void)bt; return NULL; }
+    virtual int ButtonMenu(const MFDBUTTONMENU **menu) const { (void)menu; return 0; }
+    virtual bool ConsumeKeyBuffered(DWORD key) { (void)key; return false; }
+    virtual bool ConsumeButton(int bt, int event) { (void)bt; (void)event; return false; }
+    virtual bool Update(oapi::Sketchpad *skp) { (void)skp; return false; }
+};
+class MFD2 : public MFDBASEMODE {
+public:
+    DWORD mx, my;
+    VESSEL4 *vessel;
+    MFD2(DWORD _w, DWORD _h, VESSEL4 *v) : mx(_w), my(_h), vessel(v) {}
+    virtual ~MFD2() {}
+};
 #endif
 
 #endif // ORBITERSDK_SHIM_ORBITERSDK_H
