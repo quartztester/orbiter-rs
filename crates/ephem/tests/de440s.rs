@@ -233,6 +233,107 @@ fn kernel_matches_cspice_fixtures() {
     assert!((m.x / 1e3 - mw[0]).abs() < 0.001 && (m.z / 1e3 - mw[2]).abs() < 0.001);
 }
 
+// ------------------------------------------------ issue #19: barycentre semantics
+
+/// Issue #19 (upstream Orbiter 763 bug class: kernel (tgt,SSB) vectors used
+/// as heliocentric). Pins the SPK dispatch branch: Sun queries are EXACTLY
+/// zero, every planet value is reader(target) - reader(Sun=10@0) composed
+/// bit-exactly at the shared `spk::heliocentric_m` seam, that seam matches
+/// the CSPICE heliocentric fixtures at the millimetre level, and the
+/// SSB-vs-helio mixup is measurably absent (Sun sits ~1e6 km off the SSB,
+/// so a missing subtraction would blow the fixture gate by 5 orders).
+#[test]
+fn spk_barycentre_semantics_issue19() {
+    let Some(t) = kernel_from_env() else { return }; // opt-in gate
+    let eph = ephem::Ephemeris::new().with_de440s(t.clone());
+
+    // (1) Sun query under SPK: exact zero vector, inside AND outside
+    //     kernel coverage (bodies.rs short-circuits the parentless star
+    //     before touching any kernel segment — the frame origin by design).
+    for mjd in [49000.0, 54000.0, 58000.0, 10000.0] {
+        assert_eq!(eph.heliocentric("Sun", &Mjd(mjd)), Some(obcore::Vec3::ZERO));
+    }
+
+    // (2) heliocentric == reader(pos) - reader(Sun), bit-exact composition,
+    //     + fixture agreement < 1e-6 km through the Ephemeris facade.
+    let j = fixture_text();
+    let jd = [49000.0, 54000.0, 58000.0];
+    let ids: &[(&str, i32)] = &[
+        ("Mercury", 1),
+        ("Venus", 2),
+        ("Earth", 3),
+        ("Mars", 4),
+        ("Jupiter", 5),
+        ("Saturn", 6),
+        ("Uranus", 7),
+        ("Neptune", 8),
+    ];
+    let mut worst = 0.0f64;
+    for (b, id) in ids {
+        let want = fixture_triples(&j, b);
+        for (e, w) in jd.iter().zip(&want) {
+            let et = ephem::spk::mjd_to_et(*e);
+            let sun = t.pos_eq_km(10, 0, et).unwrap();
+            let tgt = if *b == "Earth" {
+                let p = t.pos_eq_km(3, 0, et).unwrap();
+                let o = t.pos_eq_km(399, 3, et).unwrap(); // EMB -> Earth
+                [p[0] + o[0], p[1] + o[1], p[2] + o[2]]
+            } else {
+                t.pos_eq_km(*id, 0, et).unwrap()
+            };
+            let rel = [tgt[0] - sun[0], tgt[1] - sun[1], tgt[2] - sun[2]];
+            // seam identity: facade output == manual (tgt,0)-(10,0) rotated
+            let got = eph.heliocentric(b, &Mjd(*e)).unwrap();
+            assert_eq!(got, ephem::spk::eq_ecliptic_m(&rel), "{b}@{e}");
+            for (k, gk) in [got.x, got.y, got.z].iter().enumerate() {
+                worst = worst.max((gk / 1e3 - w[k]).abs());
+            }
+        }
+    }
+    // Moon: same seam on (301,3) chained onto kernel EMB (3,0) — matches
+    // body_eq_km("moon") term-for-term.
+    {
+        let et = ephem::spk::mjd_to_et(54000.0);
+        let e = t.pos_eq_km(3, 0, et).unwrap();
+        let m = t.pos_eq_km(301, 3, et).unwrap();
+        let sun = t.pos_eq_km(10, 0, et).unwrap();
+        let rel = [
+            (e[0] + m[0]) - sun[0],
+            (e[1] + m[1]) - sun[1],
+            (e[2] + m[2]) - sun[2],
+        ];
+        assert_eq!(
+            eph.heliocentric("Moon", &Mjd(54000.0)).unwrap(),
+            ephem::spk::eq_ecliptic_m(&rel)
+        );
+    }
+    assert!(
+        worst < 1e-6,
+        "worst fixture residual {worst:.3e} km >= 1e-6 km"
+    );
+
+    // (3) 763 tripwire: Sun sits well off the SSB, so (tgt,0) used raw as
+    //     heliocentric would be wrong by ~1e6 km; EMB->Earth offset is at
+    //     the lunar-barycentre scale (mass ratio 0.01215 x lunar distance
+    //     <= ~406e3 km apogee -> < 5000 km), not the AU scale.
+    for e in jd {
+        let et = ephem::spk::mjd_to_et(e);
+        let sun_ssb = t.pos_eq_km(10, 0, et).unwrap();
+        let d =
+            (sun_ssb[0] * sun_ssb[0] + sun_ssb[1] * sun_ssb[1] + sun_ssb[2] * sun_ssb[2]).sqrt();
+        assert!(
+            d > 1.0e5,
+            "Sun-SSB distance {d:.1} km: tripwire epoch degenerate"
+        );
+        let o = t.pos_eq_km(399, 3, et).unwrap();
+        let off = (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt();
+        assert!(
+            (2.0e3..5.0e3).contains(&off),
+            "EMB->Earth offset {off:.1} km implausible"
+        );
+    }
+}
+
 // ------------------------------------------- (c) residual gate vs DE441 snapshots
 
 /// Per-body residual gates [km] = max(50, 3x measured 2026-12-12). See
