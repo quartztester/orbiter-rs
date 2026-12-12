@@ -388,7 +388,9 @@ impl SceneryModels {
             // VesselModels::split_parts, minus texture resolution).
             let mut buckets: Vec<([f32; 4], Vec<usize>)> = Vec::new();
             for (i, g) in mesh.groups.iter().enumerate() {
-                if g.vertices.is_empty() {
+                // T46 draw gate: invisible groups never enter a part
+                // (same rule as VesselModels::split_parts).
+                if g.vertices.is_empty() || !g.visible {
                     continue;
                 }
                 let albedo = mesh

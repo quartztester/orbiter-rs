@@ -405,9 +405,12 @@ pub struct VesselPart {
 /// [`Self::unresolved`] (printed once to stderr as a warning list) and draw a
 /// fallback sphere tinted with [`class_tint`].
 pub struct VesselModels {
-    models: Vec<(String, Vec<VesselPart>, f64)>, // (class, parts, radius m)
+    models: Vec<(String, msh::Mesh, Vec<VesselPart>, f64)>, // (class, parsed mesh, parts, radius m)
     fallback: GpuMesh,
     pub unresolved: Vec<String>,
+    /// Kept so [`Self::set_group_visible`] can re-bucket and re-upload parts
+    /// (texture resolution needs the scanned roots).
+    assets: ClassAssets,
 }
 
 impl VesselModels {
@@ -416,7 +419,7 @@ impl VesselModels {
     /// textured model per distinct CLASSNAME in `vessels`.
     pub fn new(renderer: &Renderer, asset_roots: &[PathBuf], vessels: &[scn::Vessel]) -> Self {
         let assets = ClassAssets::scan(asset_roots);
-        let mut models: Vec<(String, Vec<VesselPart>, f64)> = Vec::new();
+        let mut models: Vec<(String, msh::Mesh, Vec<VesselPart>, f64)> = Vec::new();
         let mut unresolved: Vec<String> = Vec::new();
         for v in vessels {
             // Upstream defaults a bare-name BEGIN_SHIPS entry's classname to
@@ -425,7 +428,7 @@ impl VesselModels {
             let class = v.class_name.clone().unwrap_or_else(|| v.name.clone());
             let known = models
                 .iter()
-                .any(|(c, _, _)| c.eq_ignore_ascii_case(&class))
+                .any(|(c, _, _, _)| c.eq_ignore_ascii_case(&class))
                 || unresolved.iter().any(|c| c.eq_ignore_ascii_case(&class));
             if known {
                 continue;
@@ -439,11 +442,8 @@ impl VesselModels {
                 .or_else(|| procedural_mesh_for_class(&class))
                 .map(|mesh| {
                     let radius = mesh_radius(&mesh);
-                    (
-                        class.clone(),
-                        Self::split_parts(renderer, &assets, &mesh),
-                        radius,
-                    )
+                    let parts = Self::split_parts(renderer, &assets, &mesh);
+                    (class.clone(), mesh, parts, radius)
                 });
             match parsed {
                 Some(m) => models.push(m),
@@ -470,16 +470,20 @@ impl VesselModels {
             models,
             fallback,
             unresolved,
+            assets,
         }
     }
 
     /// One part per distinct (resolved-texture, material-diffuse) group
     /// bucket; empty groups are dropped. Unresolved texture names keep the
     /// part's flat material-diffuse tint (the mesh's own MATERIAL colours).
+    /// T46 draw gate: groups with `visible == false` never enter a bucket,
+    /// so hidden gear/bay groups are absent from the GPU parts and the
+    /// per-frame draw list (`scenario_items` emits one item per part).
     fn split_parts(renderer: &Renderer, assets: &ClassAssets, mesh: &msh::Mesh) -> Vec<VesselPart> {
         let mut buckets: Vec<(Option<String>, [f32; 4], Vec<usize>)> = Vec::new();
         for (i, g) in mesh.groups.iter().enumerate() {
-            if g.vertices.is_empty() {
+            if g.vertices.is_empty() || !g.visible {
                 continue;
             }
             let tex = texture_name_for(mesh, g).map(str::to_string);
@@ -525,8 +529,38 @@ impl VesselModels {
     pub fn model(&self, class: &str) -> Option<(&[VesselPart], f64)> {
         self.models
             .iter()
-            .find(|(c, _, _)| c.eq_ignore_ascii_case(class))
-            .map(|(_, p, r)| (&p[..], *r))
+            .find(|(c, _, _, _)| c.eq_ignore_ascii_case(class))
+            .map(|(_, _, p, r)| (&p[..], *r))
+    }
+
+    /// T46 / issue #6 seam (driven by future gear/bay animation, issue #13):
+    /// set group `group` (index into the class mesh's parsed `groups`)
+    /// visible/hidden and re-upload that class's parts. Hidden groups are
+    /// excluded from every `VesselPart` and hence from the per-frame draw
+    /// list (see [`Self::split_parts`]); `group_index` semantics match
+    /// `msh::Mesh::groups` order. Returns false for unresolved classes or
+    /// out-of-range group indices.
+    pub fn set_group_visible(
+        &mut self,
+        renderer: &Renderer,
+        class: &str,
+        group: usize,
+        visible: bool,
+    ) -> bool {
+        let Some(i) = self
+            .models
+            .iter()
+            .position(|(c, _, _, _)| c.eq_ignore_ascii_case(class))
+        else {
+            return false;
+        };
+        if group >= self.models[i].1.groups.len() {
+            return false;
+        }
+        self.models[i].1.set_group_visible(group, visible);
+        let parts = Self::split_parts(renderer, &self.assets, &self.models[i].1);
+        self.models[i].2 = parts;
+        true
     }
 
     /// Distinct uploaded textures across all parts of a class (0 = every

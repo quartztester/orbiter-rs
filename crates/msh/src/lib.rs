@@ -8,6 +8,10 @@
 //!   `GROUPS n`, per-group `MATERIAL/TEXTURE/ZBIAS/TEXWRAP/NONORMAL/FLAG/
 //!   FLIP/LABEL/STATIC/DYNAMIC` directives, `GEOM nvtx ntri` vertex+index
 //!   blocks, then `MATERIALS n` and `TEXTURES n` sections.
+//!   `FLAG <hex>` is the upstream user flag (`UsrFlag`, parsed hex at
+//!   `Src/Orbiter/Mesh.cpp:864-865`, stored `:937`) — there is NO per-group
+//!   visibility keyword in MSHX1 (visibility is runtime state, cf.
+//!   `Mesh.h:230` `GrpVis` and `Vessel.h:1732` per-mesh `vismode`).
 //!   `ATTACH`, `LINE_MATERIAL` and `LINE_GEOM` lines are crate-level
 //!   extensions (no fixture exists upstream); `LINE_GEOM <nv>` is followed by
 //!   `<nv>` vertex lines and belongs to the material of the preceding
@@ -41,18 +45,44 @@ pub struct Vertex {
 }
 
 /// Material/texture indices: `None` = SPEC_INHERIT (upstream -1).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshGroup {
     pub material: Option<usize>,
     pub texture: Option<usize>,
     pub zbias: u16,
     /// Internal flags: bit0 U-wrap, bit1 V-wrap, bit2 static (upstream `Flags`).
     pub flags: u32,
-    /// Free-form group flags from `FLAG <hex>` (upstream `UsrFlag`).
+    /// Free-form group flags from `FLAG <hex>` (upstream `UsrFlag`, parsed
+    /// base-16, `Src/Orbiter/Mesh.cpp:864-865`, stored `Mesh.cpp:937`).
+    /// NOT a visibility field: upstream MSHX1 has no per-group visibility
+    /// token; the only file-level consumers interpret bit0 as "no ground
+    /// shadow" for base objects (`Baseobj.cpp:294,326`), and vessel modules
+    /// overwrite the value at runtime via `oapiEditMeshGroup` (e.g. DG
+    /// `DeltaGlider.cpp:928-931`). File-loaded value is preserved verbatim.
     pub user_flags: u32,
+    /// Runtime per-group draw gate (issue #6 seam for gear/bay toggles,
+    /// mirroring upstream's runtime `Mesh::GrpVis`, `Mesh.h:230`). Not a
+    /// file-format field — no MSHX1 keyword sets it — so parse always yields
+    /// `true` (default-visible); toggle via [`Mesh::set_group_visible`].
+    pub visible: bool,
     pub vertices: Vec<Vertex>,
     /// Triangle vertex indices.
     pub indices: Vec<[u16; 3]>,
+}
+
+impl Default for MeshGroup {
+    fn default() -> Self {
+        MeshGroup {
+            material: None,
+            texture: None,
+            zbias: 0,
+            flags: 0,
+            user_flags: 0,
+            visible: true,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        }
+    }
 }
 
 /// Triangle-strip line primitive group.
@@ -115,6 +145,20 @@ pub struct Mesh {
     /// File-level texture table; `None` = placeholder "0" (no texture).
     pub textures: Vec<Option<String>>,
     pub attachments: Vec<Attachment>,
+}
+
+impl Mesh {
+    /// T46 / issue #6 seam: toggle a group's runtime draw gate (true =
+    /// drawn). Upstream has no file-level per-group visibility token (see
+    /// [`MeshGroup::visible`]); vessel code hides gear/bay groups at runtime
+    /// (e.g. DG payload-bay groups, `DeltaGlider.cpp:928-931`). Out-of-range
+    /// index is a no-op. Renderers must skip groups with `visible == false`;
+    /// animation (issue #13) drives this accessor.
+    pub fn set_group_visible(&mut self, group: usize, visible: bool) {
+        if let Some(g) = self.groups.get_mut(group) {
+            g.visible = visible;
+        }
+    }
 }
 
 /// Structural parse errors.

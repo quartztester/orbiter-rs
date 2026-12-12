@@ -257,6 +257,8 @@ fn parse_ascii(data: &[u8]) -> Result<Mesh, MshError> {
 }
 
 fn parse_group(a: &mut Lines, staticmesh: bool) -> Result<MeshGroup, MshError> {
+    // `visible` stays true: MSHX1 carries no group visibility keyword (see
+    // MeshGroup::visible), so every parsed group is default-visible.
     let mut g = MeshGroup {
         flags: if staticmesh { 0x04 } else { 0 },
         ..Default::default()
@@ -292,6 +294,8 @@ fn parse_group(a: &mut Lines, staticmesh: bool) -> Result<MeshGroup, MshError> {
         } else if w.eq_ignore_ascii_case("NONORMAL") {
             bnormal = false; // normals stay zero (see crate docs)
         } else if w.eq_ignore_ascii_case("FLAG") {
+            // upstream UsrFlag, hex (Mesh.cpp:864-865): free-form user bits,
+            // NOT visibility (see MeshGroup::user_flags).
             g.user_flags = u32::from_str_radix(word_after_kw(line), 16).unwrap_or(0);
         } else if w.eq_ignore_ascii_case("FLIP") {
             flip = true;
