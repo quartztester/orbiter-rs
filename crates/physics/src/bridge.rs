@@ -269,6 +269,22 @@ pub fn landed_surface_rot(
 /// RPOS/RVEL (ISS-class LEO). shortcut: fixed 300 km; see `vessel_state`.
 pub const ORBITING_FALLBACK_ALT_M: f64 = 300_000.0;
 
+/// T61 (issue #15): a scenario vessel's `TOUCHDOWN` records as physics
+/// gear points (vessel frame, verbatim units — see `scn::TDPoint`).
+/// Shared by every host that steps a scenario vessel (CLI, app) so a
+/// declared-vessel save round-trip through `persist::to_scn_text` keeps
+/// its gear (the writer serialises from the SIM, like AROT/DOCKINFO).
+pub fn touchdown_points(v: &Vessel) -> Vec<crate::touchdown::TDPoint> {
+    v.touchdown
+        .iter()
+        .map(|t| crate::touchdown::TDPoint {
+            pos: obcore::Vec3::new(t.pos[0], t.pos[1], t.pos[2]),
+            stiffness: t.stiffness,
+            damping: t.damping,
+        })
+        .collect()
+}
+
 /// Body whose centre-frame the bridge places this vessel in (T16: moved here
 /// from the CLI so the scenario renderer and `simulate` share one rule).
 /// Legacy `STATUS <kind> <body>` names it directly; BASE_STATE vessels are

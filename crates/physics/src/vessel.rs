@@ -586,6 +586,19 @@ pub struct VesselSim {
     /// behaviour). The SPEED-hold law drives it; the app/agc keep their
     /// existing `config.thrust_n` scaling, which composes multiplicatively.
     pub throttle: f64,
+    /// T61 (issue #15) touchdown gear: declared contact points (vessel
+    /// frame). NON-EMPTY REPLACES the T11 ground clamp in Orbital mode
+    /// with a per-point normal spring/damper (`crate::touchdown`) —
+    /// penetration depth `R - |p_point|` drives `F = k·depth − d·vₙ`
+    /// applied at the point, giving net force + torque (upstream
+    /// `Vessel::AddSurfaceForces`, `Vessel.cpp:4539/4564/4522`; see module
+    /// docs for the v0 scope). EMPTY (the default, every existing
+    /// scenario and test, incl. the T56 dg_launch rest gate) keeps the
+    /// clamp path byte-identical. shortcut: normal-only forces (no gear
+    /// friction/crush yet); `NavMode::Surface` vessels keep riding the
+    /// surface regardless of gear; parking brake still keys on origin
+    /// radius, so brake + gear on one vessel is unmodelled.
+    pub touchdown_points: Vec<crate::touchdown::TDPoint>,
 }
 
 impl VesselSim {
@@ -616,6 +629,7 @@ impl VesselSim {
             ap: crate::autopilot::Autopilot::default(),
             parking_brake: false,
             throttle: 1.0,
+            touchdown_points: Vec::new(),
         }
     }
 
@@ -787,7 +801,39 @@ impl VesselSim {
         let d = -s.pos;
         let r = d.length_sqr().sqrt();
         let g = d * (self.primary.mu / (r * r * r));
-        g + self.thrust_accel(t, s) + self.drag_accel(s)
+        g + self.thrust_accel(t, s) + self.drag_accel(s) + self.gear_accel(s)
+    }
+
+    /// T61 (issue #15): gear contact acceleration for the RK4 stages —
+    /// zero unless the vessel DECLARES touchdown points (clamp-path
+    /// vessels byte-identical). Being inside the ODE is the point: the
+    /// spring/damper then integrates stage-consistently and the static
+    /// deflection lands on the analytic `m·g/Σk` with no `d·g·dt/k`
+    /// application bias (see the `step` seam comment).
+    /// shortcut: stock stiffness/mass ratios need dt ≲ 0.05 s for the
+    /// explicit RK4 contact stability (ω₀·dt < 2.8); scenarios declaring
+    /// gear must be stepped at fine dt — sub-stepping comes when real
+    /// gear specs exist.
+    fn gear_accel(&self, s: BodyState) -> Vec3 {
+        if self.touchdown_points.is_empty() {
+            return Vec3::ZERO;
+        }
+        let wp = if self.primary.rot_period != 0.0 {
+            TAU / self.primary.rot_period
+        } else {
+            0.0
+        };
+        crate::touchdown::gear_forces(
+            &self.touchdown_points,
+            s.quat.unwrap_or_default().to_mat3(),
+            s.pos,
+            s.vel,
+            self.omega,
+            self.primary.radius,
+            wp,
+        )
+        .force
+            * (1.0 / self.mass())
     }
 
     /// Aerodynamic drag acceleration (T15, no-op without [`VesselSim::atm`]
@@ -1050,6 +1096,37 @@ impl VesselSim {
                         None
                     };
                 }
+                // T61 (issue #15): gear contact TRANSLATION is integrated
+                // as part of the ODE inside `accel` (RK4, stage-consistent
+                // — a post-step force application feeds the step's
+                // gravity-induced velocity through the damper and biases
+                // the static deflection by d·g·dt/k per point). Rotation
+                // is stepped separately, so its torque is applied once
+                // per step from the PRE-STEP state (upstream evaluates
+                // contact at the pre-step state too, Vessel.cpp:
+                // 4369-4377). `None` = no declared gear: everything below
+                // runs exactly as before.
+                let gear_torque = if self.touchdown_points.is_empty() {
+                    None
+                } else {
+                    let wp = if self.primary.rot_period != 0.0 {
+                        TAU / self.primary.rot_period
+                    } else {
+                        0.0
+                    };
+                    Some(
+                        crate::touchdown::gear_forces(
+                            &self.touchdown_points,
+                            self.att().to_mat3(),
+                            self.state.pos,
+                            self.state.vel,
+                            self.omega,
+                            self.primary.radius,
+                            wp,
+                        )
+                        .torque,
+                    )
+                };
                 // fixed-step RK4 over pos/vel with time-dependent accel
                 let h = dt * 0.5;
                 let s = self.state;
@@ -1097,7 +1174,18 @@ impl VesselSim {
                 // outward normal velocity. While in contact the clamp keeps
                 // enforcing no-penetration + zero normal velocity (tangential
                 // retained) exactly as T11.
-                if !self.thrust_exceeds_weight(self.t) {
+                if let Some(tau_w) = gear_torque {
+                    // T61: gear torque impulse (body-frame I, matching
+                    // `rotation_substep`); translation went through the
+                    // RK4 accel stages. No `thrust_exceeds_weight` gate
+                    // is needed with gear: the force is unilateral and
+                    // vanishes on contact loss, so liftoff falls out of
+                    // the physics (that threshold only patched the
+                    // clamp's unphysical rigidity).
+                    let tb = self.att().to_mat3().transpose() * tau_w;
+                    let i = self.config.inertia_diag;
+                    self.omega = self.omega + Vec3::new(tb.x / i.x, tb.y / i.y, tb.z / i.z) * dt;
+                } else if !self.thrust_exceeds_weight(self.t) {
                     self.state = ground_contact(
                         self.state,
                         self.primary.radius,

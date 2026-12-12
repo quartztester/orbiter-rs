@@ -131,6 +131,30 @@ pub struct DockInfo {
     pub partner_name: String,
 }
 
+/// One `TOUCHDOWN x y z stiffness damping` record (T61, issue #15): a
+/// landing-gear contact point in the **vessel frame** [m] with a normal
+/// spring [N/m] and damper [N·s/m]. OUR scenario record — upstream never
+/// puts touchdown points in the scn grammar: it declares them per vessel
+/// class in the vessel config (`TouchdownPoints x y z x y z x y z`,
+/// 3 points, stiffness/damping fixed 1e6/1e5, `Vessel.cpp:530-542`) or
+/// from a mesh-derived file (`TouchdownPointsFromFile`, `Vessel.h:353`),
+/// with per-point `TOUCHDOWNVTX {pos, stiffness, damping, mu, mu_lng}`
+/// semantics (`Vessel::SetTouchdownPoints`, `Vessel.cpp:1169-1186`) and
+/// default magnitudes `stiffness=1e6, damping=1e5` (`Vessel.cpp:405-406`).
+/// We declare points in the scenario because our stock vessels have no
+/// mesh gear groups to read them from (T56: DG is a flat mesh). No sphere
+/// radius field: upstream points are vertices, and on a spherical v0
+/// ground a per-point radial offset folds into `pos`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TDPoint {
+    /// Contact point, vessel frame [m].
+    pub pos: [f64; 3],
+    /// Normal spring stiffness [N/m] (upstream `TOUCHDOWNVTX::stiffness`).
+    pub stiffness: f64,
+    /// Normal damping [N·s/m] (upstream `TOUCHDOWNVTX::damping`).
+    pub damping: f64,
+}
+
 /// One `ELEMENTS a e inc node lPeri meanLng epoch` line (T37), angles kept
 /// in **radians, unwrapped**, as read from degrees. Upstream grammar:
 /// `Vessel::ParseStatus` / `ParseStatusEx`
@@ -209,6 +233,8 @@ pub struct Vessel {
     /// (Vessel.cpp:8349-8351; the third slot doubles as ALT for landed
     /// vessels, Vesselstatus.cpp:322 — physics only applies it in free flight).
     pub vrot: Option<[f64; 3]>,
+    /// `TOUCHDOWN` gear contact points (T61, issue #15), see [`TDPoint`].
+    pub touchdown: Vec<TDPoint>,
     /// `ARRAY <name>` sections, generic (body lines when brace-delimited).
     pub arrays: Vec<ExtraBlock>,
     /// Every key scn does not model, preserved as (key, value) verbatim.

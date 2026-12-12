@@ -896,6 +896,9 @@ pub fn build_scene(
                 // geometry, DeltaGlider.cpp:1023; others one origin port).
                 sim.hardpoints =
                     physics::hardpoints_for_class(v.class_name.as_deref().unwrap_or(&v.name));
+                // T61 (issue #15): scenario-declared touchdown gear (empty
+                // unless the vessel records TOUCHDOWN lines = clamp path).
+                sim.touchdown_points = physics::bridge::touchdown_points(v);
                 Some((vname, sim))
             })
             .collect();

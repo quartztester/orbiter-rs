@@ -148,6 +148,14 @@ pub fn to_scn_text(vessels: &[ScnVessel<'_>], mjd: Mjd, focus: Option<&str>) -> 
                 d.own_port, d.partner_port, d.partner
             ));
         }
+        // T61 (issue #15): our gear records (see `scn::TDPoint` for the
+        // upstream class-config equivalent — not scn grammar upstream).
+        for p in &sim.touchdown_points {
+            out.push_str(&format!(
+                "  TOUCHDOWN {:.9} {:.9} {:.9} {:.9} {:.9}\n",
+                p.pos.x, p.pos.y, p.pos.z, p.stiffness, p.damping
+            ));
+        }
         if let Some((_, line)) = reciprocal.iter().find(|(p, _)| p == name) {
             out.push_str(line);
         }
@@ -239,7 +247,7 @@ pub fn from_scn_text(
                         .eq_ignore_ascii_case("Landed")
                 })
                 .unwrap_or(false);
-            Some(if landed {
+            let mut s = if landed {
                 let (lat, lon, alt) = bridge::landed_surface_params(v);
                 let rot0 = eph.rotation_angle(&body_name, &mjd).unwrap_or(0.0);
                 let mut s = VesselSim::landed(
@@ -300,7 +308,17 @@ pub fn from_scn_text(
                 );
                 s.omega = vrot.unwrap_or(Vec3::ZERO);
                 s
-            })
+            };
+            // T61 (issue #15): TOUCHDOWN records -> gear points (both
+            // status arms). Positions are vessel-frame metres, verbatim.
+            for t in &v.touchdown {
+                s.touchdown_points.push(crate::touchdown::TDPoint {
+                    pos: Vec3::new(t.pos[0], t.pos[1], t.pos[2]),
+                    stiffness: t.stiffness,
+                    damping: t.damping,
+                });
+            }
+            Some(s)
         };
         if let Some(sim) = built() {
             out.push((name, sim));

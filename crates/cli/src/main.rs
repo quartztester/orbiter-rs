@@ -562,6 +562,9 @@ fn cmd_simulate(args: &[String]) -> i32 {
         };
         let mut sim =
             physics::VesselSim::orbital(config, physics::Primary::from_body(body), *state);
+        // T61 (issue #15): honour gear declared in the scenario for the
+        // stepped --burn sim (empty record list = unchanged clamp path).
+        sim.touchdown_points = physics::bridge::touchdown_points(vessel);
         println!("VESSEL {name} (frame: {body_name})");
         if let Some((t0, t1, dir)) = &opts.burn {
             sim.set_burn(*t0, *t1, *dir);
@@ -756,33 +759,34 @@ fn cmd_simulate(args: &[String]) -> i32 {
             if let Some(vv) = vessel {
                 let (lat_d, lon_d, alt) = physics::bridge::landed_surface_params(vv);
                 let rot0 = eph_save.rotation_angle(primary, &end_mjd).unwrap_or(0.0);
-                save_list.push((
-                    name.clone(),
-                    primary.to_string(),
-                    physics::VesselSim::landed(
-                        physics::VesselConfig::default(),
-                        physics::Primary::from_body(body),
-                        lat_d.to_radians(),
-                        lon_d.to_radians(),
-                        alt,
-                        rot0,
-                    ),
-                ));
+                let mut lsim = physics::VesselSim::landed(
+                    physics::VesselConfig::default(),
+                    physics::Primary::from_body(body),
+                    lat_d.to_radians(),
+                    lon_d.to_radians(),
+                    alt,
+                    rot0,
+                );
+                // T61: carry declared gear so --save-out keeps TOUCHDOWN
+                // records (the writer serialises from the sim).
+                lsim.touchdown_points = physics::bridge::touchdown_points(vv);
+                save_list.push((name.clone(), primary.to_string(), lsim));
             }
             continue;
         }
         let sources = [newton::GravitySource::from_body(body, Vec3::ZERO)];
         let end = (0..opts.steps).fold(*state, |s, _| newton::step(s, opts.dt, &sources));
         print_state("  end  ", &end);
-        save_list.push((
-            name.clone(),
-            primary.to_string(),
-            physics::VesselSim::orbital(
-                physics::VesselConfig::default(),
-                physics::Primary::from_body(body),
-                end,
-            ),
-        ));
+        let mut osim = physics::VesselSim::orbital(
+            physics::VesselConfig::default(),
+            physics::Primary::from_body(body),
+            end,
+        );
+        if let Some(vv) = vessel {
+            // T61: gear passthrough for the save round-trip (see landed arm).
+            osim.touchdown_points = physics::bridge::touchdown_points(vv);
+        }
+        save_list.push((name.clone(), primary.to_string(), osim));
         // Free-fall under a point mass never escapes to nonsense; a blow-up
         // here means the propagator or input frame is wrong.
         if !end.pos.x.is_finite()

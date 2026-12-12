@@ -41,6 +41,7 @@ pub mod kepler;
 pub mod newton;
 pub mod orbital;
 pub mod persist;
+pub mod touchdown;
 pub mod vessel;
 
 pub use autopilot::{cycle_ap, toggle_ap, ApKind, ApMode, Autopilot};

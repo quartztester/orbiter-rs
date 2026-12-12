@@ -4,7 +4,7 @@
 
 use crate::{
     Attitude, BaseState, DescKind, Description, DockInfo, Environment, ExtraBlock, Focus, Fuel,
-    Scenario, ScnElements, ScnError, Status, Thrust, Vessel,
+    Scenario, ScnElements, ScnError, Status, TDPoint, Thrust, Vessel,
 };
 use obcore::{Mjd, Vec3};
 use std::collections::HashSet;
@@ -545,6 +545,26 @@ fn set_val(v: &mut Vessel, key: &str, rest: &str) {
                 (3, "arot") => v.arot = Some([nums[0], nums[1], nums[2]]),
                 (3, _) => v.vrot = Some([nums[0], nums[1], nums[2]]),
                 _ => {}
+            }
+            v.unknown.push((key.to_string(), rest.to_string()));
+        }
+        "touchdown" => {
+            // OUR record (T61, issue #15): `TOUCHDOWN x y z stiffness
+            // damping`, vessel frame — see [`TDPoint`] for why upstream has
+            // no scn equivalent (class-config grammar `TouchdownPoints`,
+            // Vessel.cpp:530-542). Like AROT/DOCKINFO the raw line always
+            // stays in `unknown` too; malformed input lands there only.
+            let n: Vec<f64> = rest
+                .split_whitespace()
+                .take(5)
+                .filter_map(|t| t.parse().ok())
+                .collect();
+            if n.len() == 5 {
+                v.touchdown.push(TDPoint {
+                    pos: [n[0], n[1], n[2]],
+                    stiffness: n[3],
+                    damping: n[4],
+                });
             }
             v.unknown.push((key.to_string(), rest.to_string()));
         }
