@@ -1636,6 +1636,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbitersdk_shim"
+version = "0.0.0"
+dependencies = [
+ "cc",
+ "ephem",
+ "obcore",
+ "physics",
+ "planetary",
+ "scn",
+]
+
+[[package]]
 name = "ordered-float"
 version = "5.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 orbiter-rs contributors
+[package]
+name = "orbitersdk_shim"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+description = "T62 — Orbitersdk shim: vendored-header compat layer + C-ABI thunks so C++ addons recompile as native plugins (issue #24)"
+
+[dependencies]
+physics = { path = "../physics" }
+scn = { path = "../scn" }
+planetary = { path = "../planetary" }
+obcore = { path = "../obcore" }
+ephem = { path = "../ephem" }
+
+[build-dependencies]
+cc = "1.13"

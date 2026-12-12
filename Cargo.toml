@@ -10,6 +10,7 @@ members = [
     "crates/ephem",
     "crates/msh",
     "crates/obcore",
+    "crates/orbitersdk_shim",
     "crates/physics",
     "crates/planetary",
     "crates/plugin",
