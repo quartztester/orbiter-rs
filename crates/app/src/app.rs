@@ -684,6 +684,10 @@ pub struct Scene {
     /// T48: uploaded glow meshes (sphere in `node`, beam cone in `cone`;
     /// `axis` unused here — the T44 struct fits, reuse over duplication).
     light_meshes: Option<DebugDockMeshes>,
+    /// T57 (issue #13): native animation clock (module: `renderer::animation`).
+    /// Stepped unconditionally in the frame step section — dock state is not
+    /// an input anywhere on this type (the upstream #227 regression gate).
+    anim: renderer::animation::AnimHost,
 }
 
 /// T44: GPU meshes for the docking debug draw (see [`Scene::debug_dock`]).
@@ -922,6 +926,7 @@ pub fn build_scene(
         debug_meshes: None,
         last_dock_reject: None,
         lights_on: false,
+        anim: Default::default(),
         light_meshes: None,
     })
 }
@@ -1561,6 +1566,13 @@ impl App {
                 let psim = scene.sims[p].1.clone();
                 scene.sims[c].1.apply_dock(&psim);
             }
+            // T57 (issue #13): animated groups tick off sim time ONLY —
+            // stepped right where docked children were just re-derived, so
+            // a docked vessel's blink advances on exactly the same clock as
+            // an undocked one (`AnimHost::step` has no dock-state input;
+            // upstream 227 froze clbkAnimate for attached vessels).
+            scene.anim.step(dt_sim);
+            scene.anim.apply(renderer, &mut scene.models);
             // T44 (issue #5): collider-free capture scan, focus-anchored
             // (upstream scans one vessel per frame, Vessel.cpp:7171-7210).
             // On Capture the focus vessel enters the SAME T30 dock_to
