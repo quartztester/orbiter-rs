@@ -49,7 +49,15 @@ pub type ScnVessel<'a> = (&'a str, &'a str, &'a VesselSim);
 
 /// Serialise vessels into a `.scn` text (UTF-8, `\n` line endings).
 /// `focus` names the focused vessel when given.
+///
+/// Issue #4 null-focus guard (single root for the app F9 save and the CLI
+/// `--save-out`): a `focus` that does not name one of the serialised
+/// vessels is dropped and the FOCUS block omitted. Upstream Orbiter 14
+/// crashes loading such a file (its fix PR 761 refuses the save with a
+/// message); OUR decision is to save normally WITHOUT the focus field, so
+/// every written scenario reloads cleanly.
 pub fn to_scn_text(vessels: &[ScnVessel<'_>], mjd: Mjd, focus: Option<&str>) -> String {
+    let focus = focus.filter(|f| vessels.iter().any(|(n, _, _)| n == f));
     let mut out = String::new();
     out.push_str("BEGIN_DESC\nSaved by orbiter-rs physics::persist (T14)\nEND_DESC\n");
     out.push_str("BEGIN_ENVIRONMENT\n  System Sol\n");

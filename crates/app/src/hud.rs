@@ -22,11 +22,24 @@ pub struct ScenarioSummary {
 }
 
 /// Summarise a scenario against the Sol registry.
+///
+/// Issue #4 null-focus guard: a `FOCUS Ship` naming a vessel that is not in
+/// the scenario is dropped here (focus = None). Upstream Orbiter 14 crashes
+/// on such a scenario (fix PR 761 refuses the save with a message); OUR
+/// decision is to treat a dangling focus as unfocused: the HUD shows the
+/// no-vessel state and saves omit the FOCUS block entirely. All downstream
+/// consumers (startup camera, F9 save focus, HUD) read focus only through
+/// here, so this single filter makes every boot path null-focus-safe.
 pub fn summarize(name: &str, scenario: &scn::Scenario, eph: &ephem::Ephemeris) -> ScenarioSummary {
     ScenarioSummary {
         name: name.to_string(),
         vessels: scenario.vessels.iter().map(|v| v.name.clone()).collect(),
-        focus: scenario.focus.as_ref().and_then(|f| f.ship.clone()),
+        focus: scenario
+            .focus
+            .as_ref()
+            .and_then(|f| f.ship.as_deref())
+            .filter(|ship| scenario.vessels.iter().any(|v| v.name == *ship))
+            .map(str::to_string),
         body_count: eph.system.bodies.len(),
     }
 }

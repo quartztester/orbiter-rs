@@ -755,6 +755,8 @@ pub fn save_scenario(
             (name.as_str(), body, sim)
         })
         .collect();
+    // Issue #4: a focus that no longer names a live vessel is dropped by
+    // physics::persist::to_scn_text (null-focus save guard lives there).
     let text = physics::persist::to_scn_text(&list, mjd, focus);
     let ts = unix_seconds();
     for n in 0u32.. {
