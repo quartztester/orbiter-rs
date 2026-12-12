@@ -42,6 +42,53 @@
 //! reading is decidable from the meshes alone. Per-mesh notes in
 //! `assets/scenery/README.md`. `Taxiway1.msh` is not vendored: upstream line
 //! 2 is `GROUPS1` (no space), unparseable by the MSHX1 grammar.
+//!
+//! # T51 (issue #11): data-driven per-object scenery `.cfg`
+//!
+//! Orbiter GitHub issues 575/576 (issue refs — not tree-verifiable in the
+//! 2024 open-source clone) ask for base objects declared via per-object
+//! config with a VESSEL entry class, retiring the monolithic `Base.cfg`.
+//! That grammar DOES NOT EXIST upstream: `Config/Base.cfg` here is a 46-line
+//! stub (empty `BEGIN_MESHES`, generic texture names), so the object grammar
+//! below is DESIGNED-IN by this repo, following the ini conventions T24
+//! verified against real upstream vessel-class `.cfg` files. It is parsed by
+//! the SAME tokenizer as vessel configs ([`crate::cfg_items`]) — one ini
+//! parser, extended, never forked.
+//!
+//! Grammar (a scenery `.cfg` is any `*.cfg` under [`scenery_cfg_roots`]
+//! containing `BEGIN_OBJECT` blocks; files without them keep their existing
+//! vessel-class meaning):
+//!
+//! ```ini
+//! ; comments: ';' or '--' lines, trailing ';' strips
+//! BEGIN_OBJECT lc39b_pad      ; block name = object label (cosmetic)
+//!   VESSEL = KLC39BPad        ; entry-class name (issue #11); required
+//!   MESH = KLC39B             ; mesh basename; required
+//!   LAT = 28.62696            ; deg, required   (absolute geodetic: the
+//!   LON = -80.62039           ; deg, required    minimal form that stores
+//!   ALT = 0.0                 ; m, default 0     KSC_MANIFEST exactly)
+//!   HEADING = 0.0             ; deg compass, default 0
+//!   SCALE = 1.0               ; default 1
+//! END_OBJECT                  ; first END_* closes (non-nesting, shared
+//!                             ;  grammar rule with the vessel scan)
+//! END_PARSE                   ; a script section may follow, never parsed
+//! ```
+//!
+//! Unknown keys inside a block are ignored (forward-compatible). Files that
+//! declare `BEGIN_OBJECT` blocks are scenery data, not vessel classes —
+//! `ClassAssets` skips them. Merge rule (documented + tested):
+//! [`merge_scenery`] OVERRIDES a built-in entry whose mesh key matches
+//! case-insensitively (in place, preserving order — the only field a
+//! built-in entry and a cfg entry share), and APPENDS an entry with a new
+//! mesh key. `KSC_MANIFEST` stays the built-in fallback: a missing,
+//! unreadable or object-free config tree reproduces it unchanged, and
+//! `tests/t51_scenery_cfg.rs` pins the shipped `tests/fixtures/ksc_base.cfg`
+//! to it field-by-field so data-driving cannot drift verified placements.
+//!
+//! v0 limits: cfg meshes resolve through the embedded vendored table
+//! ([`SceneryModels`]); an entry naming an unknown mesh is placed CPU-side
+//! but uploads no GPU parts (warn once). Harvest-era upgrade: resolve mesh
+//! basenames through the [`crate::ClassAssets`] file index too.
 
 use crate::bodies::RenderView;
 use crate::scenario::vessel_ecliptic_pos;
@@ -52,6 +99,7 @@ use std::sync::OnceLock;
 /// One static structure: vendored mesh key + surface placement. `alt_m` is
 /// the mesh-origin altitude on the reference sphere (mesh-local +y runs up
 /// from there); `heading_deg` is a compass azimuth for the mesh +z axis.
+#[derive(Clone)]
 pub struct SceneryEntry {
     pub mesh: &'static str,
     pub lat: f64,
@@ -71,6 +119,10 @@ pub const LC39A_ANCHOR: (f64, f64) = (28.60807, -80.60400);
 /// docs). All scales are 1.0 — the upstream meshes are metric true-size
 /// (Vab.msh tops out at 171.8 m vs the real 160 m VAB) — except `Cyl`, used
 /// as a scaled pad-deck filler stand-in.
+///
+/// T51: this stays the built-in FALLBACK; [`merge_scenery`] layers shipped
+/// or harvested `BEGIN_OBJECT` configs on top (override-by-mesh /
+/// append-if-new, module docs).
 pub const KSC_MANIFEST: &[SceneryEntry] = &[
     SceneryEntry {
         // Pad-39B structure incl. ~122 m tower (upstream `KLC39B.msh` depicts
@@ -300,6 +352,187 @@ fn embedded(name: &str) -> &'static msh::Mesh {
         .unwrap_or_else(|| panic!("unknown scenery mesh key {name:?}"))
 }
 
+// ---------------------------------------------------------------------------
+// T51 (issue #11): per-object scenery .cfg loading
+// ---------------------------------------------------------------------------
+
+/// Names of the embedded (vendored) scenery meshes. `SceneryModels` uploads
+/// parts for these only; a cfg entry naming anything else is placed CPU-side
+/// but stays invisible to the triangle pass until its bytes are vendored
+/// (shortcut: known limit, upgrade = resolve via the ClassAssets mesh index).
+const EMBEDDED_MESHES: &[&str] = &[
+    "KSC_1",
+    "KSC_2",
+    "KSC_3",
+    "KSC_4",
+    "KSC_5",
+    "KSC_7",
+    "KSC_8",
+    "KSC_9",
+    "KSC_10",
+    "KLC39B",
+    "KLC39Bground",
+    "Vab",
+    "Tarmac2",
+    "Cyl",
+    "docking",
+    "Carina_cradle",
+];
+
+fn embedded_mesh_key(name: &str) -> Option<&'static str> {
+    EMBEDDED_MESHES
+        .iter()
+        .find(|k| **k == name)
+        .copied()
+        .or(EMBEDDED_MESHES
+            .iter()
+            .find(|k| k.eq_ignore_ascii_case(name))
+            .copied())
+}
+
+/// Roots scanned for scenery `*.cfg` files: `ORBITER_REF` wins when set
+/// (harvest case — mods' object configs are found anywhere beneath it),
+/// else the vendored fixture dir — the same discovery convention as
+/// `app::meshes_dir` / the T24 vessel-class scan.
+pub fn scenery_cfg_roots() -> Vec<std::path::PathBuf> {
+    if let Some(r) = std::env::var("ORBITER_REF").ok() {
+        return vec![std::path::PathBuf::from(r)];
+    }
+    vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")]
+}
+
+/// Parse one scenery `.cfg` text: every `BEGIN_OBJECT` block becomes a
+/// `SceneryEntry` (mesh basename, LAT/LON degrees, ALT/HEADING/SCALE
+/// optional; VESSEL entry-class name required — issue #11). Bad or
+/// incomplete blocks warn to stderr and are skipped, mirroring the T24
+/// unresolved-class policy. Keys/`BEGIN_OBJECT` token are case-insensitive.
+pub fn parse_scenery_cfg(text: &str) -> Vec<SceneryEntry> {
+    use crate::scenario::{cfg_items, CfgItem};
+    // Scenery entries live for the process lifetime (merged once at boot,
+    // module docs), so the &'static mesh/note strings are interned by
+    // leaking their owned buffers: loaded_once * sizeof(names) bytes.
+    let intern = |s: String| -> &'static str {
+        let b: Box<str> = s.into();
+        Box::leak(b)
+    };
+    let mut out = Vec::new();
+    for item in cfg_items(text) {
+        let CfgItem::BlockBegin { token, rest, items } = item else {
+            continue; // top-level keys belong to the vessel-class grammar
+        };
+        if !token.eq_ignore_ascii_case("BEGIN_OBJECT") {
+            continue; // BEGIN_MESHES etc.: not our object grammar
+        }
+        let get = |k: &str| items.iter().find(|(ik, _)| ik == k).map(|(_, iv)| *iv);
+        let label = if rest.is_empty() { token } else { rest };
+        let warn = |why: &str| {
+            eprintln!("scenery cfg: object {label}: {why} — entry skipped");
+        };
+        let (Some(vessel), Some(mesh), Some(lat), Some(lon)) =
+            (get("vessel"), get("mesh"), get("lat"), get("lon"))
+        else {
+            warn("missing required VESSEL/MESH/LAT/LON key");
+            continue;
+        };
+        let num = |k: &str, d: f64, bad: &mut bool| match get(k) {
+            Some(v) => match v.parse::<f64>() {
+                Ok(x) if x.is_finite() => x,
+                _ => {
+                    *bad = true;
+                    warn(&format!("invalid {k} = {v}"));
+                    d
+                }
+            },
+            None => d,
+        };
+        let mut bad = false;
+        let (alt_m, heading_deg, scale) = (
+            num("alt", 0.0, &mut bad),
+            num("heading", 0.0, &mut bad),
+            num("scale", 1.0, &mut bad),
+        );
+        let (Ok(lat), Ok(lon)) = (lat.parse::<f64>(), lon.parse::<f64>()) else {
+            warn("LAT/LON not numeric");
+            continue;
+        };
+        if bad {
+            continue; // alt/heading/scale already reported
+        }
+        if scale <= 0.0 {
+            warn("scale must be > 0");
+            continue;
+        }
+        if embedded_mesh_key(mesh).is_none() {
+            // Keep the declared basename verbatim: placement is mesh-agnostic
+            // and SceneryModels warns once instead of uploading.
+            eprintln!(
+                "scenery cfg: object {label}: mesh {mesh} not in the embedded scenery table — placed CPU-side, not drawn"
+            );
+        }
+        out.push(SceneryEntry {
+            mesh: intern(mesh.to_string()),
+            lat,
+            lon,
+            alt_m,
+            heading_deg,
+            scale,
+            note: intern(format!("cfg object {label} (VESSEL {vessel})")),
+        });
+    }
+    out
+}
+
+/// Scan [`scenery_cfg_roots`]-style roots for scenery `*.cfg` files (any
+/// `.cfg` under them is parsed; files without `BEGIN_OBJECT` blocks yield
+/// nothing here — the vessel scan owns those).
+pub fn load_scenery_cfg(roots: &[std::path::PathBuf]) -> Vec<SceneryEntry> {
+    let mut files = Vec::new();
+    for r in roots {
+        crate::scenario::walk_files(r, &mut files);
+    }
+    files.sort(); // deterministic across filesystems
+    let mut out = Vec::new();
+    for f in files {
+        if f.extension().is_none_or(|e| !e.eq_ignore_ascii_case("cfg")) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue; // unreadable: fallback manifest already covers it
+        };
+        if !text
+            .lines()
+            .any(|l| l.trim().to_ascii_uppercase().starts_with("BEGIN_OBJECT"))
+        {
+            continue;
+        }
+        out.extend(parse_scenery_cfg(&text));
+    }
+    out
+}
+
+/// Merge scanned cfg entries over the built-in fallback. Rule (module docs,
+/// tested both arms): a cfg entry whose mesh key matches an existing entry
+/// case-insensitively OVERRIDES it in place (mesh key is the only field a
+/// built-in and a cfg entry share); a new mesh key APPENDS. Within the cfg
+/// list, the last entry for a mesh key wins.
+pub fn merge_scenery(base: &[SceneryEntry], cfg: &[SceneryEntry]) -> Vec<SceneryEntry> {
+    let mut out: Vec<SceneryEntry> = base.to_vec();
+    for e in cfg {
+        match out.iter_mut().find(|b| b.mesh.eq_ignore_ascii_case(e.mesh)) {
+            Some(slot) => *slot = e.clone(),
+            None => out.push(e.clone()),
+        }
+    }
+    out
+}
+
+/// Built-in manifest + the shipped/scanned object configs, merged once per
+/// process ([`merge_scenery`] semantics). This is what the render paths use.
+pub fn merged_scenery() -> &'static [SceneryEntry] {
+    static MERGED: OnceLock<Vec<SceneryEntry>> = OnceLock::new();
+    MERGED.get_or_init(|| merge_scenery(KSC_MANIFEST, &load_scenery_cfg(&scenery_cfg_roots())))
+}
+
 /// One manifest entry placed in the heliocentric ecliptic render frame.
 #[derive(Debug, Clone)]
 pub struct PlacedScenery {
@@ -331,8 +564,9 @@ pub fn ksc_scenery(eph: &ephem::Ephemeris, mjd: &Mjd) -> Vec<PlacedScenery> {
     // ecef local frame -> ecliptic render frame (same composition as
     // vessel_ecliptic_pos / heliocentric_surface_state).
     let to_world = |v: Vec3| tilt * ephem::ground::ecef_to_eci(v, rot_angle);
-    let mut out = Vec::with_capacity(KSC_MANIFEST.len());
-    for e in KSC_MANIFEST {
+    let manifest = merged_scenery();
+    let mut out = Vec::with_capacity(manifest.len());
+    for e in manifest {
         let Some(st) =
             physics::bridge::landed_surface_state(eph, "Earth", e.lat, e.lon, e.alt_m, mjd)
         else {
@@ -379,11 +613,20 @@ pub struct SceneryModels {
 impl SceneryModels {
     pub fn new(renderer: &Renderer) -> Self {
         let mut models = Vec::new();
-        for e in KSC_MANIFEST {
+        for e in merged_scenery() {
             if models.iter().any(|(k, _)| *k == e.mesh) {
                 continue;
             }
-            let mesh = embedded(e.mesh);
+            // T51: cfg entries may name a mesh the embedded table lacks —
+            // placed CPU-side by ksc_scenery, drawn nothing (warn once).
+            let Some(key) = embedded_mesh_key(e.mesh) else {
+                eprintln!(
+                    "scenery: mesh {:?} has no embedded bytes — not drawn",
+                    e.mesh
+                );
+                continue;
+            };
+            let mesh = embedded(key);
             // One part per distinct material diffuse (same bucketing idea as
             // VesselModels::split_parts, minus texture resolution).
             let mut buckets: Vec<([f32; 4], Vec<usize>)> = Vec::new();

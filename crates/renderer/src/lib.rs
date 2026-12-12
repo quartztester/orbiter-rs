@@ -34,7 +34,8 @@ pub use scenario::{
     ClassAssets, VesselModels, VesselPart, FALLBACK_RADIUS_M, LOCATOR_SCALE_CAP,
 };
 pub use scenery::{
-    ksc_scenery, scenery_items, PlacedScenery, SceneryEntry, SceneryModels, SceneryPart,
+    ksc_scenery, load_scenery_cfg, merge_scenery, merged_scenery, parse_scenery_cfg,
+    scenery_cfg_roots, scenery_items, PlacedScenery, SceneryEntry, SceneryModels, SceneryPart,
     KSC_MANIFEST, LC39A_ANCHOR,
 };
 pub use texture::{load_rgba, night_sidecar_name, GpuTexture, RgbaImage, TextureSet};

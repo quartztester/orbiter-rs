@@ -128,7 +128,7 @@ pub struct ClassAssets {
     roots: Vec<PathBuf>,
 }
 
-fn walk_files(root: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn walk_files(root: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(root) else {
         return;
     };
@@ -174,6 +174,14 @@ impl ClassAssets {
                     let Ok(text) = std::fs::read_to_string(&f) else {
                         continue;
                     };
+                    if text
+                        .lines()
+                        .any(|l| l.trim().to_ascii_uppercase().starts_with("BEGIN_OBJECT"))
+                    {
+                        // T51 (issue #11): a scenery object config, not a
+                        // vessel class file — owned by scenery::load_scenery_cfg.
+                        continue;
+                    }
                     let stem = f
                         .file_stem()
                         .map(|s| s.to_string_lossy().to_string())
@@ -331,9 +339,62 @@ impl ClassAssets {
 /// convention), `had_key` says the file actually carried one of the two
 /// supported keys.
 fn parse_class_cfg(text: &str, file_stem: &str) -> Option<(String, Option<String>, bool)> {
+    // Grammar lives in `cfg_items` (T51: shared with the scenery loader).
     let mut class: Option<String> = None;
     let mut mesh: Option<String> = None;
-    let mut in_block = false;
+    for item in cfg_items(text) {
+        match item {
+            CfgItem::KeyValue { key, value } => match key.as_str() {
+                "classname" => class = Some(value.to_string()),
+                "meshname" => mesh = Some(value.to_string()),
+                _ => {}
+            },
+            CfgItem::EndParse => break,
+            _ => {}
+        }
+    }
+    let had_key = class.is_some() || mesh.is_some();
+    let class = class.unwrap_or_else(|| file_stem.to_string());
+    if class.is_empty() {
+        return None;
+    }
+    Some((class, mesh, had_key))
+}
+
+// ---------------------------------------------------------------------------
+// Procedural registry (T25)
+// ---------------------------------------------------------------------------
+
+/// One classified line of the shared `.cfg` ini grammar (T51: single
+/// tokenizer reused by the vessel-class scan and the scenery object loader —
+/// extend it, never fork it). `;`/`--`/`[[` comments, trailing-comment
+/// strip, `key = value`, `BEGIN_*`/`END_*` blocks, `END_PARSE`.
+pub enum CfgItem<'a> {
+    /// `key = value` at top level.
+    KeyValue { key: String, value: &'a str },
+    /// `BEGIN_<name> ...` opener with its interior `key = value` pairs.
+    /// Closing follows the original non-nesting `in_block` semantics
+    /// exactly: the first `END_*` line ends the block, nested `BEGIN_*`
+    /// lines are swallowed inside it.
+    BlockBegin {
+        /// first whitespace token, as written (e.g. `BEGIN_OBJECT`)
+        token: &'a str,
+        /// remainder of the opener line (e.g. the block name)
+        rest: &'a str,
+        /// interior `key = value` pairs (key lowercased)
+        items: Vec<(String, &'a str)>,
+    },
+    /// `END_PARSE` at top level: the rest of the file is script, not ini.
+    EndParse,
+}
+
+/// Classify a `.cfg` with the grammar rules T24 verified against real
+/// upstream class configs. Vessel-class loading reads only `KeyValue` /
+/// `EndParse` (identical semantics to the pre-T51 `parse_class_cfg`);
+/// block-reading consumers (scenery) use `BlockBegin`.
+pub fn cfg_items(text: &str) -> Vec<CfgItem<'_>> {
+    let mut out = Vec::new();
+    let mut block: Option<(&str, &str, Vec<(String, &str)>)> = None;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty()
@@ -349,39 +410,36 @@ fn parse_class_cfg(text: &str, file_stem: &str) -> Option<(String, Option<String
         };
         let up = first.to_ascii_uppercase();
         if up.starts_with("BEGIN_") {
-            in_block = true;
+            // The original set `in_block = true` even when already inside a
+            // block (no-op for the bool), swallowing the nested opener —
+            // same here: the line is consumed, the open block continues.
+            if block.is_none() {
+                block = Some((first, body[first.len()..].trim(), Vec::new()));
+            }
             continue;
         }
-        if in_block {
+        if let Some((_, _, items)) = block.as_mut() {
             if up.starts_with("END_") {
-                in_block = false;
+                let (token, rest, items) = block.take().unwrap();
+                out.push(CfgItem::BlockBegin { token, rest, items });
+            } else if let Some((k, v)) = body.split_once('=') {
+                items.push((k.trim().to_ascii_lowercase(), v.trim()));
             }
             continue;
         }
         if up == "END_PARSE" {
+            out.push(CfgItem::EndParse);
             break; // script section follows; not ini
         }
-        let Some((k, v)) = body.split_once('=') else {
-            continue; // positional statements (GC MATERIAL/SPECULAR, ...)
-        };
-        let v = v.trim();
-        match k.trim().to_ascii_lowercase().as_str() {
-            "classname" => class = Some(v.to_string()),
-            "meshname" => mesh = Some(v.to_string()),
-            _ => {}
+        if let Some((k, v)) = body.split_once('=') {
+            out.push(CfgItem::KeyValue {
+                key: k.trim().to_ascii_lowercase(),
+                value: v.trim(),
+            });
         }
     }
-    let had_key = class.is_some() || mesh.is_some();
-    let class = class.unwrap_or_else(|| file_stem.to_string());
-    if class.is_empty() {
-        return None;
-    }
-    Some((class, mesh, had_key))
+    out
 }
-
-// ---------------------------------------------------------------------------
-// Procedural registry (T25)
-// ---------------------------------------------------------------------------
 
 /// Classes whose upstream code loads the mesh via
 /// `AddMesh(oapiLoadMeshGlobal(...))` with no `Meshname` in the class `.cfg`
