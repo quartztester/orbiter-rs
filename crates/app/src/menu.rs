@@ -261,3 +261,20 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("Esc", "menu overlay on/off (no-op at launchpad)"),
     ("Q", "quit"),
 ];
+
+/// T45 (issue #1) default gamepad bindings, mirroring
+/// `pad_registry::{axis_role, button_action}` EXACTLY (display text must
+/// never invent bindings; tests/gamepad.rs pins the parity). Pad ids
+/// follow the XInput-style 1-based order documented in `pad_registry`.
+pub const PADMAP: &[(&str, &str)] = &[
+    ("left stick X", "roll thrusters"),
+    ("left stick Y", "pitch thrusters"),
+    ("right stick X", "yaw thrusters"),
+    ("right stick Y", "throttle up/down (analog)"),
+    ("LT / RT", "throttle up / down"),
+    ("A", "cycle autopilot (= N)"),
+    ("B", "engine cutoff (= X)"),
+    ("X", "prograde attitude (= P)"),
+    ("Y", "parking brake (= B)"),
+    ("Start", "menu overlay (= Esc)"),
+];

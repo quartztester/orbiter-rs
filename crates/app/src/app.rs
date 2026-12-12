@@ -24,6 +24,7 @@ use crate::config::{Config, PresentChoice};
 use crate::controls::{self, Attitude, Controls, Event as CEvent, KeyAction};
 use crate::hud::{self, Hud};
 use crate::menu::{self, MenuEntry, UiState};
+use crate::pad_registry;
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -961,6 +962,15 @@ pub struct App {
     frame_ms: Vec<f64>,
     last: Option<Instant>,
     exit: bool,
+    /// T45 (issue #1): gamepad detection/routing state (pure module,
+    /// generic over winit `DeviceId`).
+    pads: pad_registry::PadRegistry<winit::event::DeviceId>,
+    /// T45: last latched pad axis levels (roll, pitch, yaw) applied to the
+    /// focus vessel's RCS bits every frame.
+    pad_rcs: [f64; 3],
+    /// T45: signed throttle ramp rate from stick-Y/triggers, folded into
+    /// `controls.throttle` per frame at `PAD_THROTTLE_RATE`.
+    pad_throttle: f64,
 }
 
 impl App {
@@ -984,6 +994,9 @@ impl App {
             frame_ms: Vec::new(),
             last: None,
             exit: false,
+            pads: pad_registry::PadRegistry::new(),
+            pad_rcs: [0.0; 3],
+            pad_throttle: 0.0,
         }
     }
 
@@ -1096,24 +1109,109 @@ impl App {
         }
     }
 
-    /// Raw device mouse motion -> camera orbit delta (winit delivers mouse
-    /// deltas only as DeviceEvents; CursorMoved has absolute position).
-    fn on_device_event(&mut self, event: &winit::event::DeviceEvent) {
-        // T36: camera input only reaches the camera in the plain sim state
-        // (menu/overlays own the mouse — egui already received the event).
-        if self.ui != UiState::Sim {
-            return;
-        }
-        if let winit::event::DeviceEvent::MouseMotion { delta } = event {
-            let dir = self.effective_save_dir();
-            let speed = self.config.camera_speed;
-            if let Some(scene) = self.scene.as_mut() {
-                let ev = CEvent::MouseDelta {
-                    dx: delta.0,
-                    dy: delta.1,
+    /// Raw device events: mouse motion -> camera orbit delta (winit
+    /// delivers mouse deltas only as DeviceEvents), and T45 (issue #1)
+    /// gamepad `Motion`/`Button`/`Removed` routed through the pure
+    /// [`crate::pad_registry::PadRegistry`] into the same controls
+    /// pipeline. Device identity:
+    /// winit 0.30 has no gamepad module — pads surface ONLY on this
+    /// generic channel (see `pad_registry` docs).
+    fn on_device_event(
+        &mut self,
+        device_id: winit::event::DeviceId,
+        event: &winit::event::DeviceEvent,
+    ) {
+        use winit::event::DeviceEvent as DE;
+        match event {
+            DE::MouseMotion { delta } => {
+                // T36: camera input only reaches the camera in the plain
+                // sim state (menu/overlays own the mouse — egui already
+                // received the event). A device producing pointer motion is
+                // never a pad (T45 classification).
+                self.pads.note_non_pad(&device_id);
+                if self.ui != UiState::Sim {
+                    return;
+                }
+                let dir = self.effective_save_dir();
+                let speed = self.config.camera_speed;
+                if let Some(scene) = self.scene.as_mut() {
+                    let ev = CEvent::MouseDelta {
+                        dx: delta.0,
+                        dy: delta.1,
+                    };
+                    let cmd = scene.controls.apply(controls::classify(&ev));
+                    Self::run_command(scene, cmd, dir.as_deref(), speed);
+                }
+            }
+            DE::MouseWheel { .. } | DE::Key(_) => self.pads.note_non_pad(&device_id),
+            DE::Added => (), // also fires for mice/keyboards; pads are classified on first motion
+            DE::Removed => {
+                if self.pads.device_removed(&device_id) {
+                    // Active pad unplugged: a re-attach re-registers on the
+                    // pad's next event; labels refresh via the HUD sync in
+                    // draw_frame.
+                    self.pad_rcs = [0.0; 3];
+                    self.pad_throttle = 0.0;
+                }
+            }
+            DE::Motion { axis, value } => {
+                let tuning = pad_registry::PadTuning {
+                    deadzone: self.config.gamepad_deadzone,
+                    sensitivity: self.config.gamepad_sensitivity,
                 };
-                let cmd = scene.controls.apply(controls::classify(&ev));
-                Self::run_command(scene, cmd, dir.as_deref(), speed);
+                let ev = self.pads.axis(&device_id, *axis, *value, &tuning);
+                if let Some(ev) = ev {
+                    if self.ui != UiState::Sim {
+                        return;
+                    }
+                    // Field-precise borrows so the pad latches coexist with
+                    // the live `scene` borrow (same pattern as the key path).
+                    let dir = self.effective_save_dir();
+                    let speed = self.config.camera_speed;
+                    let Self {
+                        scene,
+                        pad_rcs,
+                        pad_throttle,
+                        ..
+                    } = self;
+                    if let Some(scene) = scene.as_mut() {
+                        let cmd = scene.controls.apply(controls::classify(&ev));
+                        match cmd {
+                            controls::Command::PadAxis { axis, level } => match axis {
+                                pad_registry::PadAxis::Roll => pad_rcs[0] = level,
+                                pad_registry::PadAxis::Pitch => pad_rcs[1] = level,
+                                pad_registry::PadAxis::Yaw => pad_rcs[2] = level,
+                                pad_registry::PadAxis::Throttle => *pad_throttle = level,
+                            },
+                            _ => Self::run_command(scene, cmd, dir.as_deref(), speed),
+                        }
+                    }
+                }
+            }
+            DE::Button { button, state } => {
+                let ev =
+                    self.pads
+                        .button(&device_id, *button, matches!(state, ElementState::Pressed));
+                if let Some(ev) = ev {
+                    // Start opens/closes the Esc menu from any sim screen.
+                    if ev == CEvent::PadMenu {
+                        let (next, quit) = menu::press_escape(self.ui);
+                        self.apply_ui(next);
+                        if quit {
+                            self.exit = true;
+                        }
+                        return;
+                    }
+                    if self.ui != UiState::Sim {
+                        return;
+                    }
+                    let dir = self.effective_save_dir();
+                    let speed = self.config.camera_speed;
+                    if let Some(scene) = self.scene.as_mut() {
+                        let cmd = scene.controls.apply(controls::classify(&ev));
+                        Self::run_command(scene, cmd, dir.as_deref(), speed);
+                    }
+                }
             }
         }
     }
@@ -1324,6 +1422,10 @@ impl App {
                 }
             }
             controls::Command::Quit | controls::Command::None => (),
+            // T45: pad axis levels and the Start-menu transition are owned
+            // by `App::apply_pad_command` / `on_device_event` — they never
+            // reach the scene-level command executor.
+            controls::Command::PadAxis { .. } | controls::Command::PadMenu => (),
         }
     }
 
@@ -1349,6 +1451,9 @@ impl App {
             frame_ms,
             last,
             exit,
+            pads,
+            pad_rcs,
+            pad_throttle,
             ..
         } = self;
         let (Some(renderer), Some(window)) = (renderer.as_mut(), window.clone()) else {
@@ -1381,6 +1486,27 @@ impl App {
             let dt_sim = dt.min(0.25) * scene.controls.warp;
             let n_sub = (dt_sim / 10.0).ceil().max(1.0) as usize;
             let nominal = physics::VesselConfig::default().thrust_n;
+            // T45 (issue #1): gamepad throttle axis ramps the throttle
+            // (`PAD_THROTTLE_RATE` at full deflection, dt of REAL time),
+            // and the latched roll/pitch/yaw levels drive the focus
+            // vessel's RCS bits (`RcsInput::from_levels` engages a
+            // thruster for any nonzero level; the deadzone already zeroed
+            // the near-centre band).
+            if *pad_throttle != 0.0 {
+                scene.controls.throttle = (*pad_throttle * controls::PAD_THROTTLE_RATE * dt
+                    + scene.controls.throttle)
+                    .clamp(0.0, 1.0);
+            }
+            let pad_levels = *pad_rcs;
+            if pad_levels != [0.0; 3] {
+                if let Some(i) = focus_sim_index(scene) {
+                    scene.sims[i].1.rcs_input = physics::RcsInput::from_levels(obcore::Vec3::new(
+                        pad_levels[1],
+                        pad_levels[2],
+                        pad_levels[0],
+                    ));
+                }
+            }
             if let Some(i) = scene.focus_idx.and_then(|i| {
                 scene
                     .hud
@@ -1454,6 +1580,8 @@ impl App {
                 .map(|(_, s)| s);
             scene.hud.alt_km = sim.map(|s| (s.state.distance() - s.primary.radius) / 1.0e3);
             scene.hud.speed_km_s = sim.map(|s| s.state.speed() / 1.0e3);
+            // T45: active-pad tag ("PAD 1"), omitted when no pad is up.
+            scene.hud.pad = pads.active_label().map(str::to_string);
             // T43: AP readout (`None` = AP off -> line omitted).
             scene.hud.ap = sim.and_then(|s| s.ap.hud_label());
             // T25 orbit readout: mu/radius come off the sim's Primary (the
@@ -1683,6 +1811,25 @@ impl App {
                                             ui.end_row();
                                         }
                                     });
+                                    // T45 (issue #1): gamepad bindings
+                                    // (text-only, mirrors menu::PADMAP) +
+                                    // detected pads (first = active).
+                                    ui.separator();
+                                    ui.label("gamepad");
+                                    egui::Grid::new("orbiter-padmap").show(ui, |ui| {
+                                        for (k, a) in menu::PADMAP {
+                                            ui.weak(*k);
+                                            ui.label(*a);
+                                            ui.end_row();
+                                        }
+                                    });
+                                    let names: Vec<&str> = pads.pads().collect();
+                                    let txt = if names.is_empty() {
+                                        "no pad detected".to_string()
+                                    } else {
+                                        format!("pads: {} (first = active)", names.join(", "))
+                                    };
+                                    ui.label(egui::RichText::new(txt).weak().small());
                                 });
                             });
                     }
@@ -2025,10 +2172,10 @@ impl ApplicationHandler for App {
     fn device_event(
         &mut self,
         _event_loop: &ActiveEventLoop,
-        _device_id: winit::event::DeviceId,
+        device_id: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) {
-        self.on_device_event(&event);
+        self.on_device_event(device_id, &event);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {

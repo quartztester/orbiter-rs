@@ -23,6 +23,8 @@ fn roundtrip_preserves_every_field() {
         resolution: Some((1920, 1080)),
         fullscreen: true,
         present: app::config::PresentChoice::Mailbox,
+        gamepad_deadzone: 0.2,
+        gamepad_sensitivity: 1.75,
     };
     let back = Config::parse(&c.to_text()).expect("own output parses");
     assert_eq!(back, c);

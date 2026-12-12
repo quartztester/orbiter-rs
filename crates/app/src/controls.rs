@@ -12,6 +12,9 @@ use crate::camera;
 
 /// Throttle step per T/G press (Orbiter convention).
 pub const THROTTLE_STEP: f64 = 0.25;
+/// T45 (issue #1): full-deflection pad throttle-axis ramp rate
+/// (fraction of full throttle per second of held deflection).
+pub const PAD_THROTTLE_RATE: f64 = 0.5;
 /// Time-warp limits: 1x (real time) .. 1000x.
 pub const WARP_MIN: f64 = 1.0;
 pub const WARP_MAX: f64 = 1000.0;
@@ -68,6 +71,20 @@ pub enum Event {
     },
     /// Scroll wheel step (positive = zoom in), line or pixel-normalised.
     Scroll(f64),
+    /// T45 (issue #1): mapped + deadzone/sensitivity-processed analog
+    /// gamepad axis, produced by [`crate::pad_registry::PadRegistry::axis`]
+    /// — the raw axis number and value never reach classification, so the
+    /// mapping maths lives in that pure module and this stays a passthrough.
+    PadAxis {
+        axis: crate::pad_registry::PadAxis,
+        level: f64,
+    },
+    /// T45: gamepad button press (edge — `PadRegistry::button` emits only
+    /// on a new press), already resolved to its keyboard-parity action.
+    PadButton(crate::pad_registry::PadButton),
+    /// T45: gamepad Start — routed to the Esc-menu transition in `app.rs`
+    /// (same table as the keyboard Escape), never a flight effect.
+    PadMenu,
 }
 
 /// RCS attitude target chosen by P/R/H (`Hold` latches the current attitude
@@ -103,6 +120,16 @@ pub enum Effect {
     DockDebug,
     /// U: undock the focus vessel (T44).
     Undock,
+    /// T45: gamepad analog axis, level already deadzone/sensitivity-curved.
+    /// Roll/Pitch/Yaw feed the focus vessel's RCS torque bits; Throttle is
+    /// a signed per-frame ramp rate the app folds with dt.
+    PadAxis {
+        axis: crate::pad_registry::PadAxis,
+        level: f64,
+    },
+    /// T45: gamepad Start — the Esc-menu transition (app-side, same table
+    /// as keyboard Escape).
+    PadMenu,
     /// q/ESC: leave the event loop.
     Quit,
     /// Everything the orbit/fly camera consumes, verbatim.
@@ -148,6 +175,18 @@ pub fn classify(ev: &Event) -> Option<Effect> {
         },
         Event::MouseDelta { dx, dy } => Effect::Camera(camera::InputEvent::MouseDelta { dx, dy }),
         Event::Scroll(amount) => Effect::Camera(camera::InputEvent::Scroll(amount)),
+        // T45: pad axes/buttons arrive pre-mapped and pre-curved (see
+        // `crate::pad_registry`); button effects are the SAME Effect
+        // values as their keyboard twins (parity asserted in
+        // tests/gamepad.rs).
+        Event::PadAxis { axis, level } => Effect::PadAxis { axis, level },
+        Event::PadButton(b) => match b {
+            crate::pad_registry::PadButton::ApCycle => Effect::ApCycle,
+            crate::pad_registry::PadButton::Cutoff => Effect::Cutoff,
+            crate::pad_registry::PadButton::Prograde => Effect::Attitude(Attitude::Prograde),
+            crate::pad_registry::PadButton::Brake => Effect::BrakeToggle,
+        },
+        Event::PadMenu => Effect::PadMenu,
     })
 }
 
@@ -172,6 +211,14 @@ pub enum Command {
     DockDebug,
     /// Undock the focused vessel (T44, U).
     Undock,
+    /// T45: apply one mapped gamepad axis level (RCS roll/pitch/yaw bits
+    /// or a signed throttle ramp rate — see [`Effect::PadAxis`]).
+    PadAxis {
+        axis: crate::pad_registry::PadAxis,
+        level: f64,
+    },
+    /// T45: gamepad Start — toggle the Esc menu (app-side).
+    PadMenu,
     /// Exit the event loop.
     Quit,
 }
@@ -220,6 +267,8 @@ impl Controls {
             Some(Effect::Save) => Command::Save,
             Some(Effect::DockDebug) => Command::DockDebug,
             Some(Effect::Undock) => Command::Undock,
+            Some(Effect::PadAxis { axis, level }) => Command::PadAxis { axis, level },
+            Some(Effect::PadMenu) => Command::PadMenu,
             Some(Effect::Quit) => Command::Quit,
         }
     }

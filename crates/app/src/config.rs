@@ -38,6 +38,12 @@ pub struct Config {
     /// T36 graphics: swapchain present mode (applied at renderer creation;
     /// the settings page labels it "takes effect after restart").
     pub present: PresentChoice,
+    /// T45 (issue #1): raw pad deflections with |value| <= this read as 0
+    /// (validated 0..1; see `pad_registry::axis_level`).
+    pub gamepad_deadzone: f64,
+    /// T45: response-curve exponent, 1.0 = linear, >1 sharper near centre
+    /// (validated > 0; see `pad_registry::axis_level`).
+    pub gamepad_sensitivity: f64,
 }
 
 impl Default for Config {
@@ -49,6 +55,8 @@ impl Default for Config {
             resolution: None,
             fullscreen: false,
             present: PresentChoice::default(),
+            gamepad_deadzone: 0.12,
+            gamepad_sensitivity: 1.0,
         }
     }
 }
@@ -122,6 +130,26 @@ impl Config {
                         _ => return Err(corrupt("present_mode: vsync|immediate|mailbox")),
                     };
                 }
+                "gamepad_deadzone" => {
+                    let f: f64 = v
+                        .trim()
+                        .parse()
+                        .map_err(|_| corrupt("bad gamepad_deadzone"))?;
+                    if !(f.is_finite() && (0.0..1.0).contains(&f)) {
+                        return Err(corrupt("gamepad_deadzone must be in 0..1"));
+                    }
+                    c.gamepad_deadzone = f;
+                }
+                "gamepad_sensitivity" => {
+                    let f: f64 = v
+                        .trim()
+                        .parse()
+                        .map_err(|_| corrupt("bad gamepad_sensitivity"))?;
+                    if !(f.is_finite() && f > 0.0) {
+                        return Err(corrupt("gamepad_sensitivity must be > 0"));
+                    }
+                    c.gamepad_sensitivity = f;
+                }
                 _ => (), // unknown key: ignored on purpose
             }
         }
@@ -147,6 +175,11 @@ impl Config {
                 PresentChoice::Immediate => "immediate",
                 PresentChoice::Mailbox => "mailbox",
             }
+        ));
+        s.push_str(&format!("gamepad_deadzone={}\n", self.gamepad_deadzone));
+        s.push_str(&format!(
+            "gamepad_sensitivity={}\n",
+            self.gamepad_sensitivity
         ));
         s
     }

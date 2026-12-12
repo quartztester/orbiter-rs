@@ -72,6 +72,10 @@ pub struct Hud {
     /// undock events). `None` = line omitted; the app replaces it only on
     /// event transitions, so a steady reject does not spam.
     pub notice: Option<String>,
+    /// T45 (issue #1): active gamepad label (e.g. `"PAD 1"`), painted as a
+    /// `PAD <name>` line in the classic neutral vocabulary. `None` = no
+    /// pad connected (line omitted, pinned lines[0..3] never shift).
+    pub pad: Option<String>,
 }
 
 /// Keybinding help line painted verbatim — must mirror `app::key_action`
@@ -113,6 +117,7 @@ impl Hud {
             ap: None,
             orbit: None,
             notice: None,
+            pad: None,
         }
     }
 
@@ -171,6 +176,10 @@ impl Hud {
         // appended last so the pinned lines[0..3] keep their indices.
         if let Some(n) = &self.notice {
             v.push(n.clone());
+        }
+        // T45: active gamepad tag, appended after the pinned lines.
+        if let Some(p) = &self.pad {
+            v.push(p.clone());
         }
         v.push(KEY_HELP.to_string());
         v

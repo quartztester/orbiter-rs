@@ -9,6 +9,8 @@
 //!   surface renderer, scenario render loop, egui HUD overlay.
 //! - [`controls`]: T20 flight controls (`Controls` -> `KeyAction` effects),
 //!   pure, headless-testable (tests/controls.rs).
+//! - [`pad_registry`]: T45 gamepad detection + analog mapping (pure,
+//!   generic over the device id, headless-testable (tests/gamepad.rs)).
 //! The binary (`main.rs`) adds the no-display probe (exit(2) before any
 //! window call) around [`app::run`].
 
@@ -18,3 +20,4 @@ pub mod config;
 pub mod controls;
 pub mod hud;
 pub mod menu;
+pub mod pad_registry;
