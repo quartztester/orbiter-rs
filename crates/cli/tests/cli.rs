@@ -650,3 +650,79 @@ fn lua_run_fixture_ok() {
     assert_eq!(code, 1);
     assert!(stderr.starts_with("error:"), "stderr: {stderr}");
 }
+
+/// T60 (issue #17): `tle-to-scn` end-to-end. Real CelesTrak ISS TLE
+/// (fetched 2026-12-12 from
+/// https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE,
+/// checksums independently verified — see crates/cli/src/tle.rs fixtures).
+const ISS_TLE: &str = "ISS (ZARYA)\n\
+    1 25544U 98067A   26345.90453227  .00007782  00000+0  14493-3 0  9999\n\
+    2 25544  51.6308 140.5419 0007170 119.4032 240.7674 15.49842334599303\n";
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("orbiter_rs_tle_{name}_{}.tmp", std::process::id()))
+}
+
+#[test]
+fn tle_to_scn_round_trips_through_parser_and_bridge() {
+    let tle = tmp("in.tle");
+    std::fs::write(&tle, ISS_TLE).unwrap();
+    let scn_path = tmp("out.scn");
+    let (code, stdout, stderr) = run(&[
+        "tle-to-scn",
+        tle.to_str().unwrap(),
+        "--name",
+        "ISS",
+        "--out",
+        scn_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(stdout.contains("ELEMENTS"), "no ELEMENTS line:\n{stdout}");
+    // The written scenario reloads through the real scn parser…
+    let sc = scn::parse_file(scn_path.to_str().unwrap()).expect("emitted scn must parse");
+    let v = sc.vessels.iter().find(|v| v.name == "ISS").unwrap();
+    let el = v.elements.expect("ELEMENTS modelled");
+    // …and the Kepler readback matches the TLE mean elements (1e-9 class):
+    let k = el.to_kepler();
+    let n = 15.49842334_f64 * std::f64::consts::TAU / 86400.0;
+    let a_ref = (3.986004418e14_f64 / (n * n)).cbrt();
+    assert!((k.a - a_ref).abs() / a_ref < 1e-9, "a {} vs {a_ref}", k.a);
+    assert!((k.e - 0.0007170).abs() < 1e-9);
+    assert!((k.i - 51.6308f64.to_radians()).abs() < 1e-9);
+    assert!((k.omega_asc - 140.5419f64.to_radians()).abs() < 1e-9);
+    assert!((k.arg_peri - 119.4032f64.to_radians()).abs() < 1e-9);
+    let two_pi = std::f64::consts::TAU;
+    let dm = (k.mean_anom - 240.7674f64.to_radians()).rem_euclid(two_pi);
+    assert!(dm.min(two_pi - dm) < 1e-9, "M: {dm}");
+    // …and the bridge places the vessel at epoch on a physical LEO radius.
+    let mjd = sc.environment.date.unwrap();
+    let states = physics::bridge::initial_states(&sc, &planetary::sol(), &mjd);
+    let (_, st) = states
+        .iter()
+        .find(|(n, _)| n == "ISS")
+        .expect("bridge must place ISS");
+    let r = st.pos.norm();
+    assert!((r - a_ref).abs() / a_ref < 1e-3, "|r| {r} vs a {a_ref}");
+    let _ = std::fs::remove_file(tle);
+    let _ = std::fs::remove_file(scn_path);
+}
+
+#[test]
+fn tle_to_scn_rejects_bad_checksum_and_verify_flag_passes() {
+    let good = tmp("good.tle");
+    std::fs::write(&good, ISS_TLE).unwrap();
+    let (code, stdout, _stderr) = run(&["tle-to-scn", good.to_str().unwrap(), "--verify-checksum"]);
+    assert_eq!(code, 0, "verify on clean TLE must pass: {stdout} {_stderr}");
+    assert!(stdout.contains("25544"));
+    // flip one digit (checksum stays) -> MOD-10 mismatch -> reject, line report
+    let bad = tmp("bad.tle");
+    std::fs::write(&bad, ISS_TLE.replace("240.7674", "240.7675")).unwrap();
+    let (code, _stdout, stderr) = run(&["tle-to-scn", bad.to_str().unwrap()]);
+    assert_eq!(code, 1, "corrupted TLE must fail");
+    assert!(
+        stderr.contains("line 2") && stderr.contains("checksum"),
+        "stderr: {stderr}"
+    );
+    let _ = std::fs::remove_file(good);
+    let _ = std::fs::remove_file(bad);
+}

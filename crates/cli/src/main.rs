@@ -12,6 +12,8 @@
 //!   — offscreen lit+textured PNG of one mesh (T8).
 //! - `help`   — usage.
 
+mod tle;
+
 use obcore::{BodyState, Vec3};
 use physics::{bridge, clock::SimTime, newton};
 use planetary::{sol, Body};
@@ -39,6 +41,7 @@ fn main() {
         Some("agc-sim") => cmd_agc_sim(&args[1..]),
         Some("agc-yaagc") => cmd_agc_yaagc(&args[1..]),
         Some("lua-run") => cmd_lua_run(&args[1..]),
+        Some("tle-to-scn") => cmd_tle_to_scn(&args[1..]),
         Some("help") | Some("-h") | Some("--help") => {
             usage();
             0
@@ -91,6 +94,10 @@ fn usage() {
          \x20 lua-run  <file.lua> [--ticks N] [--dt S]\n\
          \x20                                             T26 scenario Lua host: run setup, step sim\n\
          \x20                                             N frames of dt s, print obiter.log lines\n\
+         \x20 tle-to-scn <file.tle> [--name NAME] [--out FILE.scn] [--verify-checksum]\n\
+         \x20                                             T60 (issue #17): TLE -> scn ELEMENTS vessel block\n\
+         \x20                                             (mean elements, no SGP4 — see src/tle.rs docs;\n\
+         \x20                                             --verify-checksum: validate + report only)\n\
          \x20 help                                        this text"
     );
 }
@@ -103,6 +110,91 @@ fn load(path: &str) -> Result<Scenario, ()> {
             Err(())
         }
     }
+}
+
+/// T60 (issue #17): TLE file → scn `ELEMENTS` vessel block (mean-elements
+/// stand-in, no SGP4 — accuracy limits documented in `tle` module docs).
+/// Prints the block on stdout; `--out` also writes a full minimal scenario
+/// (ENVIRONMENT at the element epoch + FOCUS + vessel). Checksums are
+/// always verified; `--verify-checksum` stops after validation with a
+/// report. Flags match the hand-rolled style of the other subcommands.
+fn cmd_tle_to_scn(args: &[String]) -> i32 {
+    let mut path = None;
+    let mut name = None;
+    let mut out = None;
+    let mut verify_only = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--name" | "--out" if i + 1 < args.len() => {
+                let slot = if args[i] == "--name" {
+                    &mut name
+                } else {
+                    &mut out
+                };
+                *slot = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--verify-checksum" => {
+                verify_only = true;
+                i += 1;
+            }
+            a if a.starts_with("--") => {
+                eprintln!("error: unknown flag '{a}'");
+                return 1;
+            }
+            a => {
+                if path.is_some() {
+                    eprintln!("error: unexpected argument '{a}'");
+                    return 1;
+                }
+                path = Some(a.to_string());
+                i += 1;
+            }
+        }
+    }
+    let Some(path) = path else {
+        eprintln!("error: tle-to-scn needs a TLE file path");
+        return 1;
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: cannot read {path}: {e}");
+            return 1;
+        }
+    };
+    let t = match tle::parse_tle(&text) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    if verify_only {
+        println!(
+            "OK: catalog {} ({}) epoch {} DOY {:.8} — all line checksums valid (MOD-10)",
+            t.catalog_number, t.classification, t.epoch_year, t.epoch_day
+        );
+        return 0;
+    }
+    let name = name.unwrap_or_else(|| t.default_name());
+    let block = t.to_scn_block(&name);
+    if let Some(out) = &out {
+        let scn_text = format!(
+            "BEGIN_DESC\nTLE import (issue #17): {}\nEND_DESC\nBEGIN_ENVIRONMENT\n  System Sol\n  Date MJD {:.12}\nEND_ENVIRONMENT\nBEGIN_FOCUS\n  Ship {name}\nEND_FOCUS\n{}",
+            t.title.as_deref().unwrap_or(&name),
+            t.epoch_mjd().0,
+            block,
+        );
+        if let Err(e) = std::fs::write(out, &scn_text) {
+            eprintln!("error: cannot write {out}: {e}");
+            return 1;
+        }
+        eprintln!("wrote {out}");
+    }
+    print!("{block}");
+    0
 }
 
 fn cmd_info(args: &[String]) -> i32 {
