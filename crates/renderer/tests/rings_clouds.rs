@@ -437,6 +437,9 @@ fn rings_and_clouds() {
     let mut scene = SolarSystemScene::new(&r, &vendored_textures).expect("textures load");
     scene.show_rings = false;
     scene.show_clouds = false;
+    // T49: same pattern — the pre-T49 fixture never had the night blend, so
+    // the golden scene pins it off (the blend itself is gated in t49_night).
+    scene.show_night = false;
     let sc = scn::parse_file(fixture("upstream_iss.scn")).expect("fixture parses");
     let mjd = sc.environment.date.unwrap_or(mjd);
     let vessels = sc.vessels;

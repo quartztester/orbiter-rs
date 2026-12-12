@@ -21,6 +21,10 @@ struct MeshUniform {
 @group(1) @binding(0) var<uniform> mesh: MeshUniform;
 @group(1) @binding(1) var albedo_tex: texture_2d<f32>;
 @group(1) @binding(2) var albedo_samp: sampler;
+// T49 (issue #9): optional night map, same uv as albedo. Draws without a
+// night sidecar bind a 1x1 BLACK fallback and mesh.lit.y = 0, which pins
+// band = 0 and keeps every pixel bit-identical to the pre-T49 path.
+@group(1) @binding(3) var night_tex: texture_2d<f32>;
 
 struct VsIn {
     @location(0) pos: vec3<f32>,
@@ -55,7 +59,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     // Per-mesh light dir wins when the w flag is set (real per-body sun dir).
     let ldir = select(frame.light_dir.xyz, mesh.light_dir.xyz, mesh.light_dir.w > 0.5);
-    let ndl = max(dot(n, ldir), 0.0);
+    let ndl_raw = dot(n, ldir);
+    let ndl = max(ndl_raw, 0.0);
     let light = frame.ambient.rgb + vec3<f32>(ndl);
-    return vec4<f32>(base.rgb * light, base.a);
+    let day = base.rgb * light;
+    // T49 (issue #9) night v0: crossfade to the emissive night map across
+    // the terminator. Constants (documented, v0 realism):
+    //   NIGHT_BAND = 0.15 — smoothstep half-width in dot(normal, light_dir)
+    //     units (acos 0.15 = 86.4 deg from the subsolar point: band spans
+    //     ~8.6 deg of true anomaly on a sphere; full night below -0.15).
+    //   NIGHT_DIM  = 0.02 — floor added to the night rgb so unlit ocean is
+    //     not pure black (upstream analogue: NightlightBrightness,
+    //     orbiter-ref Src/Orbiter/Config.cpp:664).
+    // mesh.lit.y = 1 when a real night map is bound (else 1x1 black bound
+    // AND band pinned 0): mix(day, night, 0.0) == day exactly in IEEE, so
+    // the byte goldens are untouched. The sample is unconditional (band=0
+    // kills it arithmetically) to keep uniform control flow.
+    let band = mesh.lit.y * (1.0 - smoothstep(-0.15, 0.15, ndl_raw));
+    let night = textureSample(night_tex, albedo_samp, in.uv).rgb + vec3<f32>(0.02);
+    return vec4<f32>(mix(day, night, band), base.a);
 }

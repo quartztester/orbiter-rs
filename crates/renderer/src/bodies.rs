@@ -158,16 +158,19 @@ fn billboard_rot(fwd: Vec3, up: Vec3) -> Mat3 {
 /// planetary maps + sun + starfield load via [`load_rgba`] once each, the
 /// Moon map with them (T17: the Moon got an ephemeris, so the `Moon` item
 /// now draws in [`SolarSystemScene::view_items`] and in the golden tests).
-/// `EarthNight` is uploaded but NOT drawn: no emissive-night-lights pass in
-/// this pipeline yet. T24: `EarthClouds` now draws — see
+/// T24: `EarthClouds` now draws — see
 /// [`SolarSystemScene`] (alpha=luminance baked at load, JPEG ships no alpha).
+/// T49 (issue #9): the night map is no longer a standalone row — `Earth`
+/// carries BOTH [`Self`] day-only and an `EarthNightBlend` set
+/// (earth_nightmap.jpg in `group_night`); the city-lights blend is gated by
+/// [`SolarSystemScene::show_night`] (golden scenes set it false, exactly like
+/// `show_rings`/`show_clouds`).
 pub const BODY_TEXTURES: &[(&str, &str)] = &[
     ("Sun", "sun.jpg"),
     ("Mercury", "mercury.jpg"),
     ("Venus", "venus_surface.jpg"),
     ("Earth", "earth_daymap.jpg"),
     ("EarthClouds", "earth_clouds.jpg"),
-    ("EarthNight", "earth_nightmap.jpg"),
     ("Moon", "moon.jpg"),
     ("Mars", "mars.jpg"),
     ("Jupiter", "jupiter.jpg"),
@@ -218,6 +221,10 @@ pub struct SolarSystemScene {
     /// T24: draw the Earth cloud shell item (tests toggle it for clouds-off
     /// frames).
     pub show_clouds: bool,
+    /// T49 (issue #9): draw Earth's night side with the city-lights blend
+    /// (`EarthNightBlend` set, shader terminator band). Golden scenes toggle
+    /// it off like `show_rings`/`show_clouds` to pin pre-T49 bytes.
+    pub show_night: bool,
 }
 
 /// T24 shortcut: `earth_clouds.jpg` is a JPEG, and JPEG carries no alpha
@@ -248,9 +255,23 @@ impl SolarSystemScene {
             if *name == "EarthClouds" {
                 bake_cloud_alpha(&mut img);
             }
+            if *name == "Earth" {
+                // T49: extra composite set — day map slot 0 + night city
+                // lights slot 1 for the SAME uv sphere (group_night drives
+                // the shader terminator blend). Day-only set stays pushed
+                // below for show_night = false (golden frames).
+                let night = load_rgba(asset_dir.join("earth_nightmap.jpg"))?;
+                sets.push(TextureSet {
+                    textures: vec![renderer.upload_image(&img), renderer.upload_image(&night)],
+                    group_texture: vec![Some(0)],
+                    group_night: vec![Some(1)],
+                });
+                names.push("EarthNightBlend");
+            }
             sets.push(TextureSet {
                 textures: vec![renderer.upload_image(&img)],
                 group_texture: vec![Some(0)],
+                group_night: vec![None],
             });
             names.push(*name);
         }
@@ -265,6 +286,7 @@ impl SolarSystemScene {
         let ring_set = TextureSet {
             textures: vec![renderer.upload_image(&ring_img)],
             group_texture: vec![Some(0)],
+            group_night: vec![None],
         };
         Ok(SolarSystemScene {
             sphere,
@@ -275,6 +297,7 @@ impl SolarSystemScene {
             names,
             show_rings: true,
             show_clouds: true,
+            show_night: true,
         })
     }
 
@@ -373,6 +396,13 @@ impl SolarSystemScene {
                 .unwrap_or(Mat3::IDENTITY);
             // REAL sun: per-body light dir, normalize(sun - body) in f64.
             let ldir = (Vec3::ZERO - pos).normalized();
+            // T49: Earth draws the day+night composite set when show_night
+            // (city lights on the night side, shader terminator band v0).
+            let ts = if self.show_night && body.name.eq_ignore_ascii_case("Earth") {
+                self.set("EarthNightBlend").unwrap_or(ts)
+            } else {
+                ts
+            };
             // T25: floored locators draw the billboarded disc (normal =
             // view forward via the hemisphere-cap basis); true-size bodies
             // keep the spinning textured sphere. Lighting/emissive flags

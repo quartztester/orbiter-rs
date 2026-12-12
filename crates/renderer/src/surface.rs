@@ -193,6 +193,7 @@ impl Renderer {
             mesh_bgl: core.mesh_bgl,
             sampler: core.sampler,
             default_texture: core.default_texture,
+            night_fallback: core.night_fallback,
             frame_buffer: core.frame_buffer,
             frame_bind_group: core.frame_bind_group,
             color_texture,

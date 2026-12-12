@@ -312,6 +312,18 @@ impl ClassAssets {
         }
         self.tex_stems.get(stem).and_then(|p| load_rgba(p).ok())
     }
+
+    /// T49 (issue #9): resolve the night sidecar of a day texture name —
+    /// `<stem>_n.<ext>` through the exact same [`Self::resolve_texture`]
+    /// path (exact Textures join, tree-wide base-name index, stem
+    /// extension-swap), so a sidecar is found wherever the day map is.
+    /// `None` when absent: the group then draws with the 1x1 black night
+    /// fallback and stays bit-identical to pre-T49 pixels. The `_n` token
+    /// follows Orbiter core's generic-texture night sidecar (`sprintf
+    /// (fname, "%s_n.dds", name)`, orbiter-ref Src/Orbiter/Base.cpp:250).
+    pub fn resolve_night_for(&self, name: &str) -> Option<RgbaImage> {
+        self.resolve_texture(&crate::texture::night_sidecar_name(name))
+    }
 }
 
 /// Scan one class-config file for (`ClassName`, `Meshname`); returns
@@ -512,7 +524,11 @@ impl VesselModels {
                 };
                 sub.line_groups.clear(); // vessels draw triangle groups only
                 let textures = tex.and_then(|_| {
-                    let set = renderer.bind_textures(&sub, |n| assets.resolve_texture(n));
+                    let set = renderer.bind_textures_with_night(
+                        &sub,
+                        |n| assets.resolve_texture(n),
+                        |n| assets.resolve_night_for(n),
+                    );
                     (!set.textures.is_empty()).then_some(set)
                 });
                 VesselPart {

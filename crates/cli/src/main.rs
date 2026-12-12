@@ -1158,6 +1158,7 @@ fn cmd_render_msh(args: &[String]) -> i32 {
                 let mut set = renderer::TextureSet {
                     textures: Vec::new(),
                     group_texture: vec![None; mesh.groups.len()],
+                    group_night: Vec::new(),
                 };
                 set.textures.push(r.upload_image(&img));
                 for g in &mut set.group_texture {

@@ -159,6 +159,7 @@ fn textured_sphere_luminance_differs() {
     let mut set = TextureSet {
         textures: Vec::new(),
         group_texture: Vec::new(),
+        group_night: Vec::new(),
     };
     set.textures
         .push(r0.upload_image(&load_rgba(STRIPES).expect("decode")));

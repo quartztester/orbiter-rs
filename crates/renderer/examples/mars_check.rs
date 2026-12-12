@@ -19,6 +19,7 @@ fn main() {
     let set = TextureSet {
         textures: vec![gpu_tex],
         group_texture: vec![Some(0)],
+        group_night: vec![None],
     };
     let gpu = r.upload_mesh(&uv_sphere(48, 96));
     let img = r.render_items(

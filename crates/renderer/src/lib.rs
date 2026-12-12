@@ -37,7 +37,7 @@ pub use scenery::{
     ksc_scenery, scenery_items, PlacedScenery, SceneryEntry, SceneryModels, SceneryPart,
     KSC_MANIFEST, LC39A_ANCHOR,
 };
-pub use texture::{load_rgba, GpuTexture, RgbaImage, TextureSet};
+pub use texture::{load_rgba, night_sidecar_name, GpuTexture, RgbaImage, TextureSet};
 
 use camera::{perspective, Mat4};
 use obcore::{Mat3, Vec3};
@@ -207,6 +207,9 @@ pub struct Renderer {
     pub(crate) mesh_bgl: wgpu::BindGroupLayout,
     pub(crate) sampler: wgpu::Sampler,
     pub(crate) default_texture: GpuTexture,
+    /// T49: 1x1 black bound at binding 3 whenever a group has no night
+    /// sidecar (wgpu has no null bindings); band=0 makes it never visible.
+    pub(crate) night_fallback: GpuTexture,
     pub(crate) frame_buffer: wgpu::Buffer,
     pub(crate) frame_bind_group: wgpu::BindGroup,
     pub(crate) color_texture: wgpu::Texture,
@@ -292,6 +295,7 @@ impl Renderer {
             mesh_bgl: core.mesh_bgl,
             sampler: core.sampler,
             default_texture: core.default_texture,
+            night_fallback: core.night_fallback,
             frame_buffer: core.frame_buffer,
             frame_bind_group: core.frame_bind_group,
             color_texture,
@@ -579,9 +583,6 @@ impl Renderer {
             [0.0; 4]
         };
         m.extend_from_slice(&ld);
-        m.extend_from_slice(&[item.lit as u8 as f32, 0.0, 0.0, 0.0]);
-        let bytes: Vec<u8> = m.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let uniform = self.make_buffer("mesh uniform", &bytes, wgpu::BufferUsages::UNIFORM);
         pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
         pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         for (gi, &(start, len)) in mesh.group_ranges.iter().enumerate() {
@@ -595,6 +596,27 @@ impl Renderer {
                 },
                 None => &self.default_texture,
             };
+            // T49: night sidecar when the group has one; otherwise the 1x1
+            // black fallback AND lit.y = 0 (band pinned to 0 in the shader).
+            let night_i = item
+                .textures
+                .and_then(|ts| ts.group_night.get(gi).copied().flatten());
+            let night_tex = match (item.textures, night_i) {
+                (Some(ts), Some(i)) => &ts.textures[i],
+                _ => &self.night_fallback,
+            };
+            // Uniform per group: the night flag must match the texture bound
+            // for THIS group (model/albedo/light prefix is group-invariant).
+            let mut mu = m.clone();
+            // x = lit flag; y = T49 night-map bound flag (see shader.wgsl band).
+            mu.extend_from_slice(&[
+                item.lit as u8 as f32,
+                night_i.is_some() as u8 as f32,
+                0.0,
+                0.0,
+            ]);
+            let bytes: Vec<u8> = mu.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let uniform = self.make_buffer("mesh uniform", &bytes, wgpu::BufferUsages::UNIFORM);
             let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("mesh"),
                 layout: &self.mesh_bgl,
@@ -610,6 +632,10 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&night_tex.view),
                     },
                 ],
             });
@@ -693,6 +719,8 @@ pub(crate) struct Core {
     pub(crate) mesh_bgl: wgpu::BindGroupLayout,
     pub(crate) sampler: wgpu::Sampler,
     pub(crate) default_texture: GpuTexture,
+    /// T49: 1x1 black night fallback (see [`Renderer::night_fallback`]).
+    pub(crate) night_fallback: GpuTexture,
     pub(crate) frame_buffer: wgpu::Buffer,
     pub(crate) frame_bind_group: wgpu::BindGroup,
 }
@@ -729,6 +757,17 @@ pub(crate) fn make_core(
                 binding: 2,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            // T49: optional night map (1x1 black fallback when absent).
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
                 count: None,
             },
         ],
@@ -847,11 +886,10 @@ pub(crate) fn make_core(
             resource: frame_buffer.as_entire_binding(),
         }],
     });
-    let default_texture = {
-        let white = [255u8, 255, 255, 255];
+    let solid = |label: &str, px: [u8; 4]| {
         let tex = make_texture(
-            &device,
-            "white",
+            device,
+            label,
             1,
             1,
             wgpu::TextureFormat::Rgba8Unorm,
@@ -864,7 +902,7 @@ pub(crate) fn make_core(
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &white,
+            &px,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: None,
@@ -879,6 +917,10 @@ pub(crate) fn make_core(
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
         GpuTexture { texture: tex, view }
     };
+    let default_texture = solid("white", [255, 255, 255, 255]);
+    // T49: black night fallback — invisible even if a flag mistake let a
+    // band through, and bit-neutral with band pinned to 0 by lit.y = 0.
+    let night_fallback = solid("night-fallback", [0, 0, 0, 255]);
     // `shader`/`layout` are consumed by `pipeline`; not retained.
     let _ = (&shader, &layout);
     Core {
@@ -889,6 +931,7 @@ pub(crate) fn make_core(
         mesh_bgl,
         sampler,
         default_texture,
+        night_fallback,
         frame_buffer,
         frame_bind_group,
     }
