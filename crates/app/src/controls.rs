@@ -58,6 +58,10 @@ pub enum KeyAction {
     /// T44: undock the focus vessel (`U`; upstream default is Ctrl+D,
     /// Keymap.cpp:184 — D is the camera yaw key here, so U).
     UndockFocus,
+    /// T48 (issue #8): toggle exterior light emitters (`L`). Upstream 2024
+    /// core Keymap.cpp has NO light key (DG toggles lights from the VC
+    /// panel, LightSubsys.cpp:435), so L is ours and was free here.
+    LightsToggle,
     Quit,
 }
 
@@ -120,6 +124,8 @@ pub enum Effect {
     DockDebug,
     /// U: undock the focus vessel (T44).
     Undock,
+    /// L: toggle exterior light emitters (T48, issue #8).
+    Lights,
     /// T45: gamepad analog axis, level already deadzone/sensitivity-curved.
     /// Roll/Pitch/Yaw feed the focus vessel's RCS torque bits; Throttle is
     /// a signed per-frame ramp rate the app folds with dt.
@@ -171,6 +177,7 @@ pub fn classify(ev: &Event) -> Option<Effect> {
             KeyAction::Save => Effect::Save,
             KeyAction::DockDebugToggle => Effect::DockDebug,
             KeyAction::UndockFocus => Effect::Undock,
+            KeyAction::LightsToggle => Effect::Lights,
             KeyAction::Quit => Effect::Quit,
         },
         Event::MouseDelta { dx, dy } => Effect::Camera(camera::InputEvent::MouseDelta { dx, dy }),
@@ -211,6 +218,8 @@ pub enum Command {
     DockDebug,
     /// Undock the focused vessel (T44, U).
     Undock,
+    /// Toggle exterior light emitters (T48, issue #8, L).
+    Lights,
     /// T45: apply one mapped gamepad axis level (RCS roll/pitch/yaw bits
     /// or a signed throttle ramp rate — see [`Effect::PadAxis`]).
     PadAxis {
@@ -267,6 +276,7 @@ impl Controls {
             Some(Effect::Save) => Command::Save,
             Some(Effect::DockDebug) => Command::DockDebug,
             Some(Effect::Undock) => Command::Undock,
+            Some(Effect::Lights) => Command::Lights,
             Some(Effect::PadAxis { axis, level }) => Command::PadAxis { axis, level },
             Some(Effect::PadMenu) => Command::PadMenu,
             Some(Effect::Quit) => Command::Quit,

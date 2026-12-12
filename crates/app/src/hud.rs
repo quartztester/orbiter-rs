@@ -81,7 +81,7 @@ pub struct Hud {
 /// Keybinding help line painted verbatim — must mirror `app::key_action`
 /// exactly (T36 rule: never show bindings the code does not implement).
 pub const KEY_HELP: &str = "T/G thr +/- | X cut | P/R/H pro/ret/hold | N ap cycle | B brake \
-                            | U undock | K dock debug | [ ] warp | F focus | F9 save \
+                            | U undock | K dock debug | L lights | [ ] warp | F focus | F9 save \
                             | WASD/arrows cam | wheel zoom \
                             | drag orbit | Esc menu | Q quit";
 

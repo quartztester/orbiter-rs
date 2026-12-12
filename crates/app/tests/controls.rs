@@ -329,3 +329,23 @@ fn ap_and_brake_bindings_classify() {
     assert_eq!(c.throttle, 0.4);
     assert_eq!(c.warp, 8.0);
 }
+
+/// T48 (issue #8): the L exterior-lights binding classifies and folds to
+/// Command::Lights without touching throttle/warp (L was free: upstream
+/// 2024 Keymap.cpp has no light key; DG uses the VC panel switch).
+#[test]
+fn lights_toggle_classifies() {
+    let ev = |k| controls::classify(&Event::Key(k));
+    assert_eq!(ev(KeyAction::LightsToggle), Some(Effect::Lights));
+    assert_eq!(
+        key_action(&code(KeyCode::KeyL)),
+        Some(KeyAction::LightsToggle)
+    );
+    let mut c = Controls {
+        throttle: 0.4,
+        warp: 8.0,
+    };
+    assert_eq!(c.apply(ev(KeyAction::LightsToggle)), Command::Lights);
+    assert_eq!(c.throttle, 0.4);
+    assert_eq!(c.warp, 8.0);
+}

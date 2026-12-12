@@ -198,6 +198,7 @@ pub fn key_action(key: &PhysicalKey) -> Option<KeyAction> {
         // diagnostic intent of upstream PR 743).
         KeyCode::KeyU => KeyAction::UndockFocus,
         KeyCode::KeyK => KeyAction::DockDebugToggle,
+        KeyCode::KeyL => KeyAction::LightsToggle,
         // T27: F9 saves the live sim to a .scn (F1..F8/F10.. unbound)
         KeyCode::F9 => KeyAction::Save,
         // quit: q (T36: Escape is the menu key, handled by the app state
@@ -676,6 +677,13 @@ pub struct Scene {
     /// T44: last emitted capture-reject (HUD one-shot: repaint only when
     /// pair-or-reason changes).
     last_dock_reject: Option<(String, String, physics::RejectReason)>,
+    /// T48 (issue #8): L-toggle — draws exterior light emitters for
+    /// registry classes (`renderer::emitters::VESSEL_LIGHT_MOUNTS`).
+    /// OFF by default, so every pre-T48 frame is byte-identical.
+    lights_on: bool,
+    /// T48: uploaded glow meshes (sphere in `node`, beam cone in `cone`;
+    /// `axis` unused here — the T44 struct fits, reuse over duplication).
+    light_meshes: Option<DebugDockMeshes>,
 }
 
 /// T44: GPU meshes for the docking debug draw (see [`Scene::debug_dock`]).
@@ -913,6 +921,8 @@ pub fn build_scene(
         debug_dock: false,
         debug_meshes: None,
         last_dock_reject: None,
+        lights_on: false,
+        light_meshes: None,
     })
 }
 
@@ -1409,6 +1419,15 @@ impl App {
                 }
             }
             controls::Command::DockDebug => scene.debug_dock = !scene.debug_dock,
+            // T48 (issue #8): L — classic vocabulary state line on the
+            // existing notice slot (persists until the next event).
+            controls::Command::Lights => {
+                scene.lights_on = !scene.lights_on;
+                scene.hud.notice = Some(format!(
+                    "LIGHTS {}",
+                    if scene.lights_on { "ON" } else { "OFF" }
+                ));
+            }
             controls::Command::Undock => {
                 if let Some(i) = focus_sim_index(scene) {
                     let name = scene.sims[i].0.clone();
@@ -1619,6 +1638,57 @@ impl App {
             // to draw (they ride the planet like landed vessels do).
             let placed = renderer::ksc_scenery(&scene.eph, &scene.mjd);
             items.extend(renderer::scenery_items(&scene.scenery, &placed, &view));
+            // T48 (issue #8): light emitters on the EXISTING blend pipeline
+            // (DrawItem.transparent, pinned translucency policy). Scene
+            // emitters (KSC floods/beacon) always draw in v0; vessel
+            // exterior lights only with L on. Never distance/size culled
+            // (renderer::emitters docs); depth-tested normally, so a planet
+            // in front still occludes.
+            if scene.light_meshes.is_none() {
+                scene.light_meshes = Some(DebugDockMeshes {
+                    node: renderer.upload_mesh(&renderer::uv_sphere(8, 12)),
+                    axis: renderer
+                        .upload_mesh(&renderer::dockdebug::cone_mesh(2f64.to_radians(), 10)),
+                    cone: renderer
+                        .upload_mesh(&renderer::dockdebug::cone_mesh(20f64.to_radians(), 12)),
+                });
+            }
+            if let Some(lm) = scene.light_meshes.as_ref() {
+                let em = renderer::emitters::EmitterMeshes {
+                    sphere: &lm.node,
+                    cone: &lm.cone,
+                };
+                let placed_em = renderer::emitters::ksc_emitters(&scene.eph, &scene.mjd);
+                items.extend(renderer::emitters::emitter_items(&em, &placed_em, &view));
+                if scene.lights_on {
+                    let fb = physics::bridge::focus_body(&scene.scenario);
+                    for (nm, sim) in scene.sims.iter() {
+                        let Some(v) = scene.scenario.vessels.iter().find(|x| &x.name == nm) else {
+                            continue;
+                        };
+                        // Bare-name classname defaults to the vessel name
+                        // (upstream Vessel.cpp:89, repo rule).
+                        let class = v.class_name.as_deref().unwrap_or(&v.name);
+                        if renderer::emitters::mounts_for_class(class).is_empty() {
+                            continue;
+                        }
+                        let base = physics::bridge::primary_body(v, fb.as_deref());
+                        let Some(wpos) = renderer::vessel_ecliptic_pos(
+                            &scene.eph,
+                            &scene.mjd,
+                            base,
+                            &sim.state.pos,
+                        ) else {
+                            continue;
+                        };
+                        let obliq = scene.eph.body(base).map(|b| b.obliquity).unwrap_or(0.0);
+                        let rot = obcore::Mat3::rotation_x(obliq) * sim.att().to_mat3();
+                        items.extend(renderer::emitters::vessel_light_items(
+                            &lm.node, class, rot, wpos, true, &view,
+                        ));
+                    }
+                }
+            }
             // T44 (issue #5, K): docking debug draw — hardpoint node,
             // axis pointer and capture cone per undocked port. The
             // collider-free analogue of upstream PR 743's collider debug

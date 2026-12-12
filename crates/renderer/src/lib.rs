@@ -16,6 +16,7 @@
 pub mod bodies;
 pub mod camera;
 pub mod dockdebug;
+pub mod emitters;
 pub mod procedural;
 pub mod rings;
 pub mod scenario;
