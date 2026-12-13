@@ -127,9 +127,75 @@ extern "C" void orbitersdk_addon_set_state(void *v, double mjd,
     static_cast<VESSEL4 *>(v)->clbkSetStateEx(&st);
 }
 
+// T78: grounded scenario-stream feed. The classic host feeds a vessel's
+// scenario block (the lines between `Name:Class` and its `END`, terminators
+// consumed by the host itself) into clbkLoadStateEx through
+// oapiReadScenario_nextline — 2024 Orbiter Vessel.cpp Vessel::Read():
+// LoadStateEx(stream) then SetStateEx(vs). SSV creates its ENTIRE subsystem
+// tree there, on a MISSION= line (Atlantis.cpp:1048). The Rust host passes
+// the block text through this OPTIONAL export (older .so without it: the
+// load step is simply skipped); the shim splits it into a line queue handed
+// to clbkLoadStateEx as FILEHANDLE, consumed by the nextline reader below.
+struct ScnQueue {
+    std::vector<std::string> lines;
+    size_t idx;
+    std::string cur; // nextline's classic "internal buffer, valid until
+                     // next call" — char*& points into this
+};
+
+extern "C" int orbitersdk_addon_load_state(void *v, const char *block)
+{
+    ScnQueue q;
+    q.idx = 0;
+    if (block) {
+        const char *p = block;
+        while (*p) {
+            const char *e = strchr(p, '\n');
+            size_t len = e ? (size_t)(e - p) : strlen(p);
+            while (len && p[len - 1] == '\r')
+                len--; // CRLF scenario files
+            size_t s = 0;
+            while (s < len && isspace((unsigned char)p[s]))
+                s++; // classic trim_string: leading+trailing whitespace
+            while (len > s && isspace((unsigned char)p[len - 1]))
+                len--;
+            if (len > s)
+                q.lines.push_back(std::string(p + s, len - s)); // blanks skipped
+            if (!e)
+                break;
+            p = e + 1;
+        }
+    }
+    VESSELSTATUS2 st;
+    memset(&st, 0, sizeof(st));
+    st.version = 2; // superset record (our Vessel.h), as classic Vessel::Read
+    char note[128];
+    snprintf(note, sizeof(note), "(shim-state) clbkLoadStateEx: %zu scenario lines",
+             q.lines.size());
+    shim_log(note);
+    static_cast<VESSEL4 *>(v)->clbkLoadStateEx((FILEHANDLE)&q, &st);
+    return (int)q.lines.size();
+}
+
 extern "C" void orbitersdk_addon_pre_step(void *v, double simt, double simdt)
 {
     static_cast<VESSEL4 *>(v)->DrivePreStep(simt, simdt);
+}
+
+/* T78 OPTIONAL: classic frames end with clbkPostStep — SSV consumes its
+ * firstStep flag (UpdateMassAndCoG -> SetEmptyMass) exactly there. */
+extern "C" void orbitersdk_addon_post_step(void *v, double simt, double simdt,
+                                          double ast)
+{
+    static_cast<VESSEL4 *>(v)->DrivePostStep(simt, simdt, ast);
+}
+
+/* T78 OPTIONAL: classic spawn tail — Vessel::ModulePostCreation() runs
+ * clbkPostCreation after the scenario Read (LoadStateEx + SetStateEx);
+ * SSV wires subsystem cross-references there (RealizeAll). */
+extern "C" void orbitersdk_addon_post_creation(void *v)
+{
+    static_cast<VESSEL4 *>(v)->DrivePostCreation();
 }
 
 extern "C" int orbitersdk_addon_msg(void *v, int msg, const char *charparam)
@@ -313,11 +379,21 @@ void sscan_state(char *str, AnimState &s)
     warn_once("sscan_state"); // no host scenario stream in v0
 }
 
-extern "C" int oapiReadScenario_nextline(FILEHANDLE scn, char *line)
+// T78: grounded scenario reader — FILEHANDLE is a shim ScnQueue filled by
+// orbitersdk_addon_load_state. Classic contract (2024 Vessel.cpp):
+// line (char*&) is set to an internal buffer valid until the next call,
+// NULL/false at EOF. A NULL handle (live-created vessel, no scenario) is
+// the classic empty-stream case: immediate EOF, no warn.
+extern "C" int oapiReadScenario_nextline(FILEHANDLE scn, char *&line)
 {
-    (void)scn; (void)line;
-    warn_once("oapiReadScenario_nextline"); // no host scenario stream in v0
-    return 0; /* NULL-ish: end of stream */
+    ScnQueue *q = (ScnQueue *)scn;
+    if (!q || q->idx >= q->lines.size()) {
+        line = NULL;
+        return 0; /* end of stream */
+    }
+    q->cur = q->lines[q->idx++];
+    line = &q->cur[0];
+    return 1;
 }
 
 extern "C" void oapiWriteScenario_string(FILEHANDLE scn, const char *label,
@@ -1437,3 +1513,67 @@ void ReplaceStockSound(int, const char *, int)
     warn_once("OrbiterSound:ReplaceStockSound");
 }
 } // extern "C" (T65 free functions)
+
+// ---------------------------------------------------------------------------
+// T78: sscanf_s interpose. SSV's MSVC-era calls carry the secure-CRT
+// per-%s/%[ buffer-size words (buf, 32, buf2, 32, ...). MSVC IGNORES those
+// sizes for %s-family targets — the program's semantics are plain sscanf on
+// the pointer-only list. The old compat macro (`sscanf_s -> sscanf`) kept
+// the size integers in the vararg list, so glibc sscanf consumed the
+// integer 32 as a write target and SIGSEGV'd through address 0x20
+// (LandingSite.cpp:117 at Atlantis spawn). Correct emulation therefore
+// DROPS exactly the size words glibc's own sscanf_s layout places after
+// each %s / %[ / %[] / %c target, then dispatches to __isoc99_vsscanf.
+// The .so exports this symbol, so addon TUs' calls bind here before libc.
+//
+// Pointer-only assumption: orbiter/SSV formats never use %n or float-
+// in-variadic (varargs promote floats; nobody scans %f targets here). A
+// stray non-pointer arg simply behaves as it would on the broken macro —
+// no worse than the platform being emulated.
+// glibc hides this behind stdio2.h fortify gates; name it directly.
+extern "C" int __isoc99_sscanf(const char *s, const char *fmt, ...);
+extern "C" int sscanf_s(const char *s, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    void *args[64];
+    size_t n = 0;
+    for (const char *f = fmt; *f && n < 64; ++f) {
+        if (*f != '%') continue;
+        bool size_arg = false;
+        for (++f; *f && strchr("-+ #0*", *f); ++f) {}
+        while (*f >= '0' && *f <= '9') ++f;          // width
+        if (*f == 'h' || *f == 'l' || *f == 'q' || *f == 'L' || *f == 'z' ||
+            *f == 'j' || *f == 't')
+            ++f;                                       // length modifier
+        if (*f == '[') {                               // scanset
+            ++f;
+            if (*f == '^') ++f;
+            if (*f == ']') ++f;
+            while (*f && *f != ']') ++f;
+            size_arg = true;
+        } else if (*f == 's' || *f == 'c') {
+            size_arg = true;
+        }
+        if (*f == '%') continue;                       // "%%": no argument
+        if (n < 64) args[n++] = va_arg(ap, void *);    // the target pointer
+        if (size_arg) (void)va_arg(ap, size_t);        // MSVC size word: drop
+    }
+    va_end(ap);
+    // Dispatch with the pointer-only list. Arity <= 6 covers every observed
+    // SSV format (max 5 targets seen; cap at 8 with stack spill for margin).
+    switch (n) {
+        case 0: return __isoc99_sscanf(s, fmt);
+        case 1: return __isoc99_sscanf(s, fmt, args[0]);
+        case 2: return __isoc99_sscanf(s, fmt, args[0], args[1]);
+        case 3: return __isoc99_sscanf(s, fmt, args[0], args[1], args[2]);
+        case 4:
+            return __isoc99_sscanf(s, fmt, args[0], args[1], args[2], args[3]);
+        case 5:
+            return __isoc99_sscanf(s, fmt, args[0], args[1], args[2], args[3],
+                                   args[4]);
+        default:
+            return __isoc99_sscanf(s, fmt, args[0], args[1], args[2], args[3],
+                                   args[4], args[5], args[6], args[7]);
+    }
+}

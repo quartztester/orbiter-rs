@@ -59,7 +59,10 @@ void *oapiCreateVesselEx(const char *clsname, const char *name, void *ctx,
 void oapiWriteLog(const char *text);               /* implemented (host log) */
 void oapiWriteLogV(const char *fmt, ...);          /* implemented (host log) */
 void oapiWriteLine(FILEHANDLE scn, const char *line); /* warn-stub */
-int oapiReadScenario_nextline(FILEHANDLE scn, char *line); /* warn-stub -> NULL */
+/* T78 grounded: FILEHANDLE = shim line queue fed by
+ * orbitersdk_addon_load_state; char*& set to internal buffer (classic
+ * 2024 signature), 0/NULL at EOF. NULL handle = empty stream. */
+int oapiReadScenario_nextline(FILEHANDLE scn, char *&line);
 void oapiWriteScenario_string(FILEHANDLE scn, const char *label, const char *val); /* warn-stub */
 void oapiWriteScenario_float(FILEHANDLE scn, const char *label, double val); /* warn-stub */
 unsigned int oapiGetVesselCount(void);             /* warn-stub -> 0 */

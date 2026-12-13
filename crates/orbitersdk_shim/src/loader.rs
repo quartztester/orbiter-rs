@@ -111,7 +111,13 @@ extern "C" fn shim_log(_ctx: *mut std::os::raw::c_void, line: *const c_char) {
     let s = unsafe { CStr::from_ptr(line) }
         .to_string_lossy()
         .into_owned();
-    with_host(|h| h.log.push(s));
+    with_host(|h| h.log.push(s.clone()));
+    // Debug aid: ORBITER_SHIM_LOG_STDERR=1 mirrors lines live, so addon
+    // abort()-on-exception messages (SSV pattern: log FATAL then abort())
+    // are visible before the process dies.
+    if std::env::var_os("ORBITER_SHIM_LOG_STDERR").is_some() {
+        eprintln!("[shim-log] {s}");
+    }
 }
 
 extern "C" fn shim_sim_time(_ctx: *mut std::os::raw::c_void) -> f64 {
@@ -241,6 +247,16 @@ pub struct AddonLib {
     /// `None` on an older `.so` — the vessel just never gets clbkSetStateEx.
     pub set_state:
         Option<extern "C" fn(*mut std::os::raw::c_void, f64, *const f64, *const f64, i32)>,
+    /// T78 OPTIONAL scenario-load drive (`orbitersdk_addon_load_state` ->
+    /// clbkLoadStateEx over a shim line queue): `None` on an older `.so`.
+    pub load_state: Option<extern "C" fn(*mut std::os::raw::c_void, *const c_char) -> i32>,
+    /// T78 OPTIONAL classic frame close (`orbitersdk_addon_post_step` ->
+    /// clbkPostStep; SSV's firstStep mass wiring lives there).
+    pub post_step: Option<extern "C" fn(*mut std::os::raw::c_void, f64, f64, f64)>,
+    /// T78 OPTIONAL classic spawn tail (`orbitersdk_addon_post_creation` ->
+    /// clbkPostCreation; runs after the scenario Read like classic
+    /// Vessel::ModulePostCreation).
+    pub post_creation: Option<extern "C" fn(*mut std::os::raw::c_void)>,
     pub caps: extern "C" fn(*mut std::os::raw::c_void, *mut ShimVesselCaps),
     pub destroy: extern "C" fn(*mut std::os::raw::c_void),
     /// T66 OPTIONAL mesh readback (see abi header): `None` on an older
@@ -383,6 +399,43 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
                     std::mem::transmute::<
                         *mut std::os::raw::c_void,
                         extern "C" fn(*mut std::os::raw::c_void, f64, *const f64, *const f64, i32),
+                    >(p)
+                })
+        },
+        // OPTIONAL (T78): null symbol = no scenario-load drive.
+        load_state: {
+            let name = CString::new("orbitersdk_addon_load_state").unwrap();
+            let p = sym_raw(handle, name.as_ptr());
+            (!p.is_null())
+                // SAFETY group 4 repeat: abi comment freezes the signature.
+                .then(|| unsafe {
+                    std::mem::transmute::<
+                        *mut std::os::raw::c_void,
+                        extern "C" fn(*mut std::os::raw::c_void, *const c_char) -> i32,
+                    >(p)
+                })
+        },
+        post_step: {
+            let name = CString::new("orbitersdk_addon_post_step").unwrap();
+            let p = sym_raw(handle, name.as_ptr());
+            (!p.is_null())
+                // SAFETY group 4 repeat: abi comment freezes the signature.
+                .then(|| unsafe {
+                    std::mem::transmute::<
+                        *mut std::os::raw::c_void,
+                        extern "C" fn(*mut std::os::raw::c_void, f64, f64, f64),
+                    >(p)
+                })
+        },
+        post_creation: {
+            let name = CString::new("orbitersdk_addon_post_creation").unwrap();
+            let p = sym_raw(handle, name.as_ptr());
+            (!p.is_null())
+                // SAFETY group 4 repeat: abi comment freezes the signature.
+                .then(|| unsafe {
+                    std::mem::transmute::<
+                        *mut std::os::raw::c_void,
+                        extern "C" fn(*mut std::os::raw::c_void),
                     >(p)
                 })
         },

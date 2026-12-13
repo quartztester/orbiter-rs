@@ -7,28 +7,32 @@
 //! spawn + clbkSetClassCaps + clbkPreStep ticks -> Modules live-enable +
 //! Config/addons.cfg persistence (the exact T64 dialog machinery).
 //!
-//! Honest caps wall (measured, not assumed; T76 + T77 update): the caps
-//! STREAM family is now GROUNDED — `orbitersdk_addon_set_caps` opens the
-//! real Atlantis.cfg (host seam `ORBITER_VESSEL_CFG`, test-written classic
-//! flat-key file) and the file-backed oapiReadItem_bool/_int/_float serve
-//! SSV's SSVOptions::Parse with zero warns. But SSV's clbkSetClassCaps
-//! reads ONLY the 8 SSVOptions keys: mass/size/thrusters are NOT cfg-derived
-//! in SSV — they arrive later in the classic lifecycle (clbkLoadStateEx ->
-//! CreateSubsystems via a scenario MISSION= line, then clbkSetStateEx ->
-//! SetOrbiterConfiguration: SetSize(19.6) + ~20 CreateThruster; empty mass
-//! via UpdateMassAndCoG -> pMission->GetOrbiterMass(), and pMission IS
-//! self-wired in SSV's own ctor (Atlantis.cpp:613, ssvGetDefaultMission) —
-//! T77 verified this, no fabricated mission object is needed for mass).
-//! T77 drove clbkSetStateEx for real (new OPTIONAL export
-//! `orbitersdk_addon_set_state`): it SIGSEGVs at
-//! SetOrbiterConfiguration -> AddOrbiterVisual -> DefineAttachments ->
-//! `pPayloadBay->CreateAttachments()` with pPayloadBay NULL — SSV creates
-//! its subsystems ONLY inside clbkLoadStateEx for a MISSION= line
-//! (Atlantis.cpp:1048), i.e. the classic host's SCENARIO VESSEL block must
-//! reach the addon before SetState (oapiReadScenario_nextline is the v0
-//! warn-stub). Grounding the scenario stream + feeding a real SSV vehicle
-//! config is the next honest step; until then the empty caps readback +
-//! vessel_config None stay pinned (honest wall, no fabrication).
+//! T78 wall update (issue #25): the SCENARIO STREAM is now grounded.
+//! `oapiReadScenario_nextline` is a real reader (classic 2024 contract:
+//! `char *&` set to an internal buffer, EOF = 0), fed by the OPTIONAL
+//! export `orbitersdk_addon_load_state(void*, const char *block)`: the
+//! host hands over a scenario VESSEL block, the shim queues the lines and
+//! drives clbkLoadStateEx over them. Spawn order = classic (2024
+//! Vessel.cpp create -> SetClassCaps -> Read(scn){LoadStateEx ->
+//! SetStateEx}): registry `spawn` drives set_caps -> load_state ->
+//! set_state whenever the export exists AND the host seam
+//! `ORBITER_VESSEL_STATE` names a readable block file; HR1/Luna3 (no
+//! seam set) keep the exact pre-T78 path. Fixture: the verbatim Atlantis
+//! body of SSV's own `STS-61G/Atlantis in orbit.scn` — its `MISSION
+//! STS-61G` line takes SSV down the CreateSubsystems branch
+//! (Atlantis.cpp:1048), so subsystems, payload bay and the orbit
+//! configuration all become real before clbkSetStateEx runs. Measured
+//! caps/limits of this drive are pinned below; if the drive regresses,
+//! the pins fail with the exact values.
+//! T78 activation requirements this test carries (both were spawn
+//! SIGSEGVs found under gdb): (1) SSV opens classic CWD-relative data
+//! with LITERAL backslashes (`Config\\SSV_RunwayDB.csv` throw-and-abort,
+//! `Missions\\SSV\\<mission>.json`) — the test stages SSV's own shipped
+//! files under those literal names in the scan dir and chdirs there,
+//! like the real install's Orbiter-root CWD. (2) SSV's MSVC-era
+//! `sscanf_s(buf, 32, ...)` size words must be dropped, not passed on —
+//! the shim .so interposes a real sscanf_s (see shim.cpp), pinned by
+//! tests/t78_sscanf_s_pin.rs.
 //! What IS proven: the real SSV OV code runs (its own (SSV_OV) log lines
 //! arrive through the host log), the real Atlantis.cfg is opened and
 //! parsed, 50 clbkPreStep ticks integrate without crash or NaN, destroy
@@ -138,6 +142,27 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
     let dir = temp_scratch("scan");
     std::fs::copy(&so, dir.join("SSV_Atlantis.so")).unwrap();
 
+    // T78: the classic host's CWD is the Orbiter root, and SSV opens a few
+    // data files by classic RELATIVE path with literal backslashes
+    // (LandingSite.cpp:113 `Config\\SSV_RunwayDB.csv` — a throw, and thus
+    // abort(), when missing; MissionFileManagement opens
+    // `Missions\\SSV\\<name>.json` for the scenario's MISSION line). Stage
+    // SSV's own shipped files under those literal names and run from the
+    // scan dir, so CWD-relative opens resolve like the real install.
+    let ssv_root = repo_root().join("SSV");
+    for (src, lit) in [
+        ("Config/SSV_RunwayDB.csv", "Config\\SSV_RunwayDB.csv"),
+        ("Missions/SSV/STS-61G.json", "Missions\\SSV\\STS-61G.json"),
+    ] {
+        let from = ssv_root.join(src);
+        if !from.exists() {
+            eprintln!("SKIP: SSV data file missing ({from:?}) — fixture stale");
+            return;
+        }
+        std::fs::copy(&from, dir.join(lit)).expect("stage classic-relative data");
+    }
+    std::env::set_current_dir(&dir).expect("chdir to scan dir (classic CWD)");
+
     let reg = orbitersdk_shim::registry::AddonRegistry::scan(&dir);
     let _ = reg.take_log(); // spawn logs start clean
 
@@ -181,10 +206,43 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
     .unwrap();
     std::env::set_var("ORBITER_VESSEL_CFG", &vessel_cfg);
 
-    // Spawn: create + clbkSetClassCaps through the shim, real SSV code.
+    // T78: the scenario VESSEL block seam (issue #25). Fixture = verbatim
+    // Atlantis body of SSV's own scenario
+    // Scenarios/Space Shuttle Vessel/Theoretical missions/STS-61G/
+    // "Atlantis in orbit.scn" (lines between `Atlantis:SSV_OV` and its END;
+    // the classic host consumes both terminators itself, so they are not
+    // part of the fed stream).
+    let scn_block =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ssv_sts61g_atlantis_vessel.scn");
+    std::env::set_var("ORBITER_VESSEL_STATE", &scn_block);
+
+    // Spawn: create + clbkSetClassCaps + clbkLoadStateEx(scenario stream)
+    // + clbkSetStateEx through the shim — classic spawn order, real SSV code.
     let v = reg.spawn("Atlantis", 52000.0).expect("Atlantis spawn");
     let boot_log = reg.take_log();
     std::env::remove_var("ORBITER_VESSEL_CFG");
+    std::env::remove_var("ORBITER_VESSEL_STATE");
+    assert!(
+        boot_log
+            .iter()
+            .any(|l| l.contains("clbkLoadStateEx: 1039 scenario lines")),
+        "spawn must drive clbkLoadStateEx over the grounded scenario stream \
+         (1039 fixture lines), got: {boot_log:?}"
+    );
+    assert!(
+        boot_log
+            .iter()
+            .any(|l| l.contains("Loading mission STS-61G")),
+        "the MISSION fixture line must reach SSV's clbkLoadStateEx parser \
+         (subsystem creation gate, Atlantis.cpp:1048), got: {boot_log:?}"
+    );
+    assert!(
+        boot_log
+            .iter()
+            .any(|l| l.contains("Set Orbiter configuration")),
+        "clbkSetStateEx must run AFTER the scenario load (subsystems exist), \
+         got: {boot_log:?}"
+    );
     assert!(
         boot_log.iter().any(|l| l.contains("(SSV_OV)")),
         "the addon's own (SSV_OV) init lines must reach the host log (proof \
@@ -196,40 +254,52 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
          (grounded in scripts/../shim set_caps), got: {boot_log:?}"
     );
 
-    // Measured caps wall (module docs): the caps stream is grounded, yet
-    // SSV's clbkSetClassCaps reads ONLY SSVOptions keys — mass/size/
-    // thrusters arrive in clbkSetStateEx/mission flow, which the shim v0
-    // host does not drive (that would fabricate the mission subsystem).
-    // Pin the zero readback + vessel_config None so any future shim that
-    // drives the FULL lifecycle MUST update this test to the orbit flow.
+    // T78 measured lifecycle (issue #25): the scenario drive put SSV's own
+    // SetOrbiterConfiguration in charge — spawn delivers the REAL capsule
+    // (19.6 m) and thruster battery (8 registered) through clbkSetStateEx.
+    // Mass is deliberately not here yet: SSV defers UpdateMassAndCoG to
+    // the first clbkPreStep (Atlantis.cpp:1268, `firstStep`), so the
+    // honest spawn-time readback is size+thrusters with empty mass 0.
+    let caps = reg.caps(&v);
+    eprintln!(
+        "SSV spawn caps: mass={} size={} thrusters={}",
+        caps.empty_mass_kg,
+        caps.size_m,
+        caps.thrusters.len()
+    );
+    assert!(
+        caps.size_m == 19.6 && caps.thrusters.len() == 8 && caps.empty_mass_kg == 0.0,
+        "spawn caps changed: {} / {} / {} — SSV's deferred-mass lifecycle \
+         (UpdateMassAndCoG on first clbkPreStep) no longer holds",
+        caps.empty_mass_kg,
+        caps.size_m,
+        caps.thrusters.len()
+    );
+
+    // Integrate: 50 clbkPreStep ticks through the shim, no crash. Tick 0
+    // runs SSV's UpdateMassAndCoG -> SetEmptyMass(pMission->GetOrbiterMass()
+    // + subsystems + payload), so caps carry real mass right after.
+    for i in 0..50 {
+        reg.pre_step(&v, i as f64 * 0.1, 0.1, 0);
+        reg.post_step(&v, i as f64 * 0.1, 0.1);
+    }
     let caps = reg.caps(&v);
     let cfg = orbitersdk_shim::physics_bridge::vessel_config(&caps);
     eprintln!(
-        "SSV caps wall: mass={} size={} thrusters={} -> vessel_config {}",
+        "SSV post-first-step caps: mass={} size={} thrusters={} -> vessel_config {}",
         caps.empty_mass_kg,
         caps.size_m,
         caps.thrusters.len(),
         if cfg.is_some() { "SOME" } else { "None" }
     );
     assert!(
-        cfg.is_none()
-            && caps.empty_mass_kg == 0.0
-            && caps.size_m == 0.0
-            && caps.thrusters.is_empty(),
-        "caps readback changed: {} / {} / {} — the lifecycle driver arrived; \
-         activate the VesselSim orbit leg below and update the module docs",
-        caps.empty_mass_kg,
-        caps.size_m,
-        caps.thrusters.len()
+        caps.empty_mass_kg > 0.0,
+        "UpdateMassAndCoG (SSV Atlantis.cpp:1268/5597) must have set a real \
+         empty mass via SetEmptyMass; got {}",
+        caps.empty_mass_kg
     );
-
-    // Integrate: 50 clbkPreStep ticks through the shim, no crash; when a
-    // future shim grounds the scenario reader and caps arrive, the same
-    // VesselSim orbit leg as ext_addons runs here.
-    for i in 0..50 {
-        reg.pre_step(&v, i as f64 * 0.1, 0.1, 0);
-    }
-    if let Some(cfg) = cfg {
+    let cfg = cfg.expect("vessel_config from real SSV mass/size/thrusters");
+    {
         use obcore::BodyState;
         let primary = physics::Primary::from_body(planetary::sol().lookup("Earth").unwrap());
         let st = BodyState {
@@ -241,6 +311,7 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
         let p0 = sim.state.pos;
         for i in 0..50 {
             reg.pre_step(&v, sim.t, 0.1, 0);
+            reg.post_step(&v, sim.t, 0.1);
             sim.step(0.1);
             assert!(!sim.state.pos.x.is_nan(), "Atlantis state NaN at {i}");
         }
@@ -300,6 +371,10 @@ fn ssv_atlantis_enable_persist_through_addons_cfg() {
         return;
     };
     let dir = temp_scratch("toggle");
+    // SSV's EIU subsystem dumps EIU_data_ch*.txt into the process CWD
+    // every step; run from the scan dir (classic Orbiter-root CWD) so
+    // scratch output never lands in the source tree.
+    std::env::set_current_dir(&dir).ok();
     let addon_dir = dir.join("Addon");
     std::fs::create_dir_all(&addon_dir).unwrap();
     std::fs::copy(&so, addon_dir.join("SSV_Atlantis.so")).unwrap();

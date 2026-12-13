@@ -13,6 +13,7 @@
 #ifndef ORBITERSDK_SHIM_WINDOWS_H
 #define ORBITERSDK_SHIM_WINDOWS_H
 
+#include <stdlib.h>
 #include <time.h>
 
 typedef unsigned int DWORD;
@@ -48,9 +49,43 @@ typedef void *HTEXTURE;
 #define APIENTRY
 #define _R(left, top, right, bottom) (RECT{left, top, right, bottom})
 #define RGB(r, g, b) ((COLORREF)(((r) & 0xFF) | (((g) & 0xFF) << 8) | (((b) & 0xFF) << 16)))
-static inline HBRUSH CreateSolidBrush(COLORREF c) { (void)c; return 0; }
+/* T78: GDI object identity. SSV panel code treats a NULL GDI handle as a
+ * fatal error (MDU.cpp:1419 `throw "CreateSolidBrush() failed"`), and the
+ * classic Windows host always returns a valid handle. Hand out tagged
+ * allocations so create/select/delete lifecycles run honestly; the DC
+ * still rasterises nothing — drawing fns remain no-ops. (inline ⇒ one
+ * shared stock table across TUs.) */
+#define OSDK_GDI_TAG ((unsigned long)0x4F53444Bu) /* 'KDSO' */
+static inline void *osdk_gdi_new(void) {
+    unsigned long *p = (unsigned long *)malloc(16);
+    if (p) *p = OSDK_GDI_TAG;
+    return p;
+}
+static inline int osdk_gdi_free(void *o) {
+    unsigned long *p = (unsigned long *)o;
+    if (p && *p == OSDK_GDI_TAG) { *p = 0; free(p); return 1; }
+    return 0; /* foreign/stock pointer: report ok without freeing */
+}
+/* Stock GDI objects: process-lifetime singletons, valid handles (SSV
+ * SelectObject's them; must never be free()d — distinct tag). */
+#define OSDK_GDI_STOCK ((unsigned long)0x53544B4Eu) /* 'NKTS' */
+static inline void **osdk_gdi_stock_table(void) {
+    static void *tbl[64];
+    return tbl;
+}
+static inline HGDIOBJ GetStockObject(int i) {
+    void **tbl = osdk_gdi_stock_table();
+    if (i < 0 || i >= 64) return 0;
+    if (!tbl[i]) {
+        unsigned long *p = (unsigned long *)malloc(16);
+        if (p) *p = OSDK_GDI_STOCK;
+        tbl[i] = p;
+    }
+    return (HGDIOBJ)tbl[i];
+}
+static inline HBRUSH CreateSolidBrush(COLORREF c) { (void)c; return (HBRUSH)osdk_gdi_new(); }
 static inline HGDIOBJ SelectObject(HDC dc, HGDIOBJ o) { (void)dc; return o; }
-static inline BOOL DeleteObject(HGDIOBJ o) { (void)o; return 1; }
+static inline BOOL DeleteObject(HGDIOBJ o) { return (BOOL)osdk_gdi_free(o); }
 static inline int FillRect(HDC dc, const RECT *r, HBRUSH b) { (void)dc; (void)r; (void)b; return 0; }
 static inline BOOL MoveToEx(HDC dc, int x, int y, POINT *p) { (void)dc; (void)x; (void)y; (void)p; return 1; }
 static inline BOOL LineTo(HDC dc, int x, int y) { (void)dc; (void)x; (void)y; return 1; }
@@ -83,12 +118,13 @@ static inline BOOL LineTo(HDC dc, int x, int y) { (void)dc; (void)x; (void)y; re
 #define BLACK_PEN 7
 #define BLACK_BRUSH 3
 #define SRCCOPY 0x00CC0020
-static inline HPEN CreatePen(int style, int width, COLORREF c) { (void)style; (void)width; (void)c; return 0; }
+static inline HPEN CreatePen(int style, int width, COLORREF c) { (void)style; (void)width; (void)c; return (HPEN)osdk_gdi_new(); }
 static inline HFONT CreateFont(int h, int w = 0, int esc = 0, int ori = 0, int weight = FW_DONTCARE,
                                BOOL italic = 0, BOOL und = 0, BOOL strike = 0, UINT cs = 0,
                                UINT op = 0, UINT cp = 0, UINT q = 0, UINT pf = 0, const char *face = 0) {
     (void)h; (void)w; (void)esc; (void)ori; (void)weight; (void)italic; (void)und;
-    (void)strike; (void)cs; (void)op; (void)cp; (void)q; (void)pf; (void)face; return 0;
+    (void)strike; (void)cs; (void)op; (void)cp; (void)q; (void)pf; (void)face;
+    return (HFONT)osdk_gdi_new();
 }
 static inline int TextOut(HDC dc, int x, int y, const char *s, int n) { (void)dc; (void)x; (void)y; (void)s; (void)n; return 0; }
 static inline int Rectangle(HDC dc, int x1, int y1, int x2, int y2) { (void)dc; (void)x1; (void)y1; (void)x2; (void)y2; return 0; }
@@ -100,8 +136,7 @@ static inline int BitBlt(HDC d, int x, int y, int w, int h, HDC s, int xs, int y
 static inline int SaveDC(HDC dc) { (void)dc; return 0; }
 static inline BOOL RestoreDC(HDC dc, int n) { (void)dc; (void)n; return 1; }
 static inline int SetBkMode(HDC dc, int m) { (void)dc; (void)m; return 0; }
-static inline HGDIOBJ GetStockObject(int i) { (void)i; return 0; }
-static inline HDC CreateCompatibleDC(HDC dc) { (void)dc; return 0; }
+static inline HDC CreateCompatibleDC(HDC dc) { (void)dc; return (HDC)osdk_gdi_new(); }
 /* T70: remaining GDI bits (Atlantis texture-blit helpers; warn-stub 0) */
 #define HALFTONE 4
 #define COLORONCOLOR 3
@@ -111,19 +146,20 @@ static inline int StretchBlt(HDC d, int x, int y, int w, int h, HDC s,
     (void)d; (void)x; (void)y; (void)w; (void)h; (void)s; (void)xs; (void)ys;
     (void)sw; (void)sh; (void)rop; return 1;
 }
-static inline BOOL DeleteDC(HDC dc) { (void)dc; return 1; }
+static inline BOOL DeleteDC(HDC dc) { return (BOOL)osdk_gdi_free(dc); }
 static inline HBITMAP CreateBitmap(int w, int h, int planes, int bpp,
                                    const void *bits) {
-    (void)w; (void)h; (void)planes; (void)bpp; (void)bits; return 0;
+    (void)w; (void)h; (void)planes; (void)bpp; (void)bits;
+    return (HBITMAP)osdk_gdi_new();
 }
-static inline HBITMAP CreateCompatibleBitmap(HDC dc, int w, int h) { (void)dc; (void)w; (void)h; return 0; }
+static inline HBITMAP CreateCompatibleBitmap(HDC dc, int w, int h) { (void)dc; (void)w; (void)h; return (HBITMAP)osdk_gdi_new(); }
 /* T71: GDI resource-load calls (Atlantis DEU bitmap bootstrap); no GUI in
  * the shim host — every one returns NULL/0, callers only store the handle. */
 #define MAKEINTRESOURCE(i) ((const char *)(size_t)(i))
 typedef void *HINSTANCE;
 static inline HBITMAP LoadBitmap(HINSTANCE h, const char *id) { (void)h; (void)id; return 0; }
 static inline HDC CreateDC(const char *d, const char *s, const char *o,
-                           void *dm) { (void)d; (void)s; (void)o; (void)dm; return 0; }
+                           void *dm) { (void)d; (void)s; (void)o; (void)dm; return (HDC)osdk_gdi_new(); }
 /* T72: GDI call surface for OV/vc MDU panels (compile-only stubs, same model). */
 typedef float FLOAT;
 static inline COLORREF SetTextColor(HDC dc, COLORREF c) { (void)dc; return c; }
@@ -215,7 +251,8 @@ static inline BOOL EnableWindow(HWND w, BOOL e) { (void)w; (void)e; return 1; }
 static inline DWORD GetLastError(void) { return 0; }
 static inline HPEN ExtCreatePen(int pstyle, int width, const LOGBRUSH *lb,
                                 int nstyle, const DWORD *styledashes) {
-    (void)pstyle; (void)width; (void)lb; (void)nstyle; (void)styledashes; return 0;
+    (void)pstyle; (void)width; (void)lb; (void)nstyle; (void)styledashes;
+    return (HPEN)osdk_gdi_new();
 }
 
 typedef union LARGE_INTEGER {

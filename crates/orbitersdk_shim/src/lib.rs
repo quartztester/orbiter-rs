@@ -63,7 +63,8 @@
 //! | `oapiGetPlanetPeriod`           | warn-stub   | -> 0.0 |
 //! | `oapiGlobalToLocal/LocalToGlobal`| warn-stub  | -> copy (frame rotation needs body state) |
 //! | `oapiEquToLocal`                | warn-stub   | -> zero |
-//! | `oapiWriteLine`, `oapiReadScenario_nextline`, `oapiWriteScenario_*`, `oapiVCTriggerRedrawArea` | warn-stub | no scenario stream / VC canvas in v0 |
+//! | `oapiReadScenario_nextline` | grounded (T78) | shim line queue fed by `orbitersdk_addon_load_state` (classic char*& contract, EOF=0) |
+//! | `oapiWriteLine`, `oapiWriteScenario_*`, `oapiVCTriggerRedrawArea` | warn-stub | no scenario stream / VC canvas in v0 |
 //! | `VESSEL4::GetHandle/GetMass`    | implemented | self / recorded empty mass |
 //! | `VESSEL4::GetThrusterCount/HandleByIndex/Dir/Ref/Level/Max` | implemented | recorded thrusters |
 //! | `VESSEL4::GetThrusterIsp`       | warn-stub   | -> 0.0 (no ISP model) |

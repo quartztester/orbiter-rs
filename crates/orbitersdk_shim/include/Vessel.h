@@ -749,6 +749,8 @@ public:
 
     // ---- shim internals ----
     void DrivePreStep(double simt, double simdt) { clbkPreStep(simt, simdt); }
+    void DrivePostStep(double simt, double simdt, double ast) { clbkPostStep(simt, simdt, ast); }
+    void DrivePostCreation() { clbkPostCreation(); }
     int DriveMsg(int msg, const char *p) { return clbkMsg(msg, p); }
     ShimVesselCaps Caps() const;
     int record_mesh(const char *fname); // T66 (shim.cpp mesh table)

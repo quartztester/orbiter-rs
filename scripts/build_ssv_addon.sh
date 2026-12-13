@@ -36,15 +36,26 @@ bash "$root/scripts/ssv_stage.sh" || exit $?   # exit 2 = no SSV tree
 [ -e "$root/build/meshres/OV" ] || bash "$root/scripts/ssv_gen_meshres.sh" >/dev/null
 [ -d "$ssv" ] || { echo "build_ssv_addon.sh: no staged tree" >&2; exit 2; }
 
-CXXFLAGS=(-std=c++14 -O1 -fPIC -w -fpermissive -DORBITERSDK_MSVC_MINMAX
+# T78: -DNDEBUG matches upstream's shipping configuration — every SSV
+# vcxproj Release config defines NDEBUG (e.g. OBSS/SSV_OBSS_2017.vcxproj:102),
+# so their runtime assert()s (e.g. StandardSwitch::DefineVCAnimations) are
+# stripped in every SSV build that ever shipped. Without it we run a
+# debug-only program no user has.
+CXXFLAGS=(-std=c++14 -O1 -fPIC -w -fpermissive -DNDEBUG -DORBITERSDK_MSVC_MINMAX
           -include "$inc/orbitersdk_compat.h"
           -I "$ssv/SSVlib/include" -I "$ssv/cJSON/inc" -I "$inc"
           -I "$root/build/compat-inc" -I "$root/build/geninc")
 
 mkdir -p "$objdir" "$(dirname "$out")"
 compile() { # <src rel-to-ssv> — cached: rebuild iff src newer than obj
+    # T78: shim compat headers are a compile dep too (nextline char*&
+    # signature change must not silently keep stale cached objects).
     local f="$1" o="$objdir/$(echo "$f" | tr '/' '_').o" mod mod1
-    [ -e "$o" ] && [ "$o" -nt "$ssv/$f" ] && { echo "$o"; return 0; }
+    [ -e "$o" ] && [ "$o" -nt "$ssv/$f" ] \
+        && [ "$o" -nt "$root/crates/orbitersdk_shim/include/Orbitersdk.h" ] \
+        && [ "$o" -nt "$root/crates/orbitersdk_shim/include/windows.h" ] \
+        && [ "$o" -nt "$inc/orbitersdk_compat.h" ] \
+        && { echo "$o"; return 0; }
     mod=$(dirname "$f"); mod1=${mod%%/*}
     "$cxx" "${CXXFLAGS[@]}" -I "$root/build/meshres/$mod" -I "$root/build/meshres/$mod1" -I "$ssv/$mod" \
         -c "$ssv/$f" -o "$o" || { echo "build_ssv_addon.sh: compile FAILED $f" >&2; return 1; }

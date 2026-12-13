@@ -341,14 +341,41 @@ impl AddonRegistry {
         // (function pointers were validated at load); the C++ object's
         // lifetime is governed by the `AddonVessel`/Drop contract.
         (lib.set_caps)(cfg_or(obj, cfg));
+        // T78: classic scenario-load order (2024 Vessel.cpp: create ->
+        // SetClassCaps -> Read(scn) { LoadStateEx(stream) -> SetStateEx(vs) }).
+        // The scenario VESSEL block arrives through host seam
+        // ORBITER_VESSEL_STATE (file path; same test-seam spirit as
+        // ORBITER_VESSEL_CFG). Both drives are OPTIONAL exports: an `.so`
+        // without orbitersdk_addon_load_state, or no seam/unreadable file,
+        // keeps the exact pre-T78 spawn path (HR1/Luna3 byte-identical).
+        if let (Some(load), Some(path)) = (lib.load_state, std::env::var_os("ORBITER_VESSEL_STATE"))
+        {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Ok(block) = std::ffi::CString::new(text) {
+                    load(obj, block.as_ptr());
+                    // Classic Read() ends with SetStateEx(vs): fresh-vessel
+                    // status, pos/vel NULL (scenario RPOS/RVEL lines parsed
+                    // host-side in a later step).
+                    if let Some(setst) = lib.set_state {
+                        setst(obj, sim_mjd, std::ptr::null(), std::ptr::null(), 0);
+                    }
+                    // Classic spawn tail (Vessel::ModulePostCreation,
+                    // Orbiter.cpp:1293 / Psys.cpp:89): clbkPostCreation runs
+                    // once AFTER the scenario Read — SSV resolves subsystem
+                    // cross-references there (RealizeAll, Atlantis.cpp:1198).
+                    if let Some(pc) = lib.post_creation {
+                        pc(obj);
+                    }
+                }
+            }
+        }
         // T77: the classic host delivers the spawn state through
         // clbkSetStateEx AFTER clbkLoadStateEx(scenario block) — and SSV
         // hard-requires that step: its subsystems (pPayloadBay et al.) are
         // created only for a scenario MISSION= line (Atlantis.cpp:1048), so
-        // a SetStateEx drive without a grounded scenario stream SIGSEGVs in
-        // DefineAttachments (measured, gdb). The drive machinery exists
-        // (OPTIONAL export + `AddonRegistry::set_state`); no auto-call until
-        // the scenario-stream family is grounded. Never fabricate it.
+        // a SetStateEx drive WITHOUT the scenario load above SIGSEGVs in
+        // DefineAttachments (measured, gdb). `AddonRegistry::set_state`
+        // remains for explicit drives; never call it before load_state.
         // Host clock for this vessel's world:
         loader::with_host(|h| {
             h.sim_mjd = sim_mjd;
@@ -420,6 +447,16 @@ impl AddonRegistry {
         });
         (self.libs[v.lib_idx].1.pre_step)(v.obj, sim_time, dt);
         loader::with_host(|h| h.throttle_out)
+    }
+
+    /// Classic frame close: `clbkPostStep` when the `.so` exports the
+    /// OPTIONAL drive (T78 — SSV's firstStep mass wiring runs there).
+    /// Absent export = silent no-op, matching classic absent-callbacks.
+    pub fn post_step(&self, v: &AddonVessel, sim_time: f64, dt: f64) {
+        if let Some(f) = self.libs[v.lib_idx].1.post_step {
+            // ast (astronomical sim time) mirrors sim_time in the shim host.
+            f(v.obj, sim_time, dt, sim_time);
+        }
     }
 
     /// Deliver a message (e.g. `MESG_DOCKSTATECHANGE` = 0x0002); returns the

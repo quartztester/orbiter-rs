@@ -26,22 +26,30 @@ static void ssv_stub_warn(const char *sym)
 
 // ---- extern "C" block (Orbitersdk.h T68/T72/T73 classic section) ----
 extern "C" {
+// T78: draw factories return REAL shim objects (identity, no raster —
+// DrawAPI classes are virtual no-ops). SSV abort()s on a NULL tool
+// (MDU.cpp "CreateSolidBrush() failed" pattern), exactly as the classic
+// host always handed out valid handles.
 void *oapiCreatePen(int style, int width, DWORD col, int nstipple, const DWORD *stipple)
 { (void)style; (void)width; (void)col; (void)nstipple; (void)stipple;
-  ssv_stub_warn("oapiCreatePen"); return nullptr; }
+  return new oapi::Pen(); }
 void *oapiCreateBrush(DWORD col, int nstipple, const DWORD *stipple)
 { (void)col; (void)nstipple; (void)stipple;
-  ssv_stub_warn("oapiCreateBrush"); return nullptr; }
+  return new oapi::Brush(); }
 oapi::Font *oapiCreateFont(int height, bool prop, const char *face, int style, int orientation)
 { (void)height; (void)prop; (void)face; (void)style; (void)orientation;
-  ssv_stub_warn("oapiCreateFont"); return nullptr; }
+  return new oapi::Font(); }
 void oapiReleaseFont(oapi::Font *font) { (void)font; ssv_stub_warn("oapiReleaseFont"); }
 void oapiSetHUDMode(int mode) { (void)mode; ssv_stub_warn("oapiSetHUDMode"); }
 void oapiSetHUDIntensity(double intensity) { (void)intensity; ssv_stub_warn("oapiSetHUDIntensity"); }
 void oapiGetMeshGroup(DEVMESHHANDLE hMesh, unsigned int group, void *spec)
 { (void)hMesh; (void)group; (void)spec; ssv_stub_warn("oapiGetMeshGroup"); }
 void *oapiGetSketchpad(SURFHANDLE hSurface)
-{ (void)hSurface; ssv_stub_warn("oapiGetSketchpad"); return nullptr; }
+{ (void)hSurface;
+  // one virtual-noop sketchpad for every surface: identity is all SSV
+  // needs to keep its VC panel paths alive; nothing rasterises.
+  static oapi::Sketchpad *skp = new oapi::Sketchpad();
+  return skp; }
 void oapiWriteScenario_int(FILEHANDLE scn, const char *label, int val)
 { (void)scn; (void)label; (void)val; ssv_stub_warn("oapiWriteScenario_int"); }
 }
@@ -54,7 +62,7 @@ void oapiClearSurface(SURFHANDLE surf, DWORD col) { (void)surf; (void)col; ssv_s
 oapi::Font *oapiCreateFontEx(int height, const char *face, int width, int weight,
                              FontStyle style, float spacing)
 { (void)height; (void)face; (void)width; (void)weight; (void)style; (void)spacing;
-  ssv_stub_warn("oapiCreateFontEx"); return nullptr; }
+  return new oapi::Font(); }
 MESHHANDLE oapiLoadMesh(const char *fname)
 { (void)fname; ssv_stub_warn("oapiLoadMesh"); return nullptr; }
 void oapiDeleteMesh(MESHHANDLE hMesh) { (void)hMesh; ssv_stub_warn("oapiDeleteMesh"); }
@@ -70,9 +78,35 @@ void oapiSetAutoCapture(DOCKHANDLE dock, bool enable)
 { (void)dock; (void)enable; ssv_stub_warn("oapiSetAutoCapture"); }
 
 // ---- XRSound: forward-declared by SSV headers only; no sound backend ----
-class XRSound {
+// SSV dereferences the CreateInstance() result unconditionally
+// (Atlantis.cpp SetupSound), so a NULL return is a crash, not an absent
+// feature. The vendored XRSound.h interface gets a real no-op backend:
+// every call answers "no sound" (IsPresent=false, PlayWav=false) — the
+// same answers a headless classic host's XRSound gives when no device
+// exists. Honest identity, silent output.
+#include <XRSound.h>
+namespace {
+class NoopXRSound : public XRSound {
 public:
-    static XRSound *CreateInstance(VESSEL4 *vessel);
+    bool IsPresent() const override { return false; }
+    float GetVersion() const override { return 0.0f; }
+    bool LoadWav(const int, const char *, const PlaybackType) override { return false; }
+    bool PlayWav(const int, const bool, const float) override { return false; }
+    bool StopWav(const int) override { return false; }
+    bool IsWavPlaying(const int) const override { return false; }
+    bool SetPaused(const int, const bool) override { return false; }
+    bool IsPaused(const int) const override { return false; }
+    bool SetDefaultSoundEnabled(const DefaultSoundID, const bool) override { return false; }
+    bool GetDefaultSoundEnabled(const DefaultSoundID) const override { return false; }
+    bool SetDefaultSoundGroupFolder(const DefaultSoundID, const char *) override { return false; }
+    const char *GetDefaultSoundGroupFolder(const DefaultSoundID) const override { return ""; }
+    bool SetPan(const int, const float) override { return false; }
+    float GetPan(const int) override { return 0.0f; }
+    bool SetPlaybackSpeed(const int, const float) override { return false; }
+    float GetPlaybackSpeed(const int) override { return 1.0f; }
+    bool SetPlayPosition(const int, const unsigned int) override { return false; }
+    int GetPlayPosition(const int) override { return 0; }
 };
-XRSound *XRSound::CreateInstance(VESSEL4 *vessel)
-{ (void)vessel; ssv_stub_warn("XRSound::CreateInstance"); return nullptr; }
+} // namespace
+XRSound *XRSound::CreateInstance(VESSEL *pVessel)
+{ (void)pVessel; static NoopXRSound snd; return &snd; }
