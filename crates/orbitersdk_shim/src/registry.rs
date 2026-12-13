@@ -238,6 +238,33 @@ impl AddonRegistry {
         &self.modules
     }
 
+    /// MFD providers among the loaded modules (#28): one
+    /// `(module file, mode names)` row per addon exporting the shim2024
+    /// MFD host (`orbitersdk_addon_mfd_count`).
+    pub fn mfd_modules(&self) -> Vec<(&str, Vec<String>)> {
+        self.libs
+            .iter()
+            .filter(|(_, lib)| lib.mfd.is_some())
+            .map(|(file, lib)| (file.as_str(), lib.mfd_mode_names()))
+            .collect()
+    }
+
+    /// The MFD drive exports of a loaded module (#28), for open/redraw/close.
+    pub fn lib_mfd(&self, file: &str) -> Option<&crate::loader::MfdExports> {
+        self.libs
+            .iter()
+            .find(|(f, _)| f == file)
+            .and_then(|(_, lib)| lib.mfd.as_ref())
+    }
+
+    /// Call the named module's `ExitModule` (#28 clean-exit proof).
+    pub fn lib_exit_module(&self, file: &str) -> bool {
+        self.libs
+            .iter()
+            .find(|(f, _)| f == file)
+            .is_some_and(|(_, lib)| lib.call_exit_module())
+    }
+
     /// All registered class names across ENABLED modules.
     pub fn classes(&self) -> impl Iterator<Item = (&str, &str)> {
         self.modules

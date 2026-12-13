@@ -235,6 +235,19 @@ fn sym_raw(handle: *mut std::os::raw::c_void, name: *const c_char) -> *mut std::
     p
 }
 
+/// The MFD host v0 drive (shim2024.cpp, issue #28). All calls go into the
+/// addon's own copy of the shim host (each ext2024 `.so` is self-contained).
+#[derive(Clone, Copy)]
+pub struct MfdExports {
+    pub count: extern "C" fn() -> u32,
+    pub name: extern "C" fn(u32, *mut c_char, i32) -> i32,
+    pub open: extern "C" fn(u32, u32, u32) -> i32,
+    pub redraw: extern "C" fn(u32) -> i32,
+    pub op_count: extern "C" fn() -> i32,
+    pub op: extern "C" fn(i32) -> i32,
+    pub close: extern "C" fn(u32) -> i32,
+}
+
 /// A loaded shim addon library: mapping + resolved entry points.
 pub struct AddonLib {
     handle: *mut std::os::raw::c_void,
@@ -261,6 +274,13 @@ pub struct AddonLib {
     pub destroy: extern "C" fn(*mut std::os::raw::c_void),
     /// T66 OPTIONAL mesh readback (see abi header): `None` on an older
     /// `.so` without the exports — everything else unaffected.
+    /// Issue #28 OPTIONAL MFD host exports (`orbitersdk_addon_mfd_*`):
+    /// `None` = not an MFD addon. Presence of `count` marks the module as
+    /// an MFD provider in the registry scan (the classic `clbkMFDFunc`
+    /// slot is a VESSEL callback — real 2024 MFD plugins register through
+    /// `oapiRegisterMFDMode`, which our shim2024 host records and exposes
+    /// through these exports instead).
+    pub mfd: Option<MfdExports>,
     pub mesh_count: Option<extern "C" fn(*mut std::os::raw::c_void) -> i32>,
     pub mesh_name: Option<extern "C" fn(*mut std::os::raw::c_void, i32, *mut c_char, i32) -> i32>,
 }
@@ -472,6 +492,42 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
                     >(p)
                 })
         },
+        // OPTIONAL (#28): MFD host exports. Presence of the count symbol
+        // marks the addon as an MFD provider; the rest are resolved with it.
+        mfd: {
+            let name = CString::new("orbitersdk_addon_mfd_count").unwrap();
+            let p = sym_raw(handle, name.as_ptr());
+            (!p.is_null()).then(|| {
+                let opt = |n: &str| -> *mut std::os::raw::c_void {
+                    let c = CString::new(n).unwrap();
+                    sym_raw(handle, c.as_ptr())
+                };
+                macro_rules! xf {
+                    ($p:expr, $t:ty) => {
+                        unsafe { std::mem::transmute::<*mut std::os::raw::c_void, $t>($p) }
+                    };
+                }
+                MfdExports {
+                    // SAFETY group 4 (#28): abi signatures frozen in shim2024.cpp.
+                    count: xf!(p, extern "C" fn() -> u32),
+                    name: xf!(
+                        opt("orbitersdk_addon_mfd_name"),
+                        extern "C" fn(u32, *mut c_char, i32) -> i32
+                    ),
+                    open: xf!(
+                        opt("orbitersdk_addon_mfd_open"),
+                        extern "C" fn(u32, u32, u32) -> i32
+                    ),
+                    redraw: xf!(
+                        opt("orbitersdk_addon_mfd_redraw"),
+                        extern "C" fn(u32) -> i32
+                    ),
+                    op_count: xf!(opt("orbitersdk_addon_mfd_op_count"), extern "C" fn() -> i32),
+                    op: xf!(opt("orbitersdk_addon_mfd_op"), extern "C" fn(i32) -> i32),
+                    close: xf!(opt("orbitersdk_addon_mfd_close"), extern "C" fn(u32) -> i32),
+                }
+            })
+        },
     })
 }
 
@@ -496,6 +552,43 @@ impl AddonLib {
     /// Number of classes.
     pub fn class_count(&self) -> usize {
         self.classes.len()
+    }
+
+    /// MFD mode names registered through the shim2024 MFD host (#28).
+    pub fn mfd_mode_names(&self) -> Vec<String> {
+        let Some(m) = &self.mfd else {
+            return Vec::new();
+        };
+        let n = (m.count)();
+        (0..n)
+            .map(|i| {
+                let mut buf = vec![0i8; 128];
+                if (m.name)(i, buf.as_mut_ptr(), buf.len() as i32) == 1 {
+                    unsafe { CStr::from_ptr(buf.as_ptr()) }
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    String::new()
+                }
+            })
+            .collect()
+    }
+
+    /// Drive the addon's `ExitModule(HINSTANCE)` if present (#28 clean-exit
+    /// proof). Returns false when the addon exports no ExitModule.
+    pub fn call_exit_module(&self) -> bool {
+        let name = CString::new("ExitModule").unwrap();
+        // SAFETY group 3 (repeat): own handle.
+        let p = sym_raw(self.handle, name.as_ptr());
+        if p.is_null() {
+            return false;
+        }
+        // SAFETY group 4 (#28): DLLCLBK void ExitModule(HINSTANCE) is
+        // extern "C" void(*)(void*) by the SDK contract; NULL instance is
+        // what the classic host passes on module unload.
+        let f: extern "C" fn(*mut std::os::raw::c_void) = unsafe { std::mem::transmute(p) };
+        f(std::ptr::null_mut());
+        true
     }
 }
 

@@ -7,3 +7,4 @@ shots/
 Addon/*.so
 Addon/lib/*.so
 Addon/ext/*.so
+Addon/ext2024/*.so
