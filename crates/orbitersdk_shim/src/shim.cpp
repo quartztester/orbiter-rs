@@ -18,6 +18,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h> /* strcasecmp (mesh key normalisation) */
 #include <ctype.h>
@@ -80,8 +81,23 @@ extern "C" unsigned orbitersdk_get_schema_version(void)
 
 extern "C" void orbitersdk_addon_set_caps(void *v)
 {
-    FILEHANDLE cfg = NULL;
-    static_cast<VESSEL4 *>(v)->clbkSetClassCaps(cfg);
+    // T76: host-set cfg seam. The classic host opens the vessel's cfg
+    // (Config/Vessels/<class>.cfg) before clbkSetClassCaps; the Rust host
+    // controls that file via ORBITER_VESSEL_CFG (same test-seam spirit as
+    // ORBITER_ADDON_DIR/ORBITER_CONFIG_DIR, T64). Unset/missing = NULL,
+    // exactly the classic "vessel created with no cfg" path.
+    const char *path = getenv("ORBITER_VESSEL_CFG");
+    FILE *cfg = (path && *path) ? fopen(path, "rb") : NULL;
+    if (path && *path) {
+        char line[512];
+        snprintf(line, sizeof(line), "(shim-cfg) %s %s",
+                 cfg ? "opened" : "ORBITER_VESSEL_CFG set but unreadable:",
+                 path);
+        shim_log(line);
+    }
+    static_cast<VESSEL4 *>(v)->clbkSetClassCaps((FILEHANDLE)cfg);
+    if (cfg)
+        fclose(cfg);
 }
 
 extern "C" void orbitersdk_addon_pre_step(void *v, double simt, double simdt)
@@ -1235,25 +1251,89 @@ void oapiEditMeshGroup(DEVMESHHANDLE, unsigned int, GROUPEDITSPEC *)
 {
     warn_once("oapiEditMeshGroup");
 }
-bool oapiReadItem_bool(FILEHANDLE, const char *, bool &)
+// ---- T76: grounded vessel-cfg reader (FILEHANDLE = classic FILE*) ----
+// Classic oapiReadItem_* semantics, file-backed and minimal: scan lines
+// from the top, `Key <value>` match (case-sensitive key, '#' comment
+// lines, '<Block>' lines skipped), value parsed per type; false when the
+// key is absent or the handle is NULL (classic "no cfg" path). NOT the
+// full classic state-machine (no per-block position tracking) — the SSV
+// caps path (SSVOptions::Parse) reads flat top-level keys only; if a
+// future addon needs block-scoped reads, upgrade then.
+// shortcut: flat-key scan from top per read (O(lines) per call, tiny cfgs)
+static bool cfg_copy_token(char *val, size_t n, const char *s, size_t len)
 {
-    warn_once("oapiReadItem_bool");
+    if (!val || len == 0 || len >= n)
+        return false;
+    memcpy(val, s, len);
+    val[len] = '\0';
+    return true;
+}
+static bool cfg_find_value(FILE *f, const char *key, char *val, size_t n)
+{
+    if (!f || !key)
+        return false;
+    char line[512];
+    size_t klen = strlen(key);
+    rewind(f);
+    while (fgets(line, sizeof(line), f)) {
+        char *s = line;
+        while (isspace((unsigned char)*s))
+            s++;
+        if (*s == '#' || *s == '<' || strncmp(s, key, klen) != 0)
+            continue;
+        char *c = s + klen;
+        while (isspace((unsigned char)*c))
+            c++;
+        if (c == s + klen && (*c != '\0' && *c != '\n' && *c != '\r'))
+            continue; /* "Keyfoo" must not match "Key" */
+        char *e = c;
+        while (*e && *e != '\n' && *e != '\r' && *e != '#')
+            e++;
+        while (e > c && isspace((unsigned char)e[-1]))
+            e--;
+        if (!cfg_copy_token(val, n, c, (size_t)(e - c)))
+            return false;
+        return true;
+    }
     return false;
 }
-bool oapiReadItem_int(FILEHANDLE, const char *, int &)
+bool oapiReadItem_bool(FILEHANDLE fh, const char *key, bool &val)
 {
-    warn_once("oapiReadItem_int");
+    char tok[128];
+    if (!cfg_find_value((FILE *)fh, key, tok, sizeof(tok)))
+        return false;
+    if (!strcmp(tok, "TRUE")) { val = true;  return true; }
+    if (!strcmp(tok, "FALSE")) { val = false; return true; }
     return false;
+}
+bool oapiReadItem_int(FILEHANDLE fh, const char *key, int &val)
+{
+    char tok[128];
+    if (!cfg_find_value((FILE *)fh, key, tok, sizeof(tok)))
+        return false;
+    char *end = NULL;
+    long v = strtol(tok, &end, 10);
+    if (!end || *end != '\0')
+        return false;
+    val = (int)v;
+    return true;
 }
 bool oapiReadItem_uint(FILEHANDLE, const char *, unsigned int &)
 {
     warn_once("oapiReadItem_uint");
     return false;
 }
-bool oapiReadItem_float(FILEHANDLE, const char *, float &)
+bool oapiReadItem_float(FILEHANDLE fh, const char *key, float &val)
 {
-    warn_once("oapiReadItem_float");
-    return false;
+    char tok[128];
+    if (!cfg_find_value((FILE *)fh, key, tok, sizeof(tok)))
+        return false;
+    char *end = NULL;
+    double v = strtod(tok, &end);
+    if (!end || *end != '\0')
+        return false;
+    val = (float)v;
+    return true;
 }
 bool oapiReadItem_double(FILEHANDLE, const char *, double &)
 {

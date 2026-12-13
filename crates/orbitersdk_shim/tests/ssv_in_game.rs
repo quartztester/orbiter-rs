@@ -7,14 +7,22 @@
 //! spawn + clbkSetClassCaps + clbkPreStep ticks -> Modules live-enable +
 //! Config/addons.cfg persistence (the exact T64 dialog machinery).
 //!
-//! Honest caps wall (measured, not assumed): SSV's clbkSetClassCaps reads
-//! Atlantis.cfg through the scenario API, which is warn-stubbed in shim v0,
-//! so the subsystem path bails to defaults — empty_mass/size/thrusters read
-//! back ZERO and physics_bridge::vessel_config yields None (no VesselSim
-//! orbit leg here; the ext_addons orbit-integration leg stays HR1/Luna3's).
+//! Honest caps wall (measured, not assumed; T76 update): the caps STREAM
+//! family is now GROUNDED — `orbitersdk_addon_set_caps` opens the real
+//! Atlantis.cfg (host seam `ORBITER_VESSEL_CFG`, test-written classic
+//! flat-key file) and the file-backed oapiReadItem_bool/_int/_float serve
+//! SSV's SSVOptions::Parse with zero warns. But SSV's clbkSetClassCaps
+//! reads ONLY the 8 SSVOptions keys from that stream: mass/size/thrusters
+//! are NOT cfg-derived in SSV — they arrive later in the classic lifecycle
+//! (clbkSetStateEx -> SetOrbiterConfiguration: SetSize(19.6) + ~20
+//! CreateThruster; empty mass only via UpdateMassAndCoG, which needs the
+//! mission subsystem: pMission->GetOrbiterMass()). Driving THAT would
+//! fabricate mission behaviour beyond the stream family, so the empty
+//! caps/zero readback + vessel_config None stay pinned (honest wall).
 //! What IS proven: the real SSV OV code runs (its own (SSV_OV) log lines
-//! arrive through the host log), 50 clbkPreStep ticks integrate without
-//! crash or NaN, destroy is clean.
+//! arrive through the host log), the real Atlantis.cfg is opened and
+//! parsed, 50 clbkPreStep ticks integrate without crash or NaN, destroy
+//! is clean.
 //!
 //! Capability gates (skip cleanly, like ssv_staged_sweep.rs): unix only
 //! (addon build is), g++ present, SSV tree reachable — else the build
@@ -127,19 +135,49 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
     assert_eq!(reg.class("Atlantis"), Some("SSV_Atlantis.so"));
     assert_eq!(reg.class("atlantis"), Some("SSV_Atlantis.so"));
 
+    // T76: real Atlantis.cfg through the host cfg seam. The classic host
+    // opens Config/Vessels/<class>.cfg before clbkSetClassCaps; here the
+    // test IS that host (ORBITER_VESSEL_CFG, same seam spirit as
+    // ORBITER_ADDON_DIR), writing the exact flat-key file SSVOptions::Parse
+    // consumes. Tests in this binary serialize on HOST_TEST_LOCK, so the
+    // process-global env write is safe.
+    let vessel_cfg = dir.join("Atlantis.cfg");
+    std::fs::write(
+        &vessel_cfg,
+        "# SSV Atlantis vessel cfg (classic flat-key form)\n\
+         EIUDataRecorder TRUE\n\
+         PositionLabelTime 7\n\
+         AutoActionLandingGear TRUE\n\
+         AutoActionDragChute FALSE\n\
+         RHCRate 0.25\n\
+         RPTARate 0.5\n\
+         BrakeRate 1.5\n\
+         Alarm1x TRUE\n",
+    )
+    .unwrap();
+    std::env::set_var("ORBITER_VESSEL_CFG", &vessel_cfg);
+
     // Spawn: create + clbkSetClassCaps through the shim, real SSV code.
     let v = reg.spawn("Atlantis", 52000.0).expect("Atlantis spawn");
     let boot_log = reg.take_log();
+    std::env::remove_var("ORBITER_VESSEL_CFG");
     assert!(
         boot_log.iter().any(|l| l.contains("(SSV_OV)")),
         "the addon's own (SSV_OV) init lines must reach the host log (proof \
          the staged SSV code ran), got: {boot_log:?}"
     );
+    assert!(
+        boot_log.iter().any(|l| l.contains("(shim-cfg) opened")),
+        "clbkSetClassCaps must run against the OPENED Atlantis.cfg stream \
+         (grounded in scripts/../shim set_caps), got: {boot_log:?}"
+    );
 
-    // Measured caps wall (module docs): scenario reads are stubbed, so SSV
-    // bails to zero caps; vessel_config yields None and the orbit leg of
-    // ext_addons stays HR1/Luna3-only. Pin it so a future shim that grounds
-    // the scenario reader MUST update this test to the full orbit flow.
+    // Measured caps wall (module docs): the caps stream is grounded, yet
+    // SSV's clbkSetClassCaps reads ONLY SSVOptions keys — mass/size/
+    // thrusters arrive in clbkSetStateEx/mission flow, which the shim v0
+    // host does not drive (that would fabricate the mission subsystem).
+    // Pin the zero readback + vessel_config None so any future shim that
+    // drives the FULL lifecycle MUST update this test to the orbit flow.
     let caps = reg.caps(&v);
     let cfg = orbitersdk_shim::physics_bridge::vessel_config(&caps);
     eprintln!(
@@ -148,6 +186,17 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
         caps.size_m,
         caps.thrusters.len(),
         if cfg.is_some() { "SOME" } else { "None" }
+    );
+    assert!(
+        cfg.is_none()
+            && caps.empty_mass_kg == 0.0
+            && caps.size_m == 0.0
+            && caps.thrusters.is_empty(),
+        "caps readback changed: {} / {} / {} — the lifecycle driver arrived; \
+         activate the VesselSim orbit leg below and update the module docs",
+        caps.empty_mass_kg,
+        caps.size_m,
+        caps.thrusters.len()
     );
 
     // Integrate: 50 clbkPreStep ticks through the shim, no crash; when a
@@ -191,10 +240,25 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
         warn.len(),
         warn.join("\n")
     );
+    // T76: the grounded caps-stream family must have dropped OFF the warn
+    // log (real parses, no stub hit) — while the STILL-missing surface
+    // keeps warning (no silent lies).
+    for grounded in [
+        "oapiReadItem_bool",
+        "oapiReadItem_int",
+        "oapiReadItem_float",
+    ] {
+        assert!(
+            !warn.iter().any(|l| l.contains(grounded)),
+            "{grounded} is grounded (file-backed cfg reader) — its warn must \
+             be gone, got: {warn:?}"
+        );
+    }
     assert!(
-        warn.iter().any(|l| l.contains("oapiReadItem")),
-        "the pinned caps wall is exactly the stubbed scenario reader; if this \
-         warn disappeared the wall changed — revisit the caps assertion"
+        warn.iter()
+            .any(|l| l.contains("NOT IMPLEMENTED") || l.contains("ssv-addon-stub")),
+        "the warn-once wall must remain for the STILL-stubbed surface; an \
+         empty inventory means warn routing broke"
     );
 
     drop(v); // shim destroy path must run clean
