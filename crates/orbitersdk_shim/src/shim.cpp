@@ -298,6 +298,15 @@ static std::string shim_mesh_key(const char *fname)
     return s;
 }
 
+// T79 dynamic registry: names resolved from the mesh search roots, keyed by
+// the EXACT requested string (deque = stable element addresses; the addon
+// keeps the returned DeclMESH* and later calls AddMesh with the same name).
+#include <deque>
+#include <dirent.h>
+#include <sys/stat.h>
+static std::deque<std::string> g_dyn_names;
+static std::deque<DeclMESH> g_dyn_meshes;
+
 // mesh-key -> vendored file (provenance: renderer/assets/addons/README.md).
 static const DeclMESH *shim_mesh_lookup(const char *fname)
 {
@@ -309,20 +318,144 @@ static const DeclMESH *shim_mesh_lookup(const char *fname)
     for (const DeclMESH &m : lib)
         if (key == m.name)
             return &m;
+    // T79: dynamically resolved names (exact requested string as key — the
+    // addon later calls AddMesh with that SAME string, so record_mesh must
+    // hit this table).
+    for (const DeclMESH &m : g_dyn_meshes)
+        if (strcmp(m.name, fname ? fname : "") == 0)
+            return &m;
     return NULL;
+}
+
+// T79 (issue #26): classic mesh search path. Roots = $ORBITER_MESH_ROOT
+// (if set) then <repo>/SSV/Meshes (compile-time default from
+// build_ssv_addon.sh). Match rule (mirrors renderer::host_meshes
+// exactly): per root, the requested name with backslashes converted +
+// ".msh" (case-sensitive stat); if no root hits, case-insensitive recursive
+// search for "<stem>.msh" under each root in order. The shim never parses
+// mesh bytes (name-handle model, Mesh.h) — the host parses the same path
+// through the msh crate.
+#ifndef SSV_MESH_ROOT_DEFAULT
+#define SSV_MESH_ROOT_DEFAULT ""
+#endif
+
+static bool mesh_root_exists(const std::string &root)
+{
+    if (root.empty())
+        return false;
+    char *r = realpath(root.c_str(), NULL); // also resolves a cwd-relative env value
+    if (!r)
+        return false;
+    bool ok = false;
+    struct stat st;
+    ok = stat(r, &st) == 0 && S_ISDIR(st.st_mode);
+    free(r);
+    return ok;
+}
+
+static bool mesh_exact_file(const std::string &root, const char *fname, std::string *out)
+{
+    std::string rel(fname);
+    for (char &c : rel)
+        if (c == '\\')
+            c = '/';
+    if (rel.size() <= 4 || strcasecmp(rel.c_str() + rel.size() - 4, ".msh") != 0)
+        rel += ".msh";
+    std::string p = root + "/" + rel;
+    struct stat st;
+    if (stat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+        return false;
+    *out = p;
+    return true;
+}
+
+static bool mesh_stem_walk(const std::string &dir, const std::string &stem,
+                           int depth, std::string *out)
+{
+    if (depth > 6) // shortcut: classic mesh trees are shallow; hard bound
+        return false;
+    DIR *d = opendir(dir.c_str());
+    if (!d)
+        return false;
+    bool found = false;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL)
+    {
+        std::string n = e->d_name;
+        if (n == "." || n == "..")
+            continue;
+        std::string p = dir + "/" + n;
+        struct stat st;
+        if (stat(p.c_str(), &st) != 0)
+            continue;
+        if (S_ISDIR(st.st_mode))
+        {
+            if (mesh_stem_walk(p, stem, depth + 1, out))
+            {
+                found = true;
+                break;
+            }
+        }
+        else if (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".msh") == 0 &&
+                 strcasecmp(n.substr(0, n.size() - 4).c_str(), stem.c_str()) == 0)
+        {
+            *out = p;
+            found = true;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static bool mesh_search_file(const char *fname, std::string *out)
+{
+    if (!fname || !*fname)
+        return false;
+    std::string roots[2];
+    roots[0] = getenv("ORBITER_MESH_ROOT") ? getenv("ORBITER_MESH_ROOT") : "";
+    roots[1] = SSV_MESH_ROOT_DEFAULT;
+    for (const std::string &r : roots)
+        if (mesh_root_exists(r) && mesh_exact_file(r, fname, out))
+            return true;
+    std::string stem = fname;
+    size_t bs = stem.find_last_of("\\/");
+    if (bs != std::string::npos)
+        stem = stem.substr(bs + 1);
+    if (stem.size() > 4 && strcasecmp(stem.c_str() + stem.size() - 4, ".msh") == 0)
+        stem.erase(stem.size() - 4);
+    for (const std::string &r : roots)
+        if (mesh_root_exists(r) && mesh_stem_walk(r, stem, 0, out))
+            return true;
+    return false;
 }
 
 extern "C" DeclMESH *oapiLoadMeshGlobal(const char *fname)
 {
     const DeclMESH *m = shim_mesh_lookup(fname);
-    if (!m) {
-        warn_once("oapiLoadMeshGlobal(unknown mesh)");
+    if (!m)
+    {
+        std::string path;
+        if (mesh_search_file(fname, &path))
+        {
+            // register under the EXACT requested name: the addon keeps this
+            // handle and later calls AddMesh with the same string.
+            g_dyn_names.push_back(fname);
+            g_dyn_meshes.push_back(DeclMESH{g_dyn_names.back().c_str(), NULL});
+            m = &g_dyn_meshes.back();
+            char hit[512];
+            snprintf(hit, sizeof(hit), "mesh: oapiLoadMeshGlobal(\"%s\") -> file \"%s\"",
+                     fname, path.c_str());
+            shim_log(hit);
+        }
+    }
+    if (!m)
+    {
+        char w[256];
+        snprintf(w, sizeof(w), "oapiLoadMeshGlobal(unknown mesh: \"%s\")", fname ? fname : "");
+        warn_once(w);
         return NULL;
     }
-    char buf[128];
-    snprintf(buf, sizeof(buf), "mesh: oapiLoadMeshGlobal(\"%s\") -> vendored \"%s\"",
-             fname ? fname : "", m->name);
-    shim_log(buf);
     return const_cast<DeclMESH *>(m);
 }
 

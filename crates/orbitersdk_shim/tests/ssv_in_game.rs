@@ -276,6 +276,33 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
         caps.thrusters.len()
     );
 
+    // T79 (issue #26): the hull + fittings meshes must be attached as REAL
+    // requested meshes (resolved from SSV/Meshes through the shim mesh
+    // search path), read back through the OPTIONAL exports — a fallback
+    // sphere has NO mesh names at all, so count > 0 + the exact classic
+    // hull key is the honest "real orbiter, not a stand-in" assertion.
+    let meshes = reg.mesh_names(&v);
+    eprintln!(
+        "T79 Atlantis mesh readback: {} names, first = {:?}",
+        meshes.len(),
+        meshes.first()
+    );
+    assert!(
+        !meshes.is_empty(),
+        "Atlantis attached NO meshes — draw path would fall back to a sphere"
+    );
+    assert!(
+        meshes.iter().any(|m| m == "SSV\\OV\\OV"),
+        "the hull key SSV\\OV\\OV (ParameterValues.h:170) must be among the \
+         AddMesh keys, got {meshes:?}"
+    );
+    assert!(
+        !meshes
+            .iter()
+            .any(|m| m.contains("fallback") || m.contains("sphere")),
+        "no synthetic/fallback mesh names may be recorded, got {meshes:?}"
+    );
+
     // Integrate: 50 clbkPreStep ticks through the shim, no crash. Tick 0
     // runs SSV's UpdateMassAndCoG -> SetEmptyMass(pMission->GetOrbiterMass()
     // + subsystems + payload), so caps carry real mass right after.
