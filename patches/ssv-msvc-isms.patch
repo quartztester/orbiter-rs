@@ -1,0 +1,85 @@
+# T74 (issue #24): two MSVC-ism walls that no host compiler option clears.
+# Applied ONLY to the staged copy (scripts/ssv_stage.sh -> build/ssv_staged/);
+# the raw SSV checkout stays byte-untouched. Regenerate with
+# scripts/gen_ssv_patch.py after copying it; do not hand-edit line numbers.
+#
+# Hunk 1 (Subsystem.h:442): mem-init of dependent base Subsystem<TVessel> by
+#   bare template name. gcc: "error: class 'EmptySubsystem<TVessel>' does not
+#   have any field named 'Subsystem'". MSVC-only lookup extension; rejected by
+#   gcc-12/14 and clang-14 at c++14/17/20 (see tests fixture ctad_repro.cpp);
+#   a force-include macro cannot work: the token sequence `Subsystem(a,b)` is
+#   also the ctor declaration (Subsystem.h:98) and the out-of-class definition
+#   (:254), where expansion breaks compilation.
+# Hunks 2-5 (WriteCOMPOOL_VD / WriteCOMPOOL_VS(VECTOR3) overloads): SSV call
+#   sites pass rvalues (_V(...), ReadCOMPOOL_VD(..)-ReadCOMPOOL_VD(..),
+#   VGO / VGOMAG at OMSBurnSoftware.cpp:2129). gcc: "error: cannot bind
+#   non-const lvalue reference of type 'VECTOR3&' to an rvalue of type
+#   'VECTOR3'" + "note: initializing argument 2 of 'void
+#   dps::SimpleGPCSoftware::WriteCOMPOOL_VD(unsigned int, VECTOR3&)'". Member
+#   lookup admits no overload slot, so the param becomes const VECTOR3& in the
+#   wrapper decl + system decl + definition of BOTH overloads. Const is safe:
+#   both definitions only read val (memcpy from &val.x/.y/.z); grep shows no
+#   other definition/override (not virtual) and const& binds strictly more
+#   call sites.
+--- a/SSVlib/include/Subsystem.h
++++ b/SSVlib/include/Subsystem.h
+@@ -439,7 +439,7 @@
+ 
+ template <class TVessel>
+ EmptySubsystem<TVessel>::EmptySubsystem(SubsystemDirector<TVessel>* _director)
+-: Subsystem(_director, "[Empty]") {
++: Subsystem<TVessel>(_director, "[Empty]") {
+ }
+ 
+ template <class TVessel>
+--- a/OV/dps/Software/SimpleGPCSoftware.h
++++ b/OV/dps/Software/SimpleGPCSoftware.h
+@@ -257,13 +257,13 @@
+ 		return;
+ 	}
+ 
+-	inline void WriteCOMPOOL_VS( unsigned int addr, VECTOR3& val )
++	inline void WriteCOMPOOL_VS( unsigned int addr, const VECTOR3& val )
+ 	{
+ 		pGPC->WriteCOMPOOL_VS( addr, val );
+ 		return;
+ 	}
+ 
+-	inline void WriteCOMPOOL_VD(unsigned int addr, VECTOR3& val)
++	inline void WriteCOMPOOL_VD(unsigned int addr, const VECTOR3& val)
+ 	{
+ 		pGPC->WriteCOMPOOL_VD(addr, val);
+ 		return;
+--- a/OV/dps/SimpleGPCSystem.h
++++ b/OV/dps/SimpleGPCSystem.h
+@@ -221,8 +221,8 @@
+ 	void WriteCOMPOOL_MS( unsigned int addr, MATRIX3& val );
+ 	void WriteCOMPOOL_MD(unsigned int addr, MATRIX3& val);
+ 	void WriteCOMPOOL_MS( unsigned int addr, unsigned int m, unsigned int n, float val, unsigned int msize = 3, unsigned int nsize = 3 );
+-	void WriteCOMPOOL_VS( unsigned int addr, VECTOR3& val );
+-	void WriteCOMPOOL_VD(unsigned int addr, VECTOR3& val);
++	void WriteCOMPOOL_VS( unsigned int addr, const VECTOR3& val );
++	void WriteCOMPOOL_VD(unsigned int addr, const VECTOR3& val);
+ 	void WriteCOMPOOL_VS( unsigned int addr, unsigned int n, float val, unsigned int nsize = 3 );
+ 	void WriteCOMPOOL_C( unsigned int addr, const char* val, unsigned int size );
+ 	void WriteCOMPOOL_AIS( unsigned int addr, unsigned int idx, unsigned short val, unsigned int size );
+--- a/OV/dps/SimpleGPCSystem.cpp
++++ b/OV/dps/SimpleGPCSystem.cpp
+@@ -1912,7 +1912,7 @@
+ 	return;
+ }
+ 
+-void SimpleGPCSystem::WriteCOMPOOL_VS( unsigned int addr, VECTOR3& val )
++void SimpleGPCSystem::WriteCOMPOOL_VS( unsigned int addr, const VECTOR3& val )
+ {
+ 	float tmp = 0.0f;
+ 
+@@ -1928,7 +1928,7 @@
+ 	return;
+ }
+ 
+-void SimpleGPCSystem::WriteCOMPOOL_VD(unsigned int addr, VECTOR3& val)
++void SimpleGPCSystem::WriteCOMPOOL_VD(unsigned int addr, const VECTOR3& val)
+ {
+ 	if (addr < (SIMPLECOMPOOL_SIZE - 11))
+ 	{
