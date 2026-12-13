@@ -13,14 +13,15 @@ int main(int argc, char **argv)
 {
     HMODULE m;
     const char *names[] = {"clbkMFDFunc", "clbkInstall", "clbkNewAddon",
-                           "InitModule", "DllMain", "InitExternalMFD"};
+                           "InitModule", "DllMain", "InitExternalMFD",
+                           "ovcInit", "ovcExit"};
     unsigned i;
     if (argc < 2) { printf("usage: %s <dll> [call <ExportName>]\n", argv[0]); return 2; }
     m = LoadLibraryA(argv[1]);
     if (!m) { printf("LOAD_FAIL err=%lu\n", GetLastError()); return 1; }
-    printf("LOAD_OK module=%p\n", (void *)m);
-    for (i = 0; i < 6; i++)
-        printf("export %s -> %p\n", names[i], (void *)GetProcAddress(m, names[i]));
+    printf("LOAD_OK module=0x%08lx\n", (unsigned long)m);
+    for (i = 0; i < 8; i++)
+        printf("export %s -> 0x%08lx\n", names[i], (unsigned long)GetProcAddress(m, names[i]));
     if (argc >= 4 && strcmp(argv[2], "call") == 0) {
         PFN fn = (PFN) GetProcAddress(m, argv[3]);
         int r;

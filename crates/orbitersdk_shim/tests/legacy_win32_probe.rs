@@ -1,23 +1,32 @@
 //! Legacy Win32 (x86-32) binary-addon load probe — issue #29 spike.
 //!
-//! Measures whether a binary-only legacy addon DLL (PE32 i386, imports the
-//! classic Orbiter.exe API *by ordinal* with MSVC-decorated names) loads
-//! under wine-8 against a generated stub `Orbiter.exe` whose bodies are
-//! `ret 0` but whose export table carries the exact decorated-name@ordinal
-//! pairs (`scripts/wine_probe/orbiter.def`, 113 unique names distilled from
-//! 136 ordinal imports of the two fixtures).
+//! Tiered proof that binary-only legacy addon DLLs (PE32 i386, imports the
+//! classic Orbiter.exe API with MSVC-decorated names) load and execute
+//! under wine-in-docker against a generated stub `Orbiter.exe`
+//! (`scripts/wine_probe/mkstub.sh` + `orbiter.def`, 112 unique decorated
+//! exports; oapiGetOrbiterVersion is linked to return the magic constant
+//! below so an addon->host round trip is observable). The measured tier
+//! verdicts and the lld/gcc/gas stub-link pitfalls this spike hit are
+//! recorded in scratch/issue29_findings.md (result: T1-T4 all pass).
 //!
 //! Capability gates (same skip-print style as sdk2024_addons.rs):
-//!   * unix, `docker` CLI present
-//!   * `wine32mgw:probe` image present (build: scripts/wine_probe/Dockerfile.mingw)
-//!   * fixture tree at $ADDON_CANDIDATES/Pylon (default /root/workspace/addon_candidates)
-//! CI has none of the docker legs, so both tests print SKIP and pass.
+//!   * unix + `ORBITER_LEGACY_PROBE=1` (opt-in; default run = SKIP-pass)
+//!   * docker CLI + `wine32mgw:probe` image (scripts/wine_probe/Dockerfile.mingw)
+//!   * Pylon binary fixtures for T3/T4 at $ORBITER_PYLON_DIR (default
+//!     /root/workspace/addon_candidates/Pylon; machine-local, never
+//!     committed — skip-printed when absent)
 //!
-//! Expected values below were MEASURED on the host agent (Dec 2026,
-//! wine-8.0 Debian + mingw-w64 stub); see scripts/wine_probe/README.md.
+//! T1/T2 need no fixtures: the own-classic fixture is built from
+//! scripts/wine_probe/classic_probe.c inside the container.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Value the stub's oapiGetOrbiterVersion export is built to return
+/// (MKSTUB_MAGIC, scripts/wine_probe/mkstub.sh). The value exists nowhere
+/// but the stub export body, so a probe printing ret=20160 proves the
+/// addon->host import thunk executed end to end.
+const MAGIC: i32 = 20160;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -30,7 +39,7 @@ fn harness_dir() -> PathBuf {
     repo_root().join("scripts/wine_probe")
 }
 
-/// None = skip (reason printed). Checks docker CLI + probe image.
+/// None = skip (reason printed). Checks env gate, docker CLI + probe image.
 fn docker_probe_ready() -> Option<()> {
     if !cfg!(unix) {
         eprintln!("SKIP: wine probe path is unix-only");
@@ -59,11 +68,11 @@ fn docker_probe_ready() -> Option<()> {
     Some(())
 }
 
-/// Path to the Pylon DLL fixtures, or None with a printed skip.
+/// Path to the Pylon DLL fixtures (T3/T4), or None with a printed skip.
 fn pylon_fixtures() -> Option<PathBuf> {
-    let root = std::env::var("ADDON_CANDIDATES")
-        .unwrap_or_else(|_| "/root/workspace/addon_candidates".into());
-    let dir = PathBuf::from(root).join("Pylon");
+    let dir = std::env::var("ORBITER_PYLON_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/root/workspace/addon_candidates/Pylon"));
     if !dir.join("pylonmfd/Release/PylonMFD.dll").is_file()
         || !dir.join("pylon/Release/pylon3.dll").is_file()
     {
@@ -73,37 +82,38 @@ fn pylon_fixtures() -> Option<PathBuf> {
     Some(dir)
 }
 
-/// One container session: builds loadprobe32.exe + stub Orbiter.exe with
-/// mingw inside the image, then runs the wine probe against one DLL.
-fn wine_probe(fixture_dir: &PathBuf, dll_rel: &str, call_export: Option<&str>) -> String {
+/// One container session: builds loadprobe32.exe + the magic-return stub
+/// Orbiter.exe (+ Orbiter.lib import lib) with mingw/lld inside the image,
+/// runs `fixture_cmd` (shell, runs with CWD=/w; /s=harness ro, /f=fixtures
+/// ro when given) to materialise the DLL under test, then runs the wine
+/// probe with `probe_args` as loadprobe32.exe's argv tail. Returns probe
+/// stdout; `EXIT=...` appended on non-zero container exit.
+fn wine_probe(fixture_cmd: &str, probe_args: &str, fixture_dir: Option<&Path>) -> String {
     // temp_dir()+PID: unique per test process, never a bare /tmp path.
     let work = std::env::temp_dir().join(format!("orbiter_wine_probe_{}", std::process::id()));
     std::fs::create_dir_all(&work).expect("create probe work dir");
-    let call_arg = match call_export {
-        Some(e) => format!("call {e}"),
-        None => String::new(),
-    };
     let script = format!(
         "set -e; wineboot --init >/dev/null 2>&1 || true; \
          i686-w64-mingw32-gcc -static -o /w/loadprobe32.exe /s/loadprobe.c; \
-         cd /w && sh /s/mkstub.sh /s/orbiter.def export.rsp > stub.s; \
+         cd /w; \
+         MKSTUB_MAGIC='?oapiGetOrbiterVersion@@YAHXZ={MAGIC}' \
+             sh /s/mkstub.sh /s/orbiter.def export.rsp > stub.s; \
          i686-w64-mingw32-gcc -c stub.s -o stub.o; \
-         lld-link /MACHINE:X86 /DLL /NOENTRY stub.o @export.rsp /OUT:Orbiter.exe; \
-         cp /f/{dll_rel} .; \
-         WINEDEBUG=-all wine /w/loadprobe32.exe {name}.dll {call_arg} 2>/dev/null; exit $?",
-        name = std::path::Path::new(dll_rel)
-            .file_stem()
-            .unwrap()
-            .to_string_lossy(),
+         lld-link /MACHINE:X86 /DLL /NOENTRY /SAFESEH:NO stub.o @export.rsp \
+             /IMPLIB:Orbiter.lib /OUT:Orbiter.exe; \
+         {fixture_cmd}; \
+         WINEDEBUG=-all wine /w/loadprobe32.exe {probe_args} 2>/dev/null; exit $?",
     );
-    let out = Command::new("docker")
-        .args(["run", "--rm"])
+    let mut cmd = Command::new("docker");
+    cmd.args(["run", "--rm"])
         .arg("-v")
         .arg(format!("{}:/s:ro", harness_dir().display()))
         .arg("-v")
-        .arg(format!("{}:/f:ro", fixture_dir.display()))
-        .arg("-v")
-        .arg(format!("{}:/w", work.display()))
+        .arg(format!("{}:/w", work.display()));
+    if let Some(f) = fixture_dir {
+        cmd.arg("-v").arg(format!("{}:/f:ro", f.display()));
+    }
+    let out = cmd
         .arg("wine32mgw:probe")
         .args(["bash", "-c", &script])
         .output()
@@ -122,9 +132,16 @@ fn wine_probe(fixture_dir: &PathBuf, dll_rel: &str, call_export: Option<&str>) -
     text
 }
 
+/// T1/T2 fixture: hand asm (gcc would emit the asm() label for the
+/// decorated import UNQUOTED and gas rejects it), linked against the stub
+/// import lib so the PE32 output carries a REAL named Orbiter.exe import.
+const OWN_FIXTURE_CMD: &str = "i686-w64-mingw32-gcc -c /s/classic_probe.s -o cp.o; \
+     lld-link /MACHINE:X86 /DLL /NOENTRY /SAFESEH:NO cp.o \
+     /EXPORT:probe_entry /OUT:classic_probe.dll Orbiter.lib";
+
 /// The measured stub export surface: 112 unique decorated names (136 import
-/// lines, 23 duplicated across the two DLLs). A regressed .def silently
-/// breaks ordinal resolution, so pin the count.
+/// lines, 24 duplicated across the two DLLs). A regressed .def silently
+/// breaks name resolution, so pin the count.
 #[test]
 fn stub_def_exports_the_measured_surface() {
     let def = std::fs::read_to_string(harness_dir().join("orbiter.def")).expect("orbiter.def");
@@ -138,52 +155,117 @@ fn stub_def_exports_the_measured_surface() {
     );
 }
 
-/// Both legacy DLLs must map into wine against the ret-0 stub: the PE
-/// loader only needs ordinal import resolution, not real behavior.
-/// Measured: LOAD_OK for PylonMFD.dll and pylon3.dll.
+/// mkstub.sh must emit BOTH the full decorated label and the
+/// one-'@'-component-stripped alias: lld resolves /EXPORT through its x86
+/// symbol lookup, which searches the stripped form — without the alias the
+/// stub never links and every LoadLibrary dies with err=126 (the exact
+/// failure this spike was created from; do not 'simplify' it back).
 #[test]
-fn legacy_dlls_load_against_stub_orbiter() {
+fn mkstub_emits_lld_lookup_aliases() {
+    let rsp = std::env::temp_dir().join(format!("orbiter_mkstub_rsp_{}", std::process::id()));
+    let out = Command::new("sh")
+        .arg(harness_dir().join("mkstub.sh"))
+        .arg(harness_dir().join("orbiter.def"))
+        .arg(&rsp)
+        .output()
+        .expect("run mkstub.sh");
+    assert!(out.status.success(), "mkstub.sh failed: {:?}", out.stderr);
+    let asm = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        asm.contains("\"?oapiGetOrbiterVersion@@YAHXZ\":")
+            && asm.contains("\"?oapiGetOrbiterVersion@\":"),
+        "mkstub.sh lost the full-name or stripped-alias label (lld /EXPORT needs both)"
+    );
+    let _ = std::fs::remove_file(rsp);
+}
+
+/// T1: our own mingw-built classic-style PE32 DLL (import table really
+/// binds ?oapiGetOrbiterVersion@@YAHXZ to Orbiter.exe) maps into wine.
+/// Measured: LOAD_OK.
+#[test]
+fn t_legacy_t1_own_classic_dll_loads() {
+    let Some(()) = docker_probe_ready() else {
+        return;
+    };
+    let out = wine_probe(OWN_FIXTURE_CMD, "classic_probe.dll", None);
+    assert!(
+        out.contains("LOAD_OK"),
+        "T1 own classic fixture: expected LOAD_OK, got:\n{out}"
+    );
+}
+
+/// T2: calling the fixture's entry executes the addon->host import thunk
+/// and the magic survives the trip back. Measured: CALL_OK ret=20160.
+#[test]
+fn t_legacy_t2_oapi_round_trip_magic() {
+    let Some(()) = docker_probe_ready() else {
+        return;
+    };
+    let out = wine_probe(OWN_FIXTURE_CMD, "classic_probe.dll call probe_entry", None);
+    assert!(
+        out.contains(&format!("CALL_OK probe_entry ret={MAGIC}")),
+        "T2 oapi round-trip: expected CALL_OK probe_entry ret={MAGIC}, got:\n{out}"
+    );
+}
+
+/// T3: the real Pylon release binaries map into wine against the ret-0
+/// stub — the loader needs only name import resolution, not behavior.
+/// Measured: LOAD_OK for both; each DLL's real entry export is present
+/// (PylonMFD: InitModule; pylon3: classic vessel DLLCLBK ovcInit).
+#[test]
+fn t_legacy_t3_pylon_dlls_load() {
     let Some(()) = docker_probe_ready() else {
         return;
     };
     let Some(fx) = pylon_fixtures() else { return };
-    for dll in ["pylonmfd/Release/PylonMFD", "pylon/Release/pylon3"] {
-        let out = wine_probe(&fx, dll, None);
+    for (dll_rel, entry) in [
+        ("pylonmfd/Release/PylonMFD", "InitModule"),
+        ("pylon/Release/pylon3", "ovcInit"),
+    ] {
+        let name = std::path::Path::new(dll_rel)
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let cp = format!("cp /f/{dll_rel}.dll /w/{name}.dll");
+        let out = wine_probe(&cp, &format!("{name}.dll"), Some(&fx));
         assert!(
             out.contains("LOAD_OK"),
-            "{dll}: expected LOAD_OK, got:\n{out}"
+            "T3 {dll_rel}: expected LOAD_OK, got:\n{out}"
         );
-        // InitModule is the addon entry point each DLL exports.
+        // a zero (missing) export prints '-> 0x00000000'
         assert!(
-            out.contains("InitModule -> 0x"),
-            "{dll}: InitModule export missing:\n{out}"
+            out.contains(&format!("export {entry} -> 0x1"))
+                || out.contains(&format!("export {entry} -> 0x7")),
+            "T3 {dll_rel}: {entry} export missing/zero:\n{out}"
         );
     }
 }
 
-/// Truth point: does `InitModule(NULL)` survive with nothing behind the
-/// stub but `ret 0`? Measured verdict is recorded in the assertion; if the
-/// crash-code expectation ever changes, the spike conclusion must be
-/// revisited (issue #29).
+/// T4: the real addon entry point EXECUTES: PylonMFD's InitModule(NULL)
+/// runs against the stub bodies and returns through the oapi it calls —
+/// the magic 20160 leaks out as its return value, proving callback into
+/// the host happened. Measured: CALL_OK InitModule ret=20160. Deeper
+/// lifecycle (clbkMFDFunc with real MFD2 objects, vtable tier) NOT
+/// attempted — MSVC class-layout emulation is the open cost, findings.
 #[test]
-fn legacy_initmodule_behaves_as_measured() {
+fn t_legacy_t4_pylon_initmodule_runs() {
     let Some(()) = docker_probe_ready() else {
         return;
     };
     let Some(fx) = pylon_fixtures() else { return };
-    let out = wine_probe(&fx, "pylonmfd/Release/PylonMFD", Some("InitModule"));
-    assert!(out.contains("LOAD_OK"), "load regressed:\n{out}");
-    // CALL_* line, or (posix-threads mingw has no SEH) a hard crash surfaces
-    // as no CALL line + non-zero EXIT= appended by the harness.
-    let verdict = out
+    let cp = "cp /f/pylonmfd/Release/PylonMFD.dll /w/PylonMFD.dll";
+    let out = wine_probe(cp, "PylonMFD.dll call InitModule", Some(&fx));
+    // No SEH in posix-threads mingw: a hard crash surfaces as no CALL line
+    // + non-zero EXIT= appended by the harness.
+    assert!(
+        out.contains("CALL_OK InitModule"),
+        "T4 InitModule did not survive the stub call: got:\n{out}"
+    );
+    let line = out
         .lines()
-        .find(|l| l.starts_with("CALL_OK") || l.starts_with("CALL_CRASH"))
-        .map(|s| s.to_string())
-        .or_else(|| {
-            out.lines()
-                .find(|l| l.starts_with("EXIT="))
-                .map(|l| format!("CALL_CRASH (no SEH harness; {l})"))
-        })
-        .unwrap_or_else(|| panic!("no CALL_* or EXIT= line:\n{out}"));
-    eprintln!("INITMODULE_VERDICT: {verdict}");
+        .find(|l| l.starts_with("CALL_OK"))
+        .unwrap_or("")
+        .to_string();
+    eprintln!("T4_INITMODULE_VERDICT: {line} (magic leak ret={MAGIC} expected)");
 }
