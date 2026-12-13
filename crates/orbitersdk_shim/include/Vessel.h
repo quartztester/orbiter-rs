@@ -274,8 +274,12 @@ enum GroupEditFlags {
     GRPEDIT_SETTRANSPARENCY = 0x40, GRPEDIT_SETUSERFLAG = 0x80,
     GRPEDIT_VTXCOLARDIFFUSE = 0x100, GRPEDIT_VTXCOLARAMBIENT = 0x200,
     GRPEDIT_VTXCOLARSPECULAR = 0x400, GRPEDIT_VTXTEX = 0x800,
-    GRPEDIT_VTXY = 0x1000, GRPEDIT_APPLYALL = 0x8000
+    GRPEDIT_VTXY = 0x1000, GRPEDIT_APPLYALL = 0x8000,
+    /* T72: 2016 vertex-edit flags (CISS bellow animation) */
+    GRPEDIT_VTXCRD = 0x10000, GRPEDIT_VTXNML = 0x20000,
+    GRPEDIT_VTXTUVA = 0x40000
 };
+struct NTVERTEX; /* fwd: full definition below (GetMeshGroup record) */
 struct GROUPEDITSPEC {
     unsigned int flags;
     COLOUR4 diffuse, ambient, specular;
@@ -284,7 +288,7 @@ struct GROUPEDITSPEC {
     double emis, transp;
     unsigned int UsrFlag;
     unsigned int nVtx;
-    void *Vtx;            /* VERTEXLIST (svertex*) — opaque in v0 */
+    NTVERTEX *Vtx;        /* T72: typed (CISS reads Vtx[k].x/.nx; 240 errors) */
     unsigned int *vIdx;   /* VERTTEXIDX* */
 };
 
@@ -292,6 +296,7 @@ struct GROUPEDITSPEC {
  * 2010 DrawAPI textured vertex; fields CISS stores/traverses. */
 struct NTVERTEX {
     float x, y, z;
+    float nx, ny, nz; /* T72: 2016 spelling (CISS ges.Vtx[k].nx etc.) */
     float tu, tv;
     DWORD color;
 };
@@ -551,6 +556,16 @@ public:
     int GetFlightStatus() const;                    // warn-stub -> 0
     char *GetClassNameA() const;                    // warn-stub -> ""
     double GetYaw() const;                          // warn-stub -> 0
+    /* T72: trivial 2016 attitude/state getters (SSV GNC + vc consumers) */
+    double GetPitch() const { return 0.0; }         // warn-stub
+    double GetBank() const { return 0.0; }          // warn-stub
+    double GetAOA() const { return 0.0; }           // warn-stub
+    double GetSlipAngle() const { return 0.0; }     // warn-stub
+    void GetAngularVel(VECTOR3 &w) const { w.x = w.y = w.z = 0; }   // warn-stub
+    void GetForceVector(VECTOR3 &f) const { f.x = f.y = f.z = 0; }  // warn-stub
+    void GetThrustVector(VECTOR3 &t) const { t.x = t.y = t.z = 0; } // warn-stub
+    void GetCameraOffset(VECTOR3 &ofs) const { ofs.x = ofs.y = ofs.z = 0; } // warn-stub
+    void RegisterAnimation() {}                     // warn-stub (CISS)
     OBJHANDLE GetGravityRef() const;                // warn-stub -> NULL
     void SetCameraShiftRange(const VECTOR3 &ofsmin, const VECTOR3 &ofsmax,
                              const VECTOR3 &ofsdef);
@@ -617,7 +632,8 @@ public:
      * The 5-arg AddExhaust above lost its tex default (returns the handle
      * now); a distinct 4-arg form keeps ET's 4-arg calls unambiguous. */
     void AddExhaust(THRUSTER_HANDLE hthr, double len, double rad,
-                    double tail);                  // warn-stub (4-arg)
+                    double tail = 0.0);            // warn-stub (3/4-arg, Centaur)
+    void DelThrusterGroup(THGROUP_HANDLE hgroup);  // warn-stub
     PARTICULATEHANDLE AddExhaustStream(THRUSTER_HANDLE hthr, const VECTOR3 &pos,
                                        const PARTICLESTREAMSPEC *css);
     void DelExhaustStream(PARTICULATEHANDLE hstream); // warn-stub

@@ -124,6 +124,46 @@ typedef void *HINSTANCE;
 static inline HBITMAP LoadBitmap(HINSTANCE h, const char *id) { (void)h; (void)id; return 0; }
 static inline HDC CreateDC(const char *d, const char *s, const char *o,
                            void *dm) { (void)d; (void)s; (void)o; (void)dm; return 0; }
+/* T72: GDI call surface for OV/vc MDU panels (compile-only stubs, same model). */
+typedef float FLOAT;
+static inline COLORREF SetTextColor(HDC dc, COLORREF c) { (void)dc; return c; }
+static inline COLORREF SetBkColor(HDC dc, COLORREF c) { (void)dc; return c; }
+static inline UINT SetTextAlign(HDC dc, UINT mode) { (void)dc; return mode; }
+static inline BOOL Arc(HDC dc, int x1, int y1, int x2, int y2,
+                       int x1a, int y1a, int x2a, int y2a) {
+    (void)dc; (void)x1; (void)y1; (void)x2; (void)y2;
+    (void)x1a; (void)y1a; (void)x2a; (void)y2a; return 1;
+}
+static inline BOOL Chord(HDC dc, int x1, int y1, int x2, int y2,
+                         int x1a, int y1a, int x2a, int y2a) {
+    (void)dc; (void)x1; (void)y1; (void)x2; (void)y2;
+    (void)x1a; (void)y1a; (void)x2a; (void)y2a; return 1;
+}
+static inline BOOL Pie(HDC dc, int x1, int y1, int x2, int y2,
+                       int x1a, int y1a, int x2a, int y2a) {
+    (void)dc; (void)x1; (void)y1; (void)x2; (void)y2;
+    (void)x1a; (void)y1a; (void)x2a; (void)y2a; return 1;
+}
+static inline BOOL RoundRect(HDC dc, int x1, int y1, int x2, int y2, int w, int h) {
+    (void)dc; (void)x1; (void)y1; (void)x2; (void)y2; (void)w; (void)h; return 1;
+}
+static inline int Polyline(HDC dc, const POINT *pts, int n) { (void)dc; (void)pts; (void)n; return 1; }
+static inline COLORREF SetPixel(HDC dc, int x, int y, COLORREF c) { (void)dc; (void)x; (void)y; return c; }
+static inline int ExtTextOut(HDC dc, int x, int y, UINT opts, const RECT *r,
+                             const char *s, UINT n, const int *dx) {
+    (void)dc; (void)x; (void)y; (void)opts; (void)r; (void)s; (void)n; (void)dx; return 1;
+}
+static inline BOOL GetTextExtentPoint32(HDC dc, const char *s, int n, SIZE *sz) {
+    (void)dc; (void)s; (void)n; if (sz) { sz->cx = 0; sz->cy = 0; } return 1;
+}
+typedef struct tagXFORM { FLOAT eM11, eM12, eM21, eM22, eDx, eDy; } XFORM;
+#define MWT_IDENTITY 1
+#define MWT_LEFTMULTIPLY 2
+#define MWT_RIGHTMULTIPLY 3
+static inline BOOL SetWorldTransform(HDC dc, const XFORM *x) { (void)dc; (void)x; return 1; }
+static inline BOOL ModifyWorldTransform(HDC dc, const XFORM *x, UINT mode) {
+    (void)dc; (void)x; (void)mode; return 1;
+}
 
 typedef union LARGE_INTEGER {
     struct { DWORD LowPart; LONG HighPart; };

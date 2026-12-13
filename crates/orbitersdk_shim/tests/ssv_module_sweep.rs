@@ -86,6 +86,19 @@ fn baselines() -> Vec<(&'static str, usize, usize)> {
     // pre-include shield — bare max/min shadowed by class members need the
     // macro, and later-parsed <unordered_map> etc. need the shield).
     // Zeros hold. Only shrink from here.
+    // T72 re-pin: Surface/Sketchpad class round — DrawAPI.h now ships in
+    // the Orbitersdk.h chain (incomplete oapi::Sketchpad 122->0), typed
+    // GROUPEDITSPEC::Vtx + NTVERTEX normals (CISS 'void* not pointer-to-
+    // object' 240->0), GDI batch (SetTextColor/Arc/TextOut/XFORM...),
+    // oapiCreateSurfaceEx/OAPISURFACE_*, oapiCreateFontEx/oapiReleaseFont,
+    // HUD_SURFACE/oapiSetHUD*, oapiGetMeshGroup, trivial VESSEL4 getters
+    // (GetPitch/GetBank/GetAngularVel/...), global G, strcat_s 2/3-arg,
+    // MFDAPI.h alias header, and mps fwd-decls in the force-included compat
+    // header (SSV MSVC-PCH include order). OV 1262->361, tree 1273->403.
+    // COUNTS THAT ROSE (LCC 2->16, IUS_SRM2 2->11, Centaur 2->10) are
+    // un-masked true walls: the literal `MFDAPI.h: No such file` fatal abort
+    // counted 1 per TU and hid everything behind it (T69 precedent). Only
+    // shrink from here.
     vec![
         ("SRB", 1, 0),
         ("OTS", 1, 0),
@@ -98,11 +111,11 @@ fn baselines() -> Vec<(&'static str, usize, usize)> {
         ("LC39", 1, 1),
         ("SLC6", 1, 1),
         ("VAB", 4, 1),
-        ("IUS_SRM2", 2, 2),
-        ("Centaur", 2, 2),
-        ("LCC", 2, 2),
+        ("IUS_SRM2", 2, 11),
+        ("Centaur", 2, 10),
+        ("LCC", 2, 16),
         ("CT", 13, 2),
-        ("OV", 279, 1262),
+        ("OV", 279, 361),
     ]
 }
 

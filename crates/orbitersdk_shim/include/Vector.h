@@ -116,6 +116,11 @@ inline VECTOR3 _G(int i)
 
 // classic unit-test of header-only math: all inline, no host needed.
 inline double length(const VECTOR3 &v) { return _LENGTH(v); }
+/* T72: classic in-place normalise (Centaur GNC vectors; 2016 Vector.h) */
+inline void normalise(VECTOR3 &v) {
+    double l = _LENGTH(v);
+    if (l) { v.x /= l; v.y /= l; v.z /= l; }
+}
 inline double length2(const VECTOR3 &v) { return _DOTP(v, v); }
 inline double dotp(const VECTOR3 &a, const VECTOR3 &b) { return _DOTP(a, b); }
 inline VECTOR3 crossp(const VECTOR3 &a, const VECTOR3 &b) { return _CROSSP(a, b); }

@@ -16,8 +16,13 @@
 #include "Vector.h"
 #include "Mesh.h"
 #include "Vessel.h"
+#include "DrawAPI.h" /* T72: complete oapi::Sketchpad/Font for HUD+VC TUs */
 #include "orbitersdk_shim_abi.h"
 #include "orbitersdk_compat.h"
+
+/* T72: classic global gravity constant (2024 OrbiterAPI.h spelling; const
+ * => internal linkage, TU-local shadowing is legal) */
+const double G = 9.81;
 
 /* classic constants (upstream Orbitersdk.h #define block, parenthesised so
  * they work in `angle * RAD` usage as SSVlib writes it) */
@@ -218,11 +223,26 @@ void *oapiCreatePen(int style, int width, DWORD col,
                     int nstipple = 0, const DWORD *stipple = 0); /* warn-stub -> NULL */
 void *oapiCreateBrush(DWORD col, int nstipple = 0,
                       const DWORD *stipple = 0);    /* warn-stub -> NULL */
-void *oapiCreateFont(int height, bool prop, const char *face,
-                     int style = 0, int orientation = 0); /* warn-stub -> NULL */
+/* T72: 2016 spellings — create returns oapi::Font* (HUD.cpp stores it),
+ * ReleaseFont is the classic destroyer (DeleteFont kept for older callers) */
+oapi::Font *oapiCreateFont(int height, bool prop, const char *face,
+                           int style = 0, int orientation = 0); /* warn-stub -> NULL */
+oapi::Font *oapiCreateFontEx(int width, int height, int weight = 0,
+                             bool italic = false, bool underline = false,
+                             bool strikeout = false, const char *facename = 0,
+                             int escapement = 0, int orientation = 0); /* warn-stub -> NULL */
 void oapiDeletePen(void *pen);                      /* warn-stub */
 void oapiDeleteBrush(void *brush);                  /* warn-stub */
 void oapiDeleteFont(void *font);                    /* warn-stub */
+void oapiReleaseFont(oapi::Font *font);             /* warn-stub */
+/* T72: 2016 HUD control (OV/HUD.cpp) */
+enum { HUD_SURFACE = 1, HUD_NONE = 0 };
+void oapiSetHUDMode(int mode);                      /* warn-stub */
+int oapiGetHUDMode();                               /* warn-stub -> 0 */
+void oapiSetHUDIntensity(double intensity);         /* warn-stub */
+/* T72: classic group fetch (CISS bellow animation); fills nothing in v0 */
+void oapiGetMeshGroup(DEVMESHHANDLE hMesh, unsigned int group,
+                      void *spec);                  /* warn-stub */
 void *oapiGetSketchpad(SURFHANDLE hSurface);        /* warn-stub -> NULL */
 void *oapiGetDC(SURFHANDLE hSurface);               /* warn-stub -> NULL (HDC) */
 void oapiReleaseDC(SURFHANDLE hSurface, void *dc);  /* warn-stub */
@@ -335,6 +355,13 @@ inline SURFHANDLE oapiCreateSurface(HBITMAP bmp) {
 inline SURFHANDLE oapiCreateEmptySurface(unsigned int w, unsigned int h,
                                          const void *init = NULL) {
     (void)w; (void)h; (void)init; return (SURFHANDLE)malloc(1);
+}
+/* T72: 2016 extended surface factory (MDU VC tapes); flag values internal */
+enum { OAPISURFACE_TEXTURE = 0x1, OAPISURFACE_RENDERTARGET = 0x2,
+       OAPISURFACE_NOMIPMAPS = 0x4, OAPISURFACE_RENDER3D = 0x8 };
+inline SURFHANDLE oapiCreateSurfaceEx(unsigned int w, unsigned int h,
+                                      unsigned int options) {
+    (void)w; (void)h; (void)options; return (SURFHANDLE)malloc(1);
 }
 inline void oapiDestroySurface(SURFHANDLE h) { free(h); }
 

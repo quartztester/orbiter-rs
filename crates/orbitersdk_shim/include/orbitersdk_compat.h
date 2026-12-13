@@ -71,6 +71,10 @@ typedef short SHORT;
 #define _snprintf_s(buf, n, fmt, ...) snprintf(buf, n, fmt, __VA_ARGS__)
 #define strncpy_s(dst, n, src, cnt) strncpy(dst, src, cnt)
 #define strcpy_s(dst, src) strcpy(dst, src)
+/* T72: MSVC strcat_s has 2- and 3-arg forms; variadic macro dispatches. */
+inline char *orbitersdk_strcat_s(char *d, const char *s) { return strcat(d, s); }
+inline char *orbitersdk_strcat_s(char *d, size_t n, const char *s) { return strncat(d, s, n); }
+#define strcat_s(...) orbitersdk_strcat_s(__VA_ARGS__)
 #define _strnicmp strncasecmp
 #define _stricmp strcasecmp
 
@@ -169,6 +173,21 @@ public:
 // before the addon TU, so pre-declaring the two names in namespace mps
 // reproduces what MSVC effectively sees. Harmless for other addons (an
 // unused fwd decl); SSV's own `class SSMEController {...}` definitions match.
-namespace mps { class SSMEController; class PneumaticControlAssembly; }
+namespace mps {
+class SSMEController;
+class PneumaticControlAssembly;
+/* T72: OV/mps/DigitalComputerUnit.h (and SSMEController.h) use these names
+ * unqualified inside namespace mps without including their headers — MSVC
+ * built them via a forced precompiled include. Forward-declare the set;
+ * defining headers merely re-declare. */
+class DigitalComputerUnit;
+class ComputerInterfaceElectronics;
+class ComputerInterfaceElectronics_BLOCK_II;
+class SSMEControllerSW;
+class SSMEControllerSW_AD08;
+class VehicleInterfaceElectronics;
+class OutputElectronics;
+class PowerSupplyElectronics;
+} // namespace mps
 
 #endif // ORBITERSDK_SHIM_COMPAT_H

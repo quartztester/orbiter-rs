@@ -130,6 +130,13 @@ public:
         (void)len;
     }
     virtual void SetWorldTransform(const FMATRIX4 *pWT = 0) { (void)pWT; }
+    /* T72: 2016 HUD/VC extras (OV/HUD.cpp, MDU compass roses) */
+    virtual void SetWorldTransform2D(float scale, float angle,
+                                     const IVECTOR2 *cntr = 0) {
+        (void)scale; (void)angle; (void)cntr;
+    }
+    virtual unsigned int GetCharSize() { return 0; }
+    virtual int GetTextWidth(const char *txt) { (void)txt; return 0; }
     virtual int DrawMeshGroup(const MESHHANDLE hMesh, DWORD grp, int flags = 0,
                               const SURFHANDLE hTex = 0) {
         (void)hMesh;
@@ -160,5 +167,13 @@ public:
 };
 
 } // namespace oapi
+
+/* T72: SSV/HUD writes the font style enumerators unqualified (classic
+ * global spelling); the enum itself stays in namespace oapi. */
+#define FONT_NORMAL oapi::FONT_NORMAL
+#define FONT_BOLD oapi::FONT_BOLD
+#define FONT_UNDERLINE oapi::FONT_UNDERLINE
+#define FONT_ITALIC oapi::FONT_ITALIC
+#define FONT_STRIKEOUT oapi::FONT_STRIKEOUT
 
 #endif // ORBITERSDK_SHIM_DRAWSAPI_H
