@@ -1002,6 +1002,47 @@ pub fn spawn_addon_vessels(
     out
 }
 
+/// T81 (issue #24): the DRAW half of the addon vessel — every spawned addon
+/// vessel's real hull, resolved host-side from its own `AddMesh` keys (the
+/// shim's optional readback) and registered into `models` under the vessel's
+/// class, so `scenario_items` draws it per frame through the same
+/// `VesselModels` slot + transform path as native classes. Hull pick rule:
+/// the largest resolvable `.msh` among the keys — addon constructors add
+/// sub-meshes (VC, panels) around the hull, but the hull dwarfs them by
+/// orders of magnitude (measured: SSV OV.msh 21.4 MB vs next 0.65 MB).
+/// Sub-meshes need classic group transforms and stay deferred (issue #24).
+/// Returns `(class, hull key)` per attachment; empty addon list = no-op, so
+/// native-only scenarios are untouched.
+pub fn attach_addon_hulls(
+    renderer: &renderer::Renderer,
+    models: &mut renderer::VesselModels,
+    scenario: &scn::Scenario,
+    addon_vessels: &[(String, orbitersdk_shim::registry::AddonVessel)],
+    addons: &orbitersdk_shim::registry::AddonRegistry,
+) -> Vec<(String, String)> {
+    let mut attached: Vec<(String, String)> = Vec::new();
+    for (name, v) in addon_vessels {
+        let Some(sv) = scenario.vessels.iter().find(|x| &x.name == name) else {
+            continue;
+        };
+        let class = sv.class_name.as_deref().unwrap_or(name);
+        if attached.iter().any(|(c, _)| c.eq_ignore_ascii_case(class)) {
+            continue; // same class already attached
+        }
+        let hull = addons
+            .mesh_names(v)
+            .iter()
+            .filter_map(|k| Some((renderer::host_meshes::resolve_mesh_file(k)?, k.clone())))
+            .max_by_key(|(p, _)| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+            .and_then(|(_, k)| renderer::host_meshes::resolve_mesh(&k).map(|m| (k, m)));
+        if let Some((key, mesh)) = hull {
+            models.register_class_mesh(renderer, class, mesh);
+            attached.push((class.to_string(), key));
+        }
+    }
+    attached
+}
+
 /// T80 (issue #24): THE app's per-frame sim step, extracted verbatim from
 /// `draw_frame` (throttle sync -> RK4 substeps -> docked re-derivation)
 /// and extended with the addon lifecycle: for every addon-backed vessel,
@@ -1101,7 +1142,7 @@ pub fn build_scene(
         .unwrap_or_else(|| obcore::Mjd::new(51545.0));
     let scene =
         renderer::SolarSystemScene::new(renderer, &assets_dir().join("textures/planetary"))?;
-    let models = renderer::VesselModels::new(renderer, &meshes_dir(), &scenario.vessels);
+    let mut models = renderer::VesselModels::new(renderer, &meshes_dir(), &scenario.vessels);
     // T42: KSC launch-complex structures (upload once; placement is
     // recomputed per frame from the Earth-rotation state).
     let scenery = renderer::SceneryModels::new(renderer);
@@ -1140,6 +1181,14 @@ pub fn build_scene(
                 .collect::<Vec<_>>()
                 .join(" ")
         );
+    }
+    // T81 (issue #24): spawned addon vessels draw their REAL hull — resolved
+    // from each vessel's own AddMesh keys into the native VesselModels slot
+    // (same split_parts upload + scenario_items transform path). No addon
+    // vessels = no-op, so native-only frames stay byte-identical.
+    for (class, key) in attach_addon_hulls(renderer, &mut models, &scenario, &addon_vessels, addons)
+    {
+        eprintln!("addon hull {class}: {key}");
     }
     if let CameraTarget::Vessel(n) = &target {
         hud.focused = Some(n.clone());

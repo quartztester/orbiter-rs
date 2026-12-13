@@ -655,6 +655,28 @@ impl VesselModels {
     pub fn fallback(&self) -> &GpuMesh {
         &self.fallback
     }
+
+    /// T81 (issue #24): replace (or add) a class's model with a host-side
+    /// mesh — the addon's real hull, resolved from its own `AddMesh` keys
+    /// through [`crate::host_meshes::resolve_mesh`]. Bucketing + upload run
+    /// through the same [`Self::split_parts`] path as the config scan, so
+    /// `scenario_items` draws it per frame through the NATIVE vessel
+    /// transform path (no second transform path). Only the hull rides:
+    /// addon-code-added sub-meshes need classic group transforms (deferred,
+    /// issue #24 scope note).
+    pub fn register_class_mesh(&mut self, renderer: &Renderer, class: &str, mesh: msh::Mesh) {
+        self.unresolved.retain(|c| !c.eq_ignore_ascii_case(class));
+        let radius = mesh_radius(&mesh);
+        let parts = Self::split_parts(renderer, &self.assets, &mesh);
+        match self
+            .models
+            .iter_mut()
+            .find(|(c, _, _, _)| c.eq_ignore_ascii_case(class))
+        {
+            Some(e) => *e = (class.to_string(), mesh, parts, radius),
+            None => self.models.push((class.to_string(), mesh, parts, radius)),
+        }
+    }
 }
 
 /// Vessel attitude rotation from the scenario: modern `ATTITUDE` Euler
