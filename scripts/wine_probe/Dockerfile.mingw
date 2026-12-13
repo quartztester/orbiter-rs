@@ -1,0 +1,5 @@
+FROM wine32py:probe
+RUN dpkg --add-architecture i386 && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mingw-w64 lld && rm -rf /var/lib/apt/lists/*
+# lld-link needed: GNU ld cannot take explicit ordinals in .def on i386
+# (`name@ord` is parsed as stdcall decoration), lld-link speaks MSVC
+# /EXPORT:"name"@ord natively.
