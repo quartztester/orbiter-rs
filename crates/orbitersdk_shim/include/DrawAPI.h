@@ -97,6 +97,19 @@ public:
         MIDDLE = 0x20,
         BOTTOM = 0x30
     };
+    /* T73: nested vocab SSV spells qualified (MDU_AEPFD/MDU_OrbitPFD);
+     * values follow upstream DrawAPI.h (BK_*, MeshFlags). */
+    enum BgMode {
+        BK_TRANSPARENT = 0x100, /* distinct from GDI BK-mode ints: no-overload design */
+        BK_OPAQUE = 0x101
+    };
+    enum MeshFlags {
+        SMOOTH_SHADE = 0x1,
+        FLAT_SHADE = 0x2,
+        NO_SMOOTHING = 0x4,
+        SCALAR_MATERIAL = 0x8,
+        RENDER_ALL = 0x1000
+    };
 
     virtual ~Sketchpad() {}
 
@@ -168,12 +181,17 @@ public:
 
 } // namespace oapi
 
-/* T72: SSV/HUD writes the font style enumerators unqualified (classic
- * global spelling); the enum itself stays in namespace oapi. */
-#define FONT_NORMAL oapi::FONT_NORMAL
-#define FONT_BOLD oapi::FONT_BOLD
-#define FONT_UNDERLINE oapi::FONT_UNDERLINE
-#define FONT_ITALIC oapi::FONT_ITALIC
-#define FONT_STRIKEOUT oapi::FONT_STRIKEOUT
+/* T73: FontStyle + FONT_* move to a GLOBAL plain enum (C++11 allows the
+ * qualified `FontStyle::FONT_NORMAL` spelling MDU writes). The old macros
+ * (`#define FONT_NORMAL oapi::FONT_NORMAL`) macro-expanded even in the
+ * qualified spelling and produced `oapi::FontStyle::oapi::…` — the enum
+ * fixes both spellings at once. oapi::FontStyle stays for qualified users. */
+enum FontStyle {
+    FONT_NORMAL = 0,
+    FONT_BOLD = 1,
+    FONT_UNDERLINE = 2,
+    FONT_ITALIC = 4,
+    FONT_STRIKEOUT = 8
+};
 
 #endif // ORBITERSDK_SHIM_DRAWSAPI_H

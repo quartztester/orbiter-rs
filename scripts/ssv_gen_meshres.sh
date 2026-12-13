@@ -124,7 +124,35 @@ fi
 # upstream vcxproj also emits OV/meshres_vc_*.h, included by OV/vc/*.cpp as
 # '../meshres_vc_*.h'; quoted '../x' resolves as <I>/../x, so the dir passed
 # as -I for the includer's module subdir must exist one level under OV/.
-mkdir -p "$out/OV/vc"
+# T73: OV/eva_docking (ODS/TAA/ExtAL) and OV/comm (Ku) include
+# '../meshres_*.h' too — same trick for their dirs. Case-variant includes
+# (PanelA11_104_EDO.cpp wants meshres_vc_a11_104_EDO.h, vcxproj generated
+# ..._edo.h; MSVC FS is case-insensitive) get an exact-case forwarder.
+mkdir -p "$out/OV/vc" "$out/OV/eva_docking" "$out/OV/comm"
+python3 - "$ssv" "$out" <<'PYEOF'
+import re, sys, os
+ssv, out = sys.argv[1:3]
+made = 0
+for dirpath, dirs, files in os.walk(os.path.join(ssv, "OV")):
+    for fn in files:
+        if not fn.endswith(".cpp"):
+            continue
+        txt = open(os.path.join(dirpath, fn), encoding="utf-8", errors="ignore").read()
+        for inc in re.findall(r'#\s*include\s+"(\.\./meshres_[^"]+)"', txt):
+            name = inc[3:]
+            target = os.path.join(out, "OV", name)
+            if os.path.exists(target):
+                continue
+            lower = {f.lower(): f for f in os.listdir(os.path.join(out, "OV"))
+                     if os.path.isfile(os.path.join(out, "OV", f))}
+            real = lower.get(name.lower())
+            if real:  # case-variant forwarder (MSVC case-insensitive FS parity)
+                open(target, "w").write(
+                    "// generated alias: case-variant meshres include (ssv_gen_meshres.sh)\n"
+                    f'#include "{real}"\n')
+                made += 1
+print(f'meshres case-alias: {made}')
+PYEOF
 [ -f "$hgen/README.md" ] || cat > "$hgen/README.md" <<'EOF'
 # build/geninc — other SSV prebuild-generated headers
 
@@ -162,5 +190,15 @@ for dirpath, dirs, files in os.walk(ssv):
                 '// generated alias: MSVC backslash include for g++ (scripts/ssv_gen_meshres.sh)\n'
                 f'#include "{fwd}"\n')
             made += 1
+# T73: VAB/VAB_lua.cpp includes "lua\\lua.h" style; the tree bundles no Lua
+# (SSV linked the SDK's 5.4, code is 5.1-API). Forward to our own re-declared
+# shim headers in crates/orbitersdk_shim/include/lua/ (compile-only).
+for name in ("lua.h", "lualib.h", "lauxlib.h"):
+    lit = os.path.join(aliasdir, "lua\\" + name)
+    if not os.path.exists(lit):
+        open(lit, "w").write(
+            "// generated alias: VAB lua\\ backslash include -> shim lua re-decl\n"
+            f'#include "lua/{name}"\n')
+        made += 1
 print(f'compat-inc: {made} backslash aliases')
 PYEOF

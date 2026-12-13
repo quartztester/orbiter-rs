@@ -167,6 +167,23 @@ typedef void *MODULEHANDLE;
 #define OAPI_KEY_MINUS 0x6D
 #define OAPI_KEY_COMMA  0xBC
 #define OAPI_KEY_SEMICOLON 0xBA
+/* T73: MDU keyboard walls (classic VK values; FN has no upstream VK — SSV
+ * only stores/compares it, value is shim-internal) */
+#define OAPI_KEY_ESCAPE 0x1B
+#define OAPI_KEY_FN     0xFF
+#define OAPI_KEY_SPACE  0x20
+#define OAPI_KEY_F1  0x70
+#define OAPI_KEY_F2  0x71
+#define OAPI_KEY_F3  0x72
+#define OAPI_KEY_F4  0x73
+#define OAPI_KEY_F5  0x74
+#define OAPI_KEY_F6  0x75
+#define OAPI_KEY_F7  0x76
+#define OAPI_KEY_F8  0x77
+#define OAPI_KEY_F9  0x78
+#define OAPI_KEY_F10 0x79
+#define OAPI_KEY_F11 0x7A
+#define OAPI_KEY_F12 0x7B
 /* keystate array test (upstream macro: sc = OAPI_KEY_*, kstate[sc] & 0x80) */
 #define KEYDOWN(k, sc) ((k)[sc] & 0x80)
 
@@ -246,6 +263,56 @@ void oapiGetMeshGroup(DEVMESHHANDLE hMesh, unsigned int group,
 void *oapiGetSketchpad(SURFHANDLE hSurface);        /* warn-stub -> NULL */
 void *oapiGetDC(SURFHANDLE hSurface);               /* warn-stub -> NULL (HDC) */
 void oapiReleaseDC(SURFHANDLE hSurface, void *dc);  /* warn-stub */
+} /* extern "C" — T73 pause: the batch below needs C++ linkage
+     (overloads + templates are illegal in extern "C" blocks) */
+/* ---- T73 free-function batch (SSV MDU/MDU_*_Display/pads/GNC) ---- */
+/* frames of reference (2024 OrbiterAPI REFFRAME spellings; GNC + vector
+ * getters take them) */
+typedef enum {
+    FRAME_GLOBAL,    /* global (ecliptic) frame */
+    FRAME_LOCAL,     /* local object frame */
+    FRAME_REFLOCAL,  /* local reference object frame */
+    FRAME_HORIZON    /* local horizon frame */
+} REFFRAME;
+void oapiReleaseSketchpad(oapi::Sketchpad *skp);    /* warn-stub */
+void oapiReleasePen(oapi::Pen *pen);                /* warn-stub */
+void oapiReleaseBrush(oapi::Brush *brush);          /* warn-stub */
+void oapiClearSurface(SURFHANDLE surf, DWORD col = 0); /* warn-stub */
+oapi::Font *oapiCreateFontEx(int height, const char *face, int width = 0,
+                             int weight = 400, FontStyle style = FONT_NORMAL,
+                             float spacing = 0.0f); /* 2024 form; warn-stub -> NULL */
+MESHHANDLE oapiLoadMesh(const char *fname);         /* SSV fork form; warn-stub -> NULL */
+void oapiDeleteMesh(MESHHANDLE hMesh);              /* warn-stub */
+double oapiGetSysTime(void);                        /* 2024 form; warn-stub -> 0 */
+void oapiGetObjectName(OBJHANDLE hObj, char *name, int n); /* warn-stub */
+void oapiWriteScenario_vec(FILEHANDLE scn, const char *key,
+                           const VECTOR3 &vec);     /* warn-stub */
+/* pad dialogs (2010 DlgCtrl-era free surface; LC39/SLC6/VAB). Callbacks
+ * are `BOOL CALLBACK f(HWND,UINT,WPARAM,LPARAM)`; templates so the proc and
+ * the template-name spellings (const char* AND int ids) bind without casts. */
+#define DLG_CAPTIONCLOSE   0x0001
+#define DLG_CAPTIONMIN     0x0002
+#define DLG_CAPTIONMAX     0x0004
+#define DLG_CAPTIONRESTORE 0x0008
+#define DLG_NOTITLE        0x0010
+#define DLG_MODAL          0x0100
+void *oapiGetDialogContext(HWND hDlg);              /* warn-stub -> NULL */
+bool oapiCloseDialog(HWND hDlg);                    /* warn-stub */
+long long oapiDefDialogProc(HWND hDlg, UINT uMsg, WPARAM wp, LPARAM lp); /* -> 0 */
+template <typename Tpl, typename Proc>
+HWND oapiOpenDialogEx(void *hinst, Tpl tpl, Proc proc,
+                      unsigned int caps, void *context) {
+    (void)hinst; (void)tpl; (void)proc; (void)caps; (void)context; return 0;
+}
+void oapiRegisterCustomControls(void *hinst);       /* warn-stub (HINSTANCE) */
+void oapiUnregisterCustomControls(void *hinst);     /* warn-stub */
+/* T73: SSV fork two-arg MFD registration (id by ref + spec record) */
+template <class Id, class Spec>
+int oapiRegisterMFD(Id id, Spec *spec) { (void)id; (void)spec; return -1; }
+/* classic docking plumbing free fn (SSV ODS; host has no dock rig) */
+OBJHANDLE oapiGetDockOwner(DOCKHANDLE dock);        /* warn-stub -> NULL */
+void oapiSetAutoCapture(DOCKHANDLE dock, bool enable); /* warn-stub (SSV ODS) */
+extern "C" {
 /* classic object-type query (XenonLights) */
 #define OBJTP_STAR     1
 #define OBJTP_PLANET   2
@@ -449,6 +516,25 @@ char *oapiDebugString(void);
  * MFDAPI.h is NOT vendored and its framework is NOT reimplemented: MFD2
  * carries ONLY the virtual surface SSV's CRT/MDU override (all default
  * no-op). Behaviourless by design — see coverage table in src/lib.rs. */
+/* T73: MFDBUTTONMENU completed (SSV MFD modules brace-initialise static
+ * tables of it — an opaque record made every `mnu[][]` an incomplete-type
+ * error). Field shapes re-declared from SSV initialisers: {"label", id,
+ * 'K'} = {label, id, flag} with context defaulted, classic 4-field record. */
+struct MFDBUTTONMENU {
+    const char *label; /* item text */
+    int id;            /* item identifier (addon-internal) */
+    int flag;          /* display flag (classic char 'U'/'1'... spellings) */
+    int context;       /* context id (0 default) */
+};
+/* T73: classic MFD framework messages (SSV clbkMsg switches on these;
+ * values are shim-internal, only distinctness matters) */
+enum {
+    OAPI_MSG_MFD_OPENED = 0x5000,
+    OAPI_MSG_MFD_CLOSED,
+    OAPI_MSG_MFD_SIZECHANGED,
+    OAPI_MSG_MFD_REDRAW,
+    OAPI_MSG_MFD_MODESELECTED
+};
 class MFDBASEMODE {
 public:
     virtual ~MFDBASEMODE() {}
@@ -461,9 +547,34 @@ public:
 class MFD2 : public MFDBASEMODE {
 public:
     DWORD mx, my;
+    /* T73: classic MFD2 drawing surface SSV uses directly: W/H dimensions
+     * (aliases of mx/my) + Title/Clear/InvalidateDisplay helpers. */
+    DWORD W, H;
     VESSEL4 *vessel;
-    MFD2(DWORD _w, DWORD _h, VESSEL4 *v) : mx(_w), my(_h), vessel(v) {}
+    OBJHANDLE pV; /* T73: classic MFDAPI sugar SSV CRT uses for the vessel */
+    MFD2(DWORD _w, DWORD _h, VESSEL4 *v)
+        : mx(_w), my(_h), W(_w), H(_h), vessel(v), pV(v) {}
     virtual ~MFD2() {}
+    void Title(oapi::Sketchpad *skp, const char *text) { (void)skp; (void)text; }
+    void Clear(oapi::Sketchpad *skp) { (void)skp; }
+    void Frame(oapi::Sketchpad *skp) { (void)skp; }
+    void InvalidateDisplay() {}
+};
+/* T73: MFD free-function surface (SSV CRT/MDU inter-module plumbing;
+ * no MFD framework behind them — warn-stub model). */
+int oapiRegisterMFD(const char *mfddesc);              /* warn-stub -> -1 */
+void oapiOpenMFD(int mode, int mfd);                   /* SSV 2-arg form */
+void oapiCloseMFD(int mfd);                            /* warn-stub */
+int oapiGetMFDMode(int mfd);                           /* warn-stub -> 0 */
+void oapiSendMFDKey(int mfd, DWORD key);               /* warn-stub */
+bool oapiProcessMFDButton(int mfd, int button, int event); /* warn-stub -> false */
+/* T73: SSV OrbitDAP fork types (declared from usage — the only reads are
+ * param.T and pass-through into VESSEL4::GetElements warn-stub). */
+struct ELEMENTS {
+    double a, e, i, raan, argp, mn; /* classic keplerian set (unused fields) */
+};
+struct ORBITPARAM {
+    double T = 0.0; /* orbital period [s] */
 };
 #endif
 

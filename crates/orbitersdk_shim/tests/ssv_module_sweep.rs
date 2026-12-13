@@ -99,6 +99,24 @@ fn baselines() -> Vec<(&'static str, usize, usize)> {
     // un-masked true walls: the literal `MFDAPI.h: No such file` fatal abort
     // counted 1 per TU and hid everything behind it (T69 precedent). Only
     // shrink from here.
+    // T73 re-pin: fixable-tail round. GDI batch #2 (LOWORD/HIWORD,
+    // CreateFont charset/quality/pitch constants, GetDC/SetGraphicsMode/
+    // GM_*/SRCPAINT/SRCAND/LOGBRUSH/HOLLOW_BRUSH), MFD surface completion
+    // (MFDBUTTONMENU record + mnu tables, OAPI_MSG_MFD_*, MFD2 W/H/Title/
+    // InvalidateDisplay, Register/Open/GetMode/SendKey/ProcessButton
+    // fns), Sketchpad release/clear + 2024 CreateFontEx form, global
+    // FontStyle enum (macro-poisoned `FontStyle::FONT_NORMAL` fixed),
+    // REFFRAME + vector getters (Get*Vector/GetEquPos/GetPMI/HorizonRot/
+    // GetAnimation...), VESSELSTATUS2 2005 counters, classic docking rig
+    // (ODS), pad dialogs (DlgCtrl.h alias + oapi*Dialog + WM_*/IDC*),
+    // lua\ shim headers (VAB), meshres subdir dirs + case-variant alias,
+    // MSVC secure-str overload set, OAPI_KEY_F*/ESCAPE/SPACE, dot().
+    // LC39/SLC6/VAB/LCC/IUS_SRM2/Centaur reach FULL ZERO (linkable,
+    // build/so_t73/). OV 361->176: 171 CTAD + 5 'MSVC legacy rvalue-to-
+    // non-const-ref binding' (SSV-internal member WriteCOMPOOL_VD signatures,
+    // no overload slot exists — same compiler-wall class as CTAD, gcc-12
+    // AND clang-14 reject under -fpermissive -fms-extensions; probe
+    // verified). Tree 403->178. CT 2 = its two CTAD-pure files.
     vec![
         ("SRB", 1, 0),
         ("OTS", 1, 0),
@@ -108,14 +126,14 @@ fn baselines() -> Vec<(&'static str, usize, usize)> {
         ("ET", 1, 0),
         ("MLP", 1, 0),
         ("Xenon_Lights", 1, 0),
-        ("LC39", 1, 1),
-        ("SLC6", 1, 1),
-        ("VAB", 4, 1),
-        ("IUS_SRM2", 2, 11),
-        ("Centaur", 2, 10),
-        ("LCC", 2, 16),
+        ("LC39", 1, 0),
+        ("SLC6", 1, 0),
+        ("VAB", 4, 0),
+        ("IUS_SRM2", 2, 0),
+        ("Centaur", 2, 0),
+        ("LCC", 2, 0),
         ("CT", 13, 2),
-        ("OV", 279, 361),
+        ("OV", 279, 176),
     ]
 }
 

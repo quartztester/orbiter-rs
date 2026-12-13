@@ -69,8 +69,40 @@ typedef short SHORT;
 #define sscanf_s      sscanf
 #define sprintf_s     snprintf
 #define _snprintf_s(buf, n, fmt, ...) snprintf(buf, n, fmt, __VA_ARGS__)
-#define strncpy_s(dst, n, src, cnt) strncpy(dst, src, cnt)
-#define strcpy_s(dst, src) strcpy(dst, src)
+/* T73: MSVC secure-str macros could not carry the template overloads SSV
+ * compiles against (char[N] dests, (d,s,c) MSVC form). Replace with the
+ * overload set; semantics stay 1:1 with the old macros for the arities the
+ * tree actually calls (bounds are not enforced — compile-compat only). */
+template <size_t N>
+inline char *strcpy_s(char (&dst)[N], const char *src) { return strcpy(dst, src); }
+template <size_t N>
+inline char *strcpy_s(char (&dst)[N], size_t cnt, const char *src) {
+    (void)cnt; return strcpy(dst, src);
+}
+inline char *strcpy_s(char *dst, size_t cnt, const char *src) {
+    size_t i = 0;
+    for (; i + 1 < cnt && src[i]; ++i) dst[i] = src[i];
+    dst[i] = 0;
+    return dst;
+}
+template <size_t N>
+inline char *strncpy_s(char (&dst)[N], const char *src, size_t cnt) {
+    strncpy(dst, src, cnt);
+    dst[N - 1] = 0;
+    return dst;
+}
+inline char *strncpy_s(char *dst, size_t cnt, const char *src) {
+    return strncpy(dst, src, cnt);
+}
+template <class D, class S, class C>
+inline char *strncpy_s(D &&dst, size_t n, S &&src, C cnt) {
+    (void)n; return strncpy(dst, src, cnt); /* legacy macro arity (n unused) */
+}
+/* T73: MSVC _tfopen_s used by OV/dps/EIU.cpp */
+inline int fopen_s(FILE **f, const char *name, const char *mode) {
+    *f = fopen(name, mode);
+    return *f ? 0 : 1;
+}
 /* T72: MSVC strcat_s has 2- and 3-arg forms; variadic macro dispatches. */
 inline char *orbitersdk_strcat_s(char *d, const char *s) { return strcat(d, s); }
 inline char *orbitersdk_strcat_s(char *d, size_t n, const char *s) { return strncat(d, s, n); }
@@ -176,6 +208,10 @@ public:
 namespace mps {
 class SSMEController;
 class PneumaticControlAssembly;
+class SSME;   /* T73: OV/mps/PneumaticControlAssembly.h ctor param (same
+               * MSVC-PCH include-order ism as the rest of this block) */
+class HeSysEng; /* T73: same, ctor 2nd param */
+class SimpleGPCSystem; /* T73: target of the WriteCOMPOOL_VD rvalue shim */
 /* T72: OV/mps/DigitalComputerUnit.h (and SSMEController.h) use these names
  * unqualified inside namespace mps without including their headers — MSVC
  * built them via a forced precompiled include. Forward-declare the set;
@@ -189,5 +225,14 @@ class VehicleInterfaceElectronics;
 class OutputElectronics;
 class PowerSupplyElectronics;
 } // namespace mps
+
+/* T73: SLC6.cpp calls its friend-declared dialog proc before the
+ * definition; gcc does not inject friend names into ordinary lookup
+ * (MSVC /permissive legacy). Pre-declare at global scope — types match the
+ * later `BOOL CALLBACK SLC6_DlgProc(HWND,UINT,WPARAM,LPARAM)` definition
+ * exactly: BOOL=int, HWND=void*, UINT=unsigned int, WPARAM=unsigned long
+ * long, LPARAM=long long (our windows.h stand-in's resolutions). Harmless
+ * in other TUs. */
+extern int SLC6_DlgProc(void *, unsigned int, unsigned long long, long long);
 
 #endif // ORBITERSDK_SHIM_COMPAT_H

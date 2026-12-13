@@ -331,6 +331,12 @@ class VESSEL4;   // defined below; needed by the handle typedefs
 typedef VESSEL4 VESSEL;          /* classic class name */
 typedef VESSEL4 *OBJHANDLE;      /* object handle == vessel pointer (v0) */
 typedef void *ATTACHMENTHANDLE;  /* opaque (classic) */
+/* T73: OrbitDAP fork record tags (defined in Orbitersdk.h; fwd here keeps
+ * Vessel.h self-contained for the GetElements warn-stub). */
+struct ELEMENTS;
+struct ORBITPARAM;
+/* Undock(ALLDOCKS) classic sentinel */
+#define ALLDOCKS ((DOCKHANDLE)-1)
 typedef void *NOTEHANDLE;        /* nav-mode note (classic, opaque) */
 typedef void *DOCKHANDLE;        /* docking port (classic, opaque) */
 typedef void *CAMERAHANDLE;      /* D3D9Client camera (classic, opaque) */
@@ -356,6 +362,11 @@ struct VESSELSTATUS2 {
     OBJHANDLE rbody;       /* reference body for rpos/rvel */
     int flag;              /* 2005 status flags */
     void *fuel, *thruster, *dockinfo; /* 2005 optional detail arrays */
+    /* T73: 2005-era legacy detail counters (SSV DragChute clbkSetStateEx
+     * probes them; version tells readers these are only meaningful for the
+     * 2005 superset, same rule as fuel/thruster/dockinfo above) */
+    int xpdr, port;        /* 2005 crosspair / port id */
+    int nthruster, nfuel, ndockinfo; /* array counts for the above */
 };
 
 /* Orbiter 2005-era vessel base name. Real class (not a VESSEL4 typedef):
@@ -446,6 +457,11 @@ public:
     double GetThrusterIsp(THRUSTER_HANDLE h) const; // warn-stub -> 0 (no ISP model yet)
     void Local2Global(const VECTOR3 &l, VECTOR3 &g) const; // warn-stub -> copy
     void Global2Local(const VECTOR3 &g, VECTOR3 &l) const; // warn-stub -> copy
+    /* T73: horizon-frame rotator + relative-frame converter (SSV fork API;
+     * DragChute/AerojetDAP/AscentDAP call sites re-declared from usage).
+     * Inline bodies so .so links never miss them. */
+    void HorizonRot(const VECTOR3 &l, VECTOR3 &g) const { g = l; } // warn-stub -> copy
+    void Local2Rel(const VECTOR3 &l, VECTOR3 &g) const { g = l; }  // warn-stub -> copy
     void LocalRot(const VECTOR3 &l, VECTOR3 &g) const;     // warn-stub -> copy
     void GlobalRot(const VECTOR3 &g, VECTOR3 &l) const;    // warn-stub -> copy
     int CreateAnimation(double t0 = 0.0);      // warn-stub -> -1 (no anim rig v0)
@@ -563,9 +579,52 @@ public:
     double GetSlipAngle() const { return 0.0; }     // warn-stub
     void GetAngularVel(VECTOR3 &w) const { w.x = w.y = w.z = 0; }   // warn-stub
     void GetForceVector(VECTOR3 &f) const { f.x = f.y = f.z = 0; }  // warn-stub
-    void GetThrustVector(VECTOR3 &t) const { t.x = t.y = t.z = 0; } // warn-stub
+    bool GetThrustVector(VECTOR3 &t) const { t.x = t.y = t.z = 0; return true; } // 2016 bool form
     void GetCameraOffset(VECTOR3 &ofs) const { ofs.x = ofs.y = ofs.z = 0; } // warn-stub
     void RegisterAnimation() {}                     // warn-stub (CISS)
+    /* ---- T73: GNC/vector + misc 2016/fork surface (SSV OV walls; all
+     * inline warn-stubs: accept the call, change nothing) ---- */
+    bool GetWeightVector(VECTOR3 &g) const { g.x = g.y = g.z = 0; return true; }
+    bool GetLiftVector(VECTOR3 &l) const { l.x = l.y = l.z = 0; return true; }
+    bool GetDragVector(VECTOR3 &d) const { d.x = d.y = d.z = 0; return true; }
+    bool GetAirspeedVector(int frame, VECTOR3 &v) const { v.x = v.y = v.z = 0; return true; }
+    bool GetGroundspeedVector(int frame, VECTOR3 &v) const { v.x = v.y = v.z = 0; return true; }
+    OBJHANDLE GetEquPos(double &longitude, double &latitude, double &radius) const {
+        longitude = latitude = radius = 0; return 0; }        // warn-stub
+    void GetPMI(VECTOR3 &pmi) const { pmi.x = pmi.y = pmi.z = 0; } // warn-stub
+    double GetAnimation(int anim) const { (void)anim; return 0.0; } // warn-stub -> 0
+    bool NonsphericalGravityEnabled() const { return true; }  // fork API
+    void SetWheelbrakeLevel(double level, int wheel, bool disable) {
+        (void)level; (void)wheel; (void)disable; }            // fork API
+    void SetMaxWheelbrakeForce(double force) { (void)force; } // fork API
+    void SetDefaultPropellantResource(PROPELLANT_HANDLE h) { (void)h; } // fork API
+    DWORD GetAttachmentIndex(ATTACHMENTHANDLE ah) const { (void)ah; return 0; } // 2016
+    bool DelLightEmitter(LightEmitter *le) const { (void)le; return true; }     // 2016
+    void CreateVariableDragElement(double *drag, double factor,
+                                   const VECTOR3 &ref) const {
+        (void)drag; (void)factor; (void)ref; }                // 2016
+    void GetElements(OBJHANDLE body, ELEMENTS &el, ORBITPARAM *param) const {
+        (void)body; (void)el; (void)param; }          // fork; records in Orbitersdk.h
+    /* T73: classic docking rig (SSV ODS; warn-stubs: no dock rig in host). */
+    DOCKHANDLE CreateDock(const VECTOR3 &pos, const VECTOR3 &dir,
+                          const VECTOR3 &rot, bool autolock = false) {
+        (void)pos; (void)dir; (void)rot; (void)autolock; return 0; }
+    bool Dock(OBJHANDLE hVessel, DOCKHANDLE adock, DOCKHANDLE vdoock, int model) {
+        (void)hVessel; (void)adock; (void)vdoock; (void)model; return true; }
+    void Undock(DOCKHANDLE dock, double push = 0.0) { (void)dock; (void)push; }
+    OBJHANDLE GetDockStatus(DOCKHANDLE dock) const { (void)dock; return 0; }
+    int GetDockIndex(DOCKHANDLE dock) const { (void)dock; return -1; }
+    DOCKHANDLE GetProxyDock(DOCKHANDLE dock) const { (void)dock; return 0; }
+    void GetDockParams(DOCKHANDLE dock, VECTOR3 &pos, VECTOR3 &dir,
+                       VECTOR3 &rot) const {
+        (void)dock; pos.x = pos.y = pos.z = 0;
+        dir.x = dir.y = dir.z = 0; rot.x = rot.y = rot.z = 0; }
+    void MoveDock(DOCKHANDLE dock, const VECTOR3 &pos, const VECTOR3 &dir,
+                  const VECTOR3 &rot) {
+        (void)dock; (void)pos; (void)dir; (void)rot; }
+    bool GetTargetDockAlignment(DOCKHANDLE dock, DOCKHANDLE proxydock,
+                                VECTOR3 *ref, VECTOR3 *dir, VECTOR3 *rot) const {
+        (void)dock; (void)proxydock; (void)ref; (void)dir; (void)rot; return false; }
     OBJHANDLE GetGravityRef() const;                // warn-stub -> NULL
     void SetCameraShiftRange(const VECTOR3 &ofsmin, const VECTOR3 &ofsmax,
                              const VECTOR3 &ofsdef);

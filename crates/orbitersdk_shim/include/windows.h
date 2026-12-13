@@ -165,6 +165,59 @@ static inline BOOL ModifyWorldTransform(HDC dc, const XFORM *x, UINT mode) {
     (void)dc; (void)x; (void)mode; return 1;
 }
 
+/* T73: GDI batch #2 (SSV MDU/MDU_*_Display, MFD LOWORD/HIWORD idiom).
+ * Compile-only stubs, same model as above; constants match Win32 values. */
+#ifndef FALSE
+#define FALSE 0
+#endif
+#ifndef TRUE
+#define TRUE 1
+#endif
+#define LOWORD(l) ((WORD)((DWORD)(l) & 0xFFFF))
+#define HIWORD(l) ((WORD)(((DWORD)(l) >> 16) & 0xFFFF))
+#define ANSI_CHARSET 0
+#define DEFAULT_CHARSET 1
+#define OUT_DEFAULT_PRECIS 0
+#define CLIP_DEFAULT_PRECIS 0
+#define DEFAULT_QUALITY 0
+#define DRAFT_QUALITY 1
+#define PROOF_QUALITY 2
+#define NONANTIALIASED_QUALITY 3
+#define ANTIALIASED_QUALITY 4
+#define DEFAULT_PITCH 0
+#define FIXED_PITCH 1
+#define VARIABLE_PITCH 2
+#define BS_SOLID 0
+#define BS_NULL 1
+#define BS_HOLLOW 1
+#define HOLLOW_BRUSH NULL_BRUSH
+#define SRCCOPY 0x00CC0020
+#define SRCPAINT 0x00EE0086
+#define SRCAND 0x008800C6
+#define SRCINVERT 0x00660046
+#define GM_COMPATIBLE 1
+#define GM_ADVANCED 2
+#define GM_LAST 3
+typedef struct tagLOGBRUSH { UINT lbStyle; COLORREF lbColor; LONG lbHatch; } LOGBRUSH;
+static inline HDC GetDC(HWND hwnd) { (void)hwnd; return 0; }
+static inline int ReleaseDC(HWND hwnd, HDC dc) { (void)hwnd; (void)dc; return 1; }
+static inline int SetGraphicsMode(HDC dc, int mode) { (void)dc; (void)mode; return GM_COMPATIBLE; }
+/* message-box/dialog vocabulary (SSV pads) */
+#define WM_COMMAND 0x0111
+#define WM_SHOWWINDOW 0x0018
+#define WM_CLOSE 0x0010
+#define WM_DESTROY 0x0002
+#define WM_LBUTTONDOWN 0x0201
+#define IDCANCEL 2
+#define IDOK 1
+static inline HWND GetDlgItem(HWND d, int id) { (void)d; (void)id; return 0; }
+static inline BOOL EnableWindow(HWND w, BOOL e) { (void)w; (void)e; return 1; }
+static inline DWORD GetLastError(void) { return 0; }
+static inline HPEN ExtCreatePen(int pstyle, int width, const LOGBRUSH *lb,
+                                int nstyle, const DWORD *styledashes) {
+    (void)pstyle; (void)width; (void)lb; (void)nstyle; (void)styledashes; return 0;
+}
+
 typedef union LARGE_INTEGER {
     struct { DWORD LowPart; LONG HighPart; };
     LONGLONG QuadPart;

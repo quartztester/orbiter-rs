@@ -202,6 +202,8 @@ inline void vecsub(VECTOR3 *dst, const VECTOR3 *a, const VECTOR3 *b)
     *dst = *a - *b;
 }
 inline double vecdot(const VECTOR3 *a, const VECTOR3 *b) { return dotp(*a, *b); }
+/* T73: bare `dot(a,b)` spelling (SSV ODS + GNC use it alongside dotp) */
+inline double dot(const VECTOR3 &a, const VECTOR3 &b) { return dotp(a, b); }
 inline void vcross(VECTOR3 *dst, const VECTOR3 *a, const VECTOR3 *b)
 {
     *dst = crossp(*a, *b);
