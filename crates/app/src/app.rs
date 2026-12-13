@@ -689,6 +689,14 @@ pub struct Scene {
     /// Stepped unconditionally in the frame step section — dock state is not
     /// an input anywhere on this type (the upstream #227 regression gate).
     anim: renderer::animation::AnimHost,
+    /// T80 (issue #24): live addon vessel handles (name -> instance),
+    /// spawned at scenario load by [`spawn_addon_vessels`]; pumped with
+    /// clbkPreStep/clbkPostStep in [`step_addon_sims`] every frame.
+    addon_vessels: Vec<(String, orbitersdk_shim::registry::AddonVessel)>,
+    /// T80: addon main-engine nominal thrust (N) per vessel, adopted from
+    /// the addon's caps once usable — the throttle-sync baseline that
+    /// native vessels take from `VesselConfig::default().thrust_n`.
+    addon_nominal: Vec<(String, f64)>,
 }
 
 /// T44: GPU meshes for the docking debug draw (see [`Scene::debug_dock`]).
@@ -840,6 +848,237 @@ pub fn save_scenario(
     unreachable!()
 }
 
+/// T80 (issue #24): bridge-seed one flight sim per simulatable vessel —
+/// the exact sequence `build_scene` runs (kept as a free fn so headless
+/// tests drive the SAME seeding path without a GPU).
+pub fn seed_sims(
+    scenario: &scn::Scenario,
+    eph: &ephem::Ephemeris,
+    mjd: &obcore::Mjd,
+) -> Vec<(String, physics::VesselSim)> {
+    let focus_body = physics::bridge::focus_body(scenario);
+    physics::bridge::initial_states(scenario, &eph.system, mjd)
+        .into_iter()
+        .filter_map(|(vname, st)| {
+            let v = scenario.vessels.iter().find(|x| x.name == vname)?;
+            let base = physics::bridge::primary_body(v, focus_body.as_deref());
+            let body = eph.system.lookup(base)?;
+            let mut sim = physics::VesselSim::orbital(
+                physics::VesselConfig::default(),
+                physics::Primary::from_body(body),
+                st,
+            );
+            // T44: class docking ports (DG's nose port is upstream
+            // geometry, DeltaGlider.cpp:1023; others one origin port).
+            sim.hardpoints =
+                physics::hardpoints_for_class(v.class_name.as_deref().unwrap_or(&v.name));
+            // T61 (issue #15): scenario-declared touchdown gear (empty
+            // unless the vessel records TOUCHDOWN lines = clamp path).
+            sim.touchdown_points = physics::bridge::touchdown_points(v);
+            Some((vname, sim))
+        })
+        .collect()
+}
+
+/// T80: temporarily point a process-global host seam env var at this
+/// spawn, restoring the previous value on drop (classic host seams are
+/// per-vessel; the shim reads them at set_caps/spawn time; app is
+/// single-threaded, so save/restore around each spawn is sound).
+struct EnvSeam(&'static str, Option<std::ffi::OsString>);
+
+impl EnvSeam {
+    fn set(key: &'static str, val: Option<&std::path::Path>) -> Self {
+        let prev = std::env::var_os(key);
+        match val {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
+        EnvSeam(key, prev)
+    }
+}
+
+impl Drop for EnvSeam {
+    fn drop(&mut self) {
+        match &self.1 {
+            Some(v) => std::env::set_var(self.0, v),
+            None => std::env::remove_var(self.0),
+        }
+    }
+}
+
+/// T80: the verbatim VESSEL block of `name` from raw scenario text —
+/// lines between the `NAME[:CLASS]` header inside BEGIN_SHIPS..END_SHIPS
+/// and its `END` (both terminators excluded, exactly what the classic
+/// host feeds clbkLoadStateEx). None if the vessel has no block.
+fn vessel_block(scn_text: &str, name: &str) -> Option<String> {
+    let mut inside = false;
+    let mut started = false;
+    let mut out = String::new();
+    for line in scn_text.lines() {
+        let t = line.trim();
+        if !started {
+            if t == "BEGIN_SHIPS" {
+                inside = true;
+                started = true;
+            }
+            continue;
+        }
+        if inside {
+            let head = t.split(':').next().unwrap_or("");
+            if head.eq_ignore_ascii_case(name) {
+                inside = false; // header seen; collect until END
+                continue;
+            }
+        } else if t == "END" {
+            return Some(out);
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if started && !inside && !out.is_empty() {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// T80 (issue #24): THE game-side addon spawn (same choke point as cli's
+/// `class()` consult): every scenario vessel whose class an ENABLED addon
+/// registers AND that got a bridge sim spawns through the shim with its
+/// in-memory scenario block. Host seams per spawn: the vessel .cfg is the
+/// classic `Config/Vessels/<class>.cfg` (user-authored, like upstream),
+/// else a `.cfg` sitting next to the addon dir; absent -> classic no-cfg
+/// path. Empty registry / no addon classes = empty Vec, zero behavior
+/// change for stock scenarios.
+pub fn spawn_addon_vessels(
+    scenario: &scn::Scenario,
+    sims: &[(String, physics::VesselSim)],
+    mjd: obcore::Mjd,
+    addons: &orbitersdk_shim::registry::AddonRegistry,
+    scn_text: &str,
+) -> Vec<(String, orbitersdk_shim::registry::AddonVessel)> {
+    use orbitersdk_shim::registry as reg;
+    if addons.modules().is_empty() {
+        return Vec::new(); // hot path unchanged with no addons installed
+    }
+    let mut out = Vec::new();
+    for v in &scenario.vessels {
+        let class = v.class_name.as_deref().unwrap_or(&v.name);
+        if addons.class(class).is_none() {
+            continue;
+        }
+        if !sims.iter().any(|(n, _)| *n == v.name) {
+            continue;
+        }
+        // Classic vessel-cfg search (first hit): Config/Vessels/<class>.cfg
+        // (the exact upstream location), then the addon dir and its ext/.
+        let cfg_dir = reg::addons_cfg_path()
+            .parent()
+            .map(|p| p.join("Vessels"))
+            .unwrap_or_else(|| std::path::PathBuf::from("Config/Vessels"));
+        let addon_dir = reg::default_addon_dir();
+        let cfg = [
+            cfg_dir.join(format!("{class}.cfg")),
+            addon_dir.join(format!("{class}.cfg")),
+            addon_dir.join("ext").join(format!("{class}.cfg")),
+        ]
+        .into_iter()
+        .find(|p| p.is_file());
+        let _seam = EnvSeam::set("ORBITER_VESSEL_CFG", cfg.as_deref());
+        let spawned = match vessel_block(scn_text, &v.name) {
+            Some(block) => addons.spawn_from_block(class, mjd.0, &block),
+            None => addons.spawn(class, mjd.0),
+        };
+        drop(_seam);
+        match spawned {
+            Some(av) => out.push((v.name.clone(), av)),
+            None => eprintln!(
+                "warning: addon class {class} spawn failed for {vname}",
+                vname = v.name
+            ),
+        }
+    }
+    out
+}
+
+/// T80 (issue #24): THE app's per-frame sim step, extracted verbatim from
+/// `draw_frame` (throttle sync -> RK4 substeps -> docked re-derivation)
+/// and extended with the addon lifecycle: for every addon-backed vessel,
+/// `clbkPreStep` runs before and `clbkPostStep` after each substep on the
+/// sim's own clock, and the physics body adopts `physics_bridge::
+/// vessel_config` from the addon's live caps (SSV defers its real mass to
+/// the first pre-step — the adopt is per-frame, matching classic
+/// UpdateMassAndCoG). With empty addon vectors this is byte-identical to
+/// the pre-T80 inline sequence (native goldens pinned by the t80 test).
+pub fn step_addon_sims(
+    sims: &mut [(String, physics::VesselSim)],
+    addon_vessels: &mut [(String, orbitersdk_shim::registry::AddonVessel)],
+    addon_nominal: &mut Vec<(String, f64)>,
+    addons: &orbitersdk_shim::registry::AddonRegistry,
+    focus_name: Option<&str>,
+    throttle: f64,
+    dt_sim: f64,
+) {
+    let n_sub = (dt_sim / 10.0).ceil().max(1.0) as usize;
+    let dt = dt_sim / n_sub as f64;
+    if let Some(i) = focus_name.and_then(|n| sims.iter().position(|(s, _)| s == n)) {
+        let nominal = addon_nominal
+            .iter()
+            .find(|(an, _)| Some(an.as_str()) == focus_name)
+            .map(|(_, t)| *t)
+            .unwrap_or_else(|| physics::VesselConfig::default().thrust_n);
+        sync_flight(&mut sims[i].1, throttle, nominal);
+    }
+    for (name, sim) in sims.iter_mut() {
+        let av = addon_vessels
+            .iter_mut()
+            .find(|(an, _)| an == name)
+            .map(|(_, v)| &*v);
+        for _ in 0..n_sub {
+            if let Some(v) = av {
+                addons.pre_step(v, sim.t, dt, 0);
+            }
+            sim.step(dt);
+            if let Some(v) = av {
+                addons.post_step(v, sim.t, dt);
+            }
+        }
+    }
+    // Adopt the addon-reported body (mass 0 until the addon's first
+    // UpdateMassAndCoG -> stays on default config until caps are usable).
+    for (name, sim) in sims.iter_mut() {
+        let Some((_, v)) = addon_vessels.iter().find(|(an, _)| an == name) else {
+            continue;
+        };
+        let Some(cfg) = orbitersdk_shim::physics_bridge::vessel_config(&addons.caps(v)) else {
+            continue;
+        };
+        sim.config.mass = cfg.mass;
+        sim.config.fuel_mass = cfg.fuel_mass;
+        sim.config.engine_dir = cfg.engine_dir;
+        sim.config.main_lever_arm = cfg.main_lever_arm;
+        if !addon_nominal.iter().any(|(n, _)| n == name) {
+            addon_nominal.push((name.clone(), cfg.thrust_n));
+        }
+    }
+    // T44: docked children re-derive from their (now stepped) partner every
+    // frame (DockLink coupling contract, SuperVessel.cpp:942-948).
+    for c in 0..sims.len() {
+        let Some(partner) = sims[c].1.dock.as_ref().map(|d| d.partner.clone()) else {
+            continue;
+        };
+        let Some(p) = sims.iter().position(|(n, _)| *n == partner) else {
+            continue;
+        };
+        if p == c {
+            continue;
+        }
+        let psim = sims[p].1.clone();
+        sims[c].1.apply_dock(&psim);
+    }
+}
+
 /// T36: THE single scenario boot path (args boot, `--shot` and every main-
 /// menu load go through here): parse the `.scn`, build GPU scene + vessel
 /// models on `renderer`, bridge-seed one flight sim per simulatable vessel,
@@ -850,6 +1089,7 @@ pub fn build_scene(
     renderer: &renderer::Renderer,
     path: &std::path::Path,
     vessel: Option<&str>,
+    addons: &orbitersdk_shim::registry::AddonRegistry,
 ) -> Result<Scene, Box<dyn std::error::Error>> {
     let scenario = scn::parse_file(path)?;
     let eph = ephem::Ephemeris::new();
@@ -879,33 +1119,28 @@ pub fn build_scene(
     let camera = startup_camera(&eph, &mjd, &scenario, &target);
     let mut hud = Hud::new(summary);
     // Bridge-seed one flight sim per simulatable vessel (T20b HUD).
-    let focus_body = physics::bridge::focus_body(&scenario);
-    let mut sims: Vec<(String, physics::VesselSim)> =
-        physics::bridge::initial_states(&scenario, &eph.system, &mjd)
-            .into_iter()
-            .filter_map(|(vname, st)| {
-                let v = scenario.vessels.iter().find(|x| x.name == vname)?;
-                let base = physics::bridge::primary_body(v, focus_body.as_deref());
-                let body = eph.system.lookup(base)?;
-                let mut sim = physics::VesselSim::orbital(
-                    physics::VesselConfig::default(),
-                    physics::Primary::from_body(body),
-                    st,
-                );
-                // T44: class docking ports (DG's nose port is upstream
-                // geometry, DeltaGlider.cpp:1023; others one origin port).
-                sim.hardpoints =
-                    physics::hardpoints_for_class(v.class_name.as_deref().unwrap_or(&v.name));
-                // T61 (issue #15): scenario-declared touchdown gear (empty
-                // unless the vessel records TOUCHDOWN lines = clamp path).
-                sim.touchdown_points = physics::bridge::touchdown_points(v);
-                Some((vname, sim))
-            })
-            .collect();
+    let mut sims = seed_sims(&scenario, &eph, &mjd);
     // T30 wiring for the app path: scenario DOCKINFO joins vessels
     // into a rigid pair (previously only the CLI docked — the app's
     // "docked" pair drifted apart and F9 saves lost the dock).
     wire_docks(&mut sims, &scenario);
+    // T80 (issue #24): scenario vessels whose CLASSNAME an enabled addon
+    // registers spawn through the shim (same class() choke point as cli),
+    // fed their VESSEL block straight from this scenario's text in memory.
+    let scn_text = std::fs::read(path)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let addon_vessels = spawn_addon_vessels(&scenario, &sims, mjd, addons, &scn_text);
+    if !addon_vessels.is_empty() {
+        eprintln!(
+            "addon vessels: {}",
+            addon_vessels
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
     if let CameraTarget::Vessel(n) = &target {
         hud.focused = Some(n.clone());
     }
@@ -932,6 +1167,8 @@ pub fn build_scene(
         lights_on: false,
         anim: Default::default(),
         light_meshes: None,
+        addon_vessels,
+        addon_nominal: Vec::new(),
     })
 }
 
@@ -1100,7 +1337,7 @@ impl App {
         let Some(renderer) = self.renderer.as_ref() else {
             return;
         };
-        match build_scene(renderer, path, self.args.vessel.as_deref()) {
+        match build_scene(renderer, path, self.args.vessel.as_deref(), &self.addons) {
             Ok(scene) => {
                 self.scene = Some(scene);
                 self.ui = UiState::Sim;
@@ -1613,8 +1850,6 @@ impl App {
             // and advance the scene MJD with it — warp moves the whole
             // solar system.
             let dt_sim = dt.min(0.25) * scene.controls.warp;
-            let n_sub = (dt_sim / 10.0).ceil().max(1.0) as usize;
-            let nominal = physics::VesselConfig::default().thrust_n;
             // T45 (issue #1): gamepad throttle axis ramps the throttle
             // (`PAD_THROTTLE_RATE` at full deflection, dt of REAL time),
             // and the latched roll/pitch/yaw levels drive the focus
@@ -1636,39 +1871,23 @@ impl App {
                     ));
                 }
             }
-            if let Some(i) = scene.focus_idx.and_then(|i| {
-                scene
-                    .hud
-                    .summary
-                    .vessels
-                    .get(i)
-                    .and_then(|n| scene.sims.iter().position(|(s, _)| s == n))
-            }) {
-                sync_flight(&mut scene.sims[i].1, scene.controls.throttle, nominal);
-            }
-            for (_, sim) in scene.sims.iter_mut() {
-                for _ in 0..n_sub {
-                    sim.step(dt_sim / n_sub as f64);
-                }
-            }
-            // T44: docked children re-derive from their (now stepped)
-            // partner every frame — the coupling contract of `DockLink`
-            // (upstream SuperVessel component derivation,
-            // SuperVessel.cpp:942-948; pre-T44 the app could never have a
-            // mid-run dock because none existed mid-run).
-            for c in 0..scene.sims.len() {
-                let Some(partner) = scene.sims[c].1.dock.as_ref().map(|d| d.partner.clone()) else {
-                    continue;
-                };
-                let Some(p) = scene.sims.iter().position(|(n, _)| *n == partner) else {
-                    continue;
-                };
-                if p == c {
-                    continue;
-                }
-                let psim = scene.sims[p].1.clone();
-                scene.sims[c].1.apply_dock(&psim);
-            }
+            // T80: throttle sync + RK4 substeps + docked re-derivation
+            // moved verbatim into `step_addon_sims`, which additionally
+            // pumps clbkPreStep/clbkPostStep and adopts addon caps for
+            // addon-backed vessels (empty addon vecs = the old sequence).
+            let focus_name = focus_sim_index(scene)
+                .and_then(|i| scene.sims.get(i))
+                .map(|(n, _)| n.clone());
+            let throttle = scene.controls.throttle;
+            step_addon_sims(
+                &mut scene.sims,
+                &mut scene.addon_vessels,
+                &mut scene.addon_nominal,
+                addons,
+                focus_name.as_deref(),
+                throttle,
+                dt_sim,
+            );
             // T57 (issue #13): animated groups tick off sim time ONLY —
             // stepped right where docked children were just re-derived, so
             // a docked vessel's blink advances on exactly the same clock as
@@ -2383,7 +2602,12 @@ impl ApplicationHandler for App {
             match self.args.scenario.clone() {
                 Some(path) => {
                     let renderer = self.renderer.as_ref().expect("just set");
-                    self.scene = Some(build_scene(renderer, &path, self.args.vessel.as_deref())?);
+                    self.scene = Some(build_scene(
+                        renderer,
+                        &path,
+                        self.args.vessel.as_deref(),
+                        &self.addons,
+                    )?);
                     self.ui = UiState::Sim;
                 }
                 None => {

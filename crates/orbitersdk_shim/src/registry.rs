@@ -330,12 +330,7 @@ impl AddonRegistry {
     /// The spawn choke point (T64): shares [`Self::class`], so a disabled
     /// module's classes are refused here too.
     pub fn spawn(&self, class: &str, sim_mjd: f64) -> Option<AddonVessel> {
-        let file = self.class(class)?;
-        let idx = self.libs.iter().position(|(f, _)| f == file)?;
-        let lib = &self.libs[idx].1;
-        // loader island owns all unsafety; this returns None if create fn
-        // missing. We pass through a raw pointer we only hand back to it.
-        let obj = lib.create(class)?;
+        let (idx, lib, obj) = self.create_class(class)?;
         let cfg = std::ptr::null_mut();
         // SAFETY-free bridge: calling the extern "C" entry is safe Rust
         // (function pointers were validated at load); the C++ object's
@@ -377,6 +372,53 @@ impl AddonRegistry {
         // DefineAttachments (measured, gdb). `AddonRegistry::set_state`
         // remains for explicit drives; never call it before load_state.
         // Host clock for this vessel's world:
+        loader::with_host(|h| {
+            h.sim_mjd = sim_mjd;
+            h.throttle_out = 0.0;
+        });
+        Some(AddonVessel {
+            lib_idx: idx,
+            obj,
+            destroy: lib.destroy,
+            class: class.to_string(),
+            _marker: std::marker::PhantomData,
+        })
+    }
+
+    /// Shared spawn front-half (T80): resolve class -> lib index, create the
+    /// C++ object. All unsafety stays in the loader island; `obj` is only
+    /// ever handed back to entries read from the same `lib`.
+    fn create_class(
+        &self,
+        class: &str,
+    ) -> Option<(usize, &crate::loader::AddonLib, *mut std::os::raw::c_void)> {
+        let file = self.class(class)?;
+        let idx = self.libs.iter().position(|(f, _)| f == file)?;
+        let lib = &self.libs[idx].1;
+        let obj = lib.create(class)?;
+        Some((idx, lib, obj))
+    }
+
+    /// T80 (issue #24): spawn with the scenario VESSEL block supplied IN
+    /// MEMORY (game hosts keep the parsed scenario in RAM — no temp file).
+    /// Same classic order as [`Self::spawn`] (create -> SetClassCaps ->
+    /// LoadStateEx(block) -> SetStateEx -> PostCreation), but the stream is
+    /// the `block` argument instead of the `ORBITER_VESSEL_STATE` file seam,
+    /// so [`Self::spawn`]'s env-seam path (cli/tests) stays byte-identical.
+    /// A block containing a NUL byte (corrupt text) spawns without the
+    /// scenario load, like a host reading a truncated stream.
+    pub fn spawn_from_block(&self, class: &str, sim_mjd: f64, block: &str) -> Option<AddonVessel> {
+        let (idx, lib, obj) = self.create_class(class)?;
+        (lib.set_caps)(obj);
+        if let (Ok(block), Some(load)) = (std::ffi::CString::new(block), lib.load_state) {
+            load(obj, block.as_ptr());
+            if let Some(setst) = lib.set_state {
+                setst(obj, sim_mjd, std::ptr::null(), std::ptr::null(), 0);
+            }
+            if let Some(pc) = lib.post_creation {
+                pc(obj);
+            }
+        }
         loader::with_host(|h| {
             h.sim_mjd = sim_mjd;
             h.throttle_out = 0.0;

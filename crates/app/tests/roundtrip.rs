@@ -14,8 +14,13 @@ fn dg() -> std::path::PathBuf {
 fn scene_build_drop_round_trip_no_panic() {
     let renderer = renderer::Renderer::headless(64, 64).expect("headless renderer");
     for i in 0..3 {
-        let scene =
-            build_scene(&renderer, &dg(), None).unwrap_or_else(|e| panic!("build {i}: {e}"));
+        let scene = build_scene(
+            &renderer,
+            &dg(),
+            None,
+            &orbitersdk_shim::registry::AddonRegistry::new(),
+        )
+        .unwrap_or_else(|e| panic!("build {i}: {e}"));
         drop(scene); // what UiAction::BackToMenu does with self.scene = None
     }
 }
