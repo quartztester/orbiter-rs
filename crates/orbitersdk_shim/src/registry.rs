@@ -341,6 +341,14 @@ impl AddonRegistry {
         // (function pointers were validated at load); the C++ object's
         // lifetime is governed by the `AddonVessel`/Drop contract.
         (lib.set_caps)(cfg_or(obj, cfg));
+        // T77: the classic host delivers the spawn state through
+        // clbkSetStateEx AFTER clbkLoadStateEx(scenario block) — and SSV
+        // hard-requires that step: its subsystems (pPayloadBay et al.) are
+        // created only for a scenario MISSION= line (Atlantis.cpp:1048), so
+        // a SetStateEx drive without a grounded scenario stream SIGSEGVs in
+        // DefineAttachments (measured, gdb). The drive machinery exists
+        // (OPTIONAL export + `AddonRegistry::set_state`); no auto-call until
+        // the scenario-stream family is grounded. Never fabricate it.
         // Host clock for this vessel's world:
         loader::with_host(|h| {
             h.sim_mjd = sim_mjd;
@@ -353,6 +361,30 @@ impl AddonRegistry {
             class: class.to_string(),
             _marker: std::marker::PhantomData,
         })
+    }
+
+    /// T77: deliver a state change through the classic SetState path
+    /// (`orbitersdk_addon_set_state` -> clbkSetStateEx). Returns false if
+    /// the `.so` predates the OPTIONAL export. WARNING (measured, T77):
+    /// SSV-class addons require clbkLoadStateEx with a real MISSION= line
+    /// FIRST — subsystems are created only there (Atlantis.cpp:1048) and
+    /// clbkSetStateEx without them crashes in DefineAttachments. Hosts must
+    /// ground the scenario stream before driving this.
+    pub fn set_state(
+        &self,
+        v: &AddonVessel,
+        mjd: f64,
+        pos: [f64; 3],
+        vel: [f64; 3],
+        status: i32,
+    ) -> bool {
+        match self.libs[v.lib_idx].1.set_state {
+            Some(f) => {
+                f(v.obj, mjd, pos.as_ptr(), vel.as_ptr(), status);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Read back the caps the vessel recorded during clbkSetClassCaps.

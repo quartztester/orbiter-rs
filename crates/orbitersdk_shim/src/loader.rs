@@ -237,6 +237,10 @@ pub struct AddonLib {
     pub pre_step: extern "C" fn(*mut std::os::raw::c_void, f64, f64),
     pub msg: extern "C" fn(*mut std::os::raw::c_void, i32, *const c_char) -> i32,
     pub navmode: extern "C" fn(*mut std::os::raw::c_void, i32) -> i32,
+    /// T77 OPTIONAL classic SetState drive (`orbitersdk_addon_set_state`):
+    /// `None` on an older `.so` — the vessel just never gets clbkSetStateEx.
+    pub set_state:
+        Option<extern "C" fn(*mut std::os::raw::c_void, f64, *const f64, *const f64, i32)>,
     pub caps: extern "C" fn(*mut std::os::raw::c_void, *mut ShimVesselCaps),
     pub destroy: extern "C" fn(*mut std::os::raw::c_void),
     /// T66 OPTIONAL mesh readback (see abi header): `None` on an older
@@ -369,6 +373,19 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
             "orbitersdk_addon_navmode",
             extern "C" fn(*mut std::os::raw::c_void, i32) -> i32
         ),
+        // OPTIONAL (T77): null symbol = vessel never gets clbkSetStateEx.
+        set_state: {
+            let name = CString::new("orbitersdk_addon_set_state").unwrap();
+            let p = sym_raw(handle, name.as_ptr());
+            (!p.is_null())
+                // SAFETY group 4 repeat: abi header freezes the signature.
+                .then(|| unsafe {
+                    std::mem::transmute::<
+                        *mut std::os::raw::c_void,
+                        extern "C" fn(*mut std::os::raw::c_void, f64, *const f64, *const f64, i32),
+                    >(p)
+                })
+        },
         caps: entry!(
             "orbitersdk_addon_caps",
             extern "C" fn(*mut std::os::raw::c_void, *mut ShimVesselCaps)

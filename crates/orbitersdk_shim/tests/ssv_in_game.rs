@@ -7,18 +7,28 @@
 //! spawn + clbkSetClassCaps + clbkPreStep ticks -> Modules live-enable +
 //! Config/addons.cfg persistence (the exact T64 dialog machinery).
 //!
-//! Honest caps wall (measured, not assumed; T76 update): the caps STREAM
-//! family is now GROUNDED — `orbitersdk_addon_set_caps` opens the real
-//! Atlantis.cfg (host seam `ORBITER_VESSEL_CFG`, test-written classic
+//! Honest caps wall (measured, not assumed; T76 + T77 update): the caps
+//! STREAM family is now GROUNDED — `orbitersdk_addon_set_caps` opens the
+//! real Atlantis.cfg (host seam `ORBITER_VESSEL_CFG`, test-written classic
 //! flat-key file) and the file-backed oapiReadItem_bool/_int/_float serve
 //! SSV's SSVOptions::Parse with zero warns. But SSV's clbkSetClassCaps
-//! reads ONLY the 8 SSVOptions keys from that stream: mass/size/thrusters
-//! are NOT cfg-derived in SSV — they arrive later in the classic lifecycle
-//! (clbkSetStateEx -> SetOrbiterConfiguration: SetSize(19.6) + ~20
-//! CreateThruster; empty mass only via UpdateMassAndCoG, which needs the
-//! mission subsystem: pMission->GetOrbiterMass()). Driving THAT would
-//! fabricate mission behaviour beyond the stream family, so the empty
-//! caps/zero readback + vessel_config None stay pinned (honest wall).
+//! reads ONLY the 8 SSVOptions keys: mass/size/thrusters are NOT cfg-derived
+//! in SSV — they arrive later in the classic lifecycle (clbkLoadStateEx ->
+//! CreateSubsystems via a scenario MISSION= line, then clbkSetStateEx ->
+//! SetOrbiterConfiguration: SetSize(19.6) + ~20 CreateThruster; empty mass
+//! via UpdateMassAndCoG -> pMission->GetOrbiterMass(), and pMission IS
+//! self-wired in SSV's own ctor (Atlantis.cpp:613, ssvGetDefaultMission) —
+//! T77 verified this, no fabricated mission object is needed for mass).
+//! T77 drove clbkSetStateEx for real (new OPTIONAL export
+//! `orbitersdk_addon_set_state`): it SIGSEGVs at
+//! SetOrbiterConfiguration -> AddOrbiterVisual -> DefineAttachments ->
+//! `pPayloadBay->CreateAttachments()` with pPayloadBay NULL — SSV creates
+//! its subsystems ONLY inside clbkLoadStateEx for a MISSION= line
+//! (Atlantis.cpp:1048), i.e. the classic host's SCENARIO VESSEL block must
+//! reach the addon before SetState (oapiReadScenario_nextline is the v0
+//! warn-stub). Grounding the scenario stream + feeding a real SSV vehicle
+//! config is the next honest step; until then the empty caps readback +
+//! vessel_config None stay pinned (honest wall, no fabrication).
 //! What IS proven: the real SSV OV code runs (its own (SSV_OV) log lines
 //! arrive through the host log), the real Atlantis.cfg is opened and
 //! parsed, 50 clbkPreStep ticks integrate without crash or NaN, destroy
@@ -99,12 +109,26 @@ fn temp_scratch(tag: &str) -> PathBuf {
     d
 }
 
+/// T77: the two tests in this file share PROCESS-global state — the
+/// AddonRegistry singleton, the warn_once set, and (decisively) dlopen
+/// state: `enable_persist` disables + dlclose()s while `spawn` may be
+/// mid-call in that same .so, which SIGSEGVs (measured under the default
+/// parallel harness; --test-threads=1 passes). The workspace gate runs
+/// serial, but the tests must not depend on that: serialize here.
+fn ssv_serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
 /// The end-to-end in-game path for the staged SSV build. Steps reported:
 /// build / load / classlist / spawn / integrate / destroy — each asserted,
 /// not assumed.
 #[test]
 fn ssv_atlantis_loads_resolves_spawns_and_steps() {
     let _g = host_lock();
+    let _serial = ssv_serial();
     let Some(so) = prepared_ssv_addon() else {
         return;
     };
@@ -271,6 +295,7 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
 #[test]
 fn ssv_atlantis_enable_persist_through_addons_cfg() {
     let _g = host_lock();
+    let _serial = ssv_serial();
     let Some(so) = prepared_ssv_addon() else {
         return;
     };

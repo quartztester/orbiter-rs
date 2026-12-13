@@ -100,6 +100,33 @@ extern "C" void orbitersdk_addon_set_caps(void *v)
         fclose(cfg);
 }
 
+// T77: classic host lifecycle. The real host (Vessel.cpp: VESSEL2::SetState
+// under oapiCreateVesselEx / scenario load) delivers the vessel state via
+// clbkSetStateEx after clbkSetClassCaps + clbkLoadStateEx, and again on
+// every status change. OPTIONAL export (same rule as mesh_count): older
+// .so without it are simply not driven. SSV CAVEAT (measured T77): its
+// clbkSetStateEx requires subsystems created by clbkLoadStateEx's scenario
+// MISSION= line — driving this first for SSV-class vessels needs a grounded
+// scenario stream or it crashes in DefineAttachments.
+extern "C" void orbitersdk_addon_set_state(void *v, double mjd,
+                                           const double *pos, const double *vel,
+                                           int status)
+{
+    VESSELSTATUS2 st;
+    memset(&st, 0, sizeof(st));
+    st.version = 2; // superset record shape declared by our Vessel.h
+    st.mjd = mjd;
+    st.status = status; // 0 = free flight (classic default for a fresh vessel
+                        // with no scenario state; pos/vel NULL = zero)
+    if (pos) { st.pos.x = pos[0]; st.pos.y = pos[1]; st.pos.z = pos[2]; }
+    if (vel) { st.vel.x = vel[0]; st.vel.y = vel[1]; st.vel.z = vel[2]; }
+    char line[160];
+    snprintf(line, sizeof(line),
+             "(shim-state) clbkSetStateEx mjd=%.1f status=%d", mjd, status);
+    shim_log(line);
+    static_cast<VESSEL4 *>(v)->clbkSetStateEx(&st);
+}
+
 extern "C" void orbitersdk_addon_pre_step(void *v, double simt, double simdt)
 {
     static_cast<VESSEL4 *>(v)->DrivePreStep(simt, simdt);
@@ -999,11 +1026,19 @@ double VESSEL4::GetAltitude() const
     return 0.0;
 }
 void VESSEL4::SetCW(double, double, double, double) { warn_once("SetCW"); }
-int VESSEL4::CreateThruster(const VECTOR3 &, const VECTOR3 &, double,
+int VESSEL4::CreateThruster(const VECTOR3 &pos, const VECTOR3 &dir, double maxthrust,
                             PROPELLANT_HANDLE, double, double)
 {
-    warn_once("CreateThruster(isp0,isp1)");
-    return -1;
+    // T77: registers like the 5-arg form; the (isp0,isp1) pair stays
+    // v0-ignored (warn keeps that honest) — but the thruster is real,
+    // matching the classic host's behaviour of always handing back a handle.
+    warn_once("CreateThruster(isp0,isp1): isp values ignored (v0)");
+    Thruster t;
+    t.pos = pos;
+    t.dir = dir;
+    t.maxthrust = maxthrust;
+    thrusters.push_back(t);
+    return GetThrusterHandleByIndex((unsigned int)thrusters.size() - 1);
 }
 void VESSEL4::SetRotDrag(const VECTOR3 &) { warn_once("SetRotDrag"); }
 void VESSEL4::SetPMI(const VECTOR3 &) { warn_once("SetPMI"); }
