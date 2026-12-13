@@ -138,8 +138,11 @@ typedef void *MODULEHANDLE;
 #define OAPI_KEY_NUMPAD9 0x69
 #define OAPI_KEY_DIVIDE 0x6F
 #define OAPI_KEY_MULTIPLY 0x6A
-#define OAPI_KEY_SUBTRACT 0x6D
-#define OAPI_KEY_ADD 0x6E
+/* T71: real VK scan codes (previous block aliased SUBTRACT/MINUS and
+ * ADD/PERIOD, which turned Atlantis's key switch into duplicate cases).
+ * VK_SUBTRACT=0x6C, VK_ADD=0x6B, VK_OEM_PERIOD=0xBE, VK_OEM_COMMA=0xBC. */
+#define OAPI_KEY_SUBTRACT 0x6C
+#define OAPI_KEY_ADD 0x6B
 #define OAPI_KEY_PERIOD 0xBE
 #define OAPI_KEY_LSHIFT 0xA0
 #define OAPI_KEY_RSHIFT 0xA1
@@ -157,9 +160,8 @@ typedef void *MODULEHANDLE;
 #define OAPI_KEY_RETURN 0x0D
 #define OAPI_KEY_BACK   0x08
 #define OAPI_KEY_MINUS 0x6D
-#define OAPI_KEY_PERIOD 0x6E
-#define OAPI_KEY_COMMA 0x6B
-#define OAPI_KEY_SEMICOLON 0x6C
+#define OAPI_KEY_COMMA  0xBC
+#define OAPI_KEY_SEMICOLON 0xBA
 /* keystate array test (upstream macro: sc = OAPI_KEY_*, kstate[sc] & 0x80) */
 #define KEYDOWN(k, sc) ((k)[sc] & 0x80)
 
@@ -240,6 +242,12 @@ void oapiReleaseDC(SURFHANDLE hSurface, void *dc);  /* warn-stub */
 #define PANEL_MOUSE_RBDOWN    4
 #define PANEL_MOUSE_RBUP      5
 #define PANEL_MOUSE_RBPRESSED 6
+/* T71b: SDK-owned panel flags SSV passes through oapiVCRegisterArea */
+#define PANEL_REDRAW_USER     4
+#define PANEL_REDRAW_MOUSE    8
+#define PANEL_REDRAW_NEVER    1
+#define PANEL_REDRAW_ALWAYS   2
+#define PANEL_MAP_NONE        2
 int oapiGetObjectType(OBJHANDLE hObj);              /* warn-stub -> 0 */
 void oapiWriteScenario_int(FILEHANDLE scn, const char *label, int val);    /* warn-stub */
 void oapiWriteScenario_double(FILEHANDLE scn, const char *label, double val); /* warn-stub */
@@ -277,6 +285,11 @@ inline NOTEHANDLE oapiCreateAnnotation(bool defvis = false, double fontsize = 1.
                                        const VECTOR3 *color = NULL) {
     (void)defvis; (void)fontsize; (void)color; return NULL;
 }
+/* T71: Atlantis passes the colour by value (classic by-value spelling) */
+inline NOTEHANDLE oapiCreateAnnotation(bool defvis, double fontsize,
+                                       const VECTOR3 &color) {
+    (void)color; return oapiCreateAnnotation(defvis, fontsize, (const VECTOR3 *)NULL);
+}
 inline void oapiDeleteAnnotation(NOTEHANDLE nh) { (void)nh; }
 inline void oapiAnnotationSetPos(NOTEHANDLE nh, double x, double y,
                                  double w, double h) {
@@ -286,11 +299,38 @@ inline void oapiAnnotationSetText(NOTEHANDLE nh, const char *text) {
     (void)nh; (void)text;
 }
 
+/* T71 (Atlantis/MDU wall): classic MFD mode ids + VC MFD blit spec.
+ * Values are the classic MFDAPI ids; the shim has no MFD host, so
+ * oapiDisableMFDMode warns and does nothing. */
+#define MFD_NONE      0
+#define MFD_LANDING   10
+#define MFD_ACHT      11
+#define MFD_USER      12
+#define MFD_MAXMODES  20
+void oapiDisableMFDMode(int mode);           /* warn-stub */
+#define MFD_SHOWMODELABELS 1                 /* classic blit flag */
+struct EXTMFDSPEC {                          /* fields SSV MDU writes */
+    int nmesh;
+    int nbt1;
+    int nbt2;
+    int flag;
+    int bt_yofs;
+    int bt_ydist;
+    int ngroup;
+};
+
+/* MHASSAUX/MATERIAL + oapiMeshMaterial/oapiSetMaterial now live in
+ * Vessel.h (shim.cpp compiles them without Orbitersdk.h). */
+
 /* surface create/destroy (v0: 1-byte malloc stand-ins so SSV's non-NULL
  * guards pass; oapiBlt/oapiGetSketchpad stay warn-stubs) */
 inline SURFHANDLE oapiCreateSurface(unsigned int w, unsigned int h,
                                     const void *init = NULL) {
     (void)w; (void)h; (void)init; return (SURFHANDLE)malloc(1);
+}
+/* T71: Atlantis wraps an HBITMAP (from LOADBMP) — surface from bitmap */
+inline SURFHANDLE oapiCreateSurface(HBITMAP bmp) {
+    (void)bmp; return (SURFHANDLE)malloc(1);
 }
 inline SURFHANDLE oapiCreateEmptySurface(unsigned int w, unsigned int h,
                                          const void *init = NULL) {
@@ -310,8 +350,62 @@ inline void oapiVCSetNeighbours(int id, int l, int f, int r) {
     (void)id; (void)l; (void)f; (void)r;
 }
 inline void oapiVCRegisterHUD(const VCHUDSPEC *spec) { (void)spec; }
+/* T71b: VC hotspots (2016 OrbiterAPI spellings; SSV ground pads/CT panels).
+ * RECT-carrying overload mirrors classic VCREGISTERAREA hotspot form. */
+inline void oapiVCRegisterArea(int id, int redraw, int mouse) {
+    (void)id; (void)redraw; (void)mouse;
+}
+inline void oapiVCRegisterArea(int id, const RECT &rect, int redraw,
+                               int mouse, int texfilter, HTEXTURE tex) {
+    (void)id; (void)rect; (void)redraw; (void)mouse; (void)texfilter; (void)tex;
+}
+inline void oapiVCSetAreaClickmode_Quadrilateral(int id, const VECTOR3 &v1,
+                                                 const VECTOR3 &v2,
+                                                 const VECTOR3 &v3,
+                                                 const VECTOR3 &v4) {
+    (void)id; (void)v1; (void)v2; (void)v3; (void)v4;
+}
+/* T71b: extended mesh-group access (Crawler panel UV scrolling). Loose
+ * record: only the fields SSV reads (nVtx, Vtx[].tu/.tv) are declared. */
+struct MESHVERTEX { float x, y, z, tu, tv, nx, ny, nz; };
+struct MESHGROUPEX { void *msh; unsigned int nVtx; MESHVERTEX *Vtx; };
+inline MESHGROUPEX *oapiMeshGroupEx(MESHHANDLE mesh, unsigned int grp) {
+    (void)mesh; (void)grp; return NULL;
+}
+/* T71b: global env/position shortcuts (SSV pads + light animators) */
+inline int oapiGetGbodyCount() { return 0; }
+inline void oapiGetGlobalPos(OBJHANDLE obj, VECTOR3 *pos) {
+    (void)obj; if (pos) { pos->x = pos->y = pos->z = 0; }
+}
+inline void oapiGetEquPos(OBJHANDLE obj, double *lat, double *lon, double *r) {
+    (void)obj; if (lat) *lat = 0; if (lon) *lon = 0; if (r) *r = 0;
+}
+inline void oapiGetHeading(OBJHANDLE obj, double *psi, double *dot = NULL) {
+    (void)obj; if (psi) *psi = 0; if (dot) *dot = 0;
+}
+inline void oapiSetTimeAcceleration(double accel) { (void)accel; }
+inline void oapiSetShowGrapplePoints(bool show) { (void)show; }
+inline void oapiBlt(SURFHANDLE dst, SURFHANDLE src, int dx, int dy,
+                    int sx = 0, int sy = 0, int sw = 0, int sh = 0) {
+    (void)dst; (void)src; (void)dx; (void)dy;
+    (void)sx; (void)sy; (void)sw; (void)sh;
+}
+/* vector distance helper (SSV pads) */
+inline double dist(const VECTOR3 &a, const VECTOR3 &b) {
+    double dx = a.x-b.x, dy = a.y-b.y, dz = a.z-b.z;
+    return (double)__builtin_sqrt(dx*dx + dy*dy + dz*dz);
+}
 /* focus-object shortcuts (Atlantis clbkConsumeBufferedKey/PreStep paths) */
 inline VESSEL4 *oapiGetFocusInterface() { return NULL; }
+/* T71: SSV SSVOptions reads doubles through oapiReadItem_float (SSVOptions.h
+ * dRHCRate/dRPTARate/dBrakeRate). C++-linkage overload of the extern "C"
+ * float& sink above ([dcl.link] permits mixed-linkage overloads). */
+inline bool oapiReadItem_float(FILEHANDLE scn, const char *key, double &val) {
+    float f = 0.0f;
+    bool ok = oapiReadItem_float(scn, key, f);
+    if (ok) val = (double)f;
+    return ok;
+}
 inline void oapiGetFocusObjectPos(VECTOR3 *pos) { if (pos) *pos = _V(0, 0, 0); }
 /* propellant resource deletion (classic global form) */
 inline void DelPropellantResource(PROPELLANT_HANDLE h) { (void)h; }

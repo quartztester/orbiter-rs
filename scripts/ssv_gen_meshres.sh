@@ -74,6 +74,7 @@ for inp, outf, flags in sorted(cmds):
     made += 1
 print(f'meshres: {made} headers generated/refreshed in {outroot}')
 PYEOF
+rm -rf /tmp/ssvmeshc.*  # CRLF-normalized mesh copies from the compat driver
 [ -f "$out/README.md" ] || cat > "$out/README.md" <<'EOF'
 # build/meshres — generated SSV mesh-resource headers
 

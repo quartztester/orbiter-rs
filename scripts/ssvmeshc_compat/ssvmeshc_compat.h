@@ -30,3 +30,9 @@ inline std::string orbiter_rs_w2s(const wchar_t* w) {
     return s;
 }
 #define open(x) open(orbiter_rs_w2s(x).c_str())
+
+//  * MSVC text-mode ifstream translates CRLF->LF on read; libstdc++ does
+//    not, so every LABEL/MATERIAL/TEXTURE name kept a trailing '\r' which
+//    the sanitizer emitted as '_' (GRP_LEFT_SBTC__VC vs upstream
+//    GRP_LEFT_SBTC_VC). The compat driver (driver.cpp) pre-normalizes the
+//    .msh input to LF in a temp copy — no edit to the GPL source.

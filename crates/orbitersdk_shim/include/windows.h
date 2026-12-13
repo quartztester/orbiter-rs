@@ -41,6 +41,12 @@ typedef void *HBITMAP;
 typedef struct tagPOINT { LONG x; LONG y; } POINT, *LPPOINT;
 typedef struct tagSIZE { LONG cx; LONG cy; } SIZE, *LPSIZE;
 typedef struct tagRECT { LONG left; LONG top; LONG right; LONG bottom; } RECT, *LPRECT;
+typedef void *HTEXTURE;
+/* Win32 calling-convention markers (no-ops here) + SDK rect helper macro */
+#define CALLBACK
+#define WINAPI
+#define APIENTRY
+#define _R(left, top, right, bottom) (RECT{left, top, right, bottom})
 #define RGB(r, g, b) ((COLORREF)(((r) & 0xFF) | (((g) & 0xFF) << 8) | (((b) & 0xFF) << 16)))
 static inline HBRUSH CreateSolidBrush(COLORREF c) { (void)c; return 0; }
 static inline HGDIOBJ SelectObject(HDC dc, HGDIOBJ o) { (void)dc; return o; }
@@ -111,6 +117,13 @@ static inline HBITMAP CreateBitmap(int w, int h, int planes, int bpp,
     (void)w; (void)h; (void)planes; (void)bpp; (void)bits; return 0;
 }
 static inline HBITMAP CreateCompatibleBitmap(HDC dc, int w, int h) { (void)dc; (void)w; (void)h; return 0; }
+/* T71: GDI resource-load calls (Atlantis DEU bitmap bootstrap); no GUI in
+ * the shim host — every one returns NULL/0, callers only store the handle. */
+#define MAKEINTRESOURCE(i) ((const char *)(size_t)(i))
+typedef void *HINSTANCE;
+static inline HBITMAP LoadBitmap(HINSTANCE h, const char *id) { (void)h; (void)id; return 0; }
+static inline HDC CreateDC(const char *d, const char *s, const char *o,
+                           void *dm) { (void)d; (void)s; (void)o; (void)dm; return 0; }
 
 typedef union LARGE_INTEGER {
     struct { DWORD LowPart; LONG HighPart; };

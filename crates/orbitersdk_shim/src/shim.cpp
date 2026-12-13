@@ -998,15 +998,17 @@ void VESSEL4::SetLiftCoeffFunc(LIFTFUNCTION, void *)
 }
 /* T70: 2016 exhaust/particle + vessel surface (Atlantis wall). Warn-stub
  * definitions; return values documented in Vessel.h (NULL/0/false). */
-PARTICULATEHANDLE VESSEL4::AddExhaust(THRUSTER_HANDLE, double, double, double,
-                                      SURFHANDLE)
+UINT VESSEL4::AddExhaust(THRUSTER_HANDLE, double, double, double,
+                         SURFHANDLE)
 {
     warn_once("AddExhaust(2010)");
-    return NULL;
+    return 0;  // T71: UINT index-like slot (SSV ex_main[]/vExRCS)
 }
-void VESSEL4::AddExhaustStream(THRUSTER_HANDLE, const PARTICLESTREAMSPEC *)
+PARTICULATEHANDLE VESSEL4::AddExhaustStream(THRUSTER_HANDLE,
+                                            const PARTICLESTREAMSPEC *)
 {
     warn_once("AddExhaustStream");
+    return NULL;  // T71: returns the stream handle (Atlantis stores it)
 }
 PARTICULATEHANDLE VESSEL4::AddExhaustStream(THRUSTER_HANDLE, const VECTOR3 &,
                                             const PARTICLESTREAMSPEC *)
@@ -1020,12 +1022,12 @@ void VESSEL4::AddExhaust(THRUSTER_HANDLE, double, double, double)
 {
     warn_once("AddExhaust(4-arg)");
 }
-PARTICULATEHANDLE VESSEL4::AddExhaust(THRUSTER_HANDLE, double, double,
-                                      const VECTOR3 &, const VECTOR3 &,
-                                      SURFHANDLE)
+UINT VESSEL4::AddExhaust(THRUSTER_HANDLE, double, double,
+                         const VECTOR3 &, const VECTOR3 &,
+                         SURFHANDLE)
 {
     warn_once("AddExhaust(6-arg)");
-    return NULL;
+    return 0;
 }
 void VESSEL4::SetThrusterResource(THRUSTER_HANDLE, PROPELLANT_HANDLE)
 {
@@ -1060,6 +1062,7 @@ bool VESSEL4::clbkPlaybackEvent(double, double, const char *, const char *) { re
 void VESSEL4::clbkAnimate(double) {}
 int VESSEL4::clbkConsumeDirectKey(char *) { return 0; }
 bool VESSEL4::clbkLoadGenericCockpit() { return true; }
+bool VESSEL2::clbkVCMouseEvent(int, int, VECTOR3 &) { return false; }
 bool VESSEL4::clbkVCMouseEvent(int, int, VECTOR3 &) { return false; }
 bool VESSEL4::clbkVCRedrawEvent(int, int, SURFHANDLE) { return false; }
 bool VESSEL4::clbkDrawHUD(int, const HUDPAINTSPEC *, oapi::Sketchpad *) { return false; }
@@ -1067,6 +1070,133 @@ int VESSEL4::clbkGeneric(int, int, void *) { return 0; }
 void VESSEL4::SetPropellantMaxMass(PROPELLANT_HANDLE, double) { warn_once("SetPropellantMaxMass"); }
 void VESSEL4::SetClipRadius(double) { warn_once("SetClipRadius"); }
 void VESSEL4::ClearAirfoilDefinitions() { warn_once("ClearAirfoilDefinitions"); }
+
+/* T71 (Atlantis surface; warn-stubs, signatures in Vessel.h) */
+double VESSEL4::GetAltitude(int) const { warn_once("GetAltitude(mode)"); return 0; }
+double VESSEL4::GetGroundspeed() const { warn_once("GetGroundspeed"); return 0; }
+double VESSEL4::GetAtmPressure(double) { return 0; }
+double VESSEL4::GetAtmDensity(double) { return 0; }
+double VESSEL4::GetAtmTemperature(double) { return 0; }
+bool VESSEL4::GroundContact() const { warn_once("GroundContact"); return false; }
+bool VESSEL4::GetTouchdownPoints(VECTOR3 &, VECTOR3 &, VECTOR3 &) const
+{
+    warn_once("GetTouchdownPoints(3vec)");
+    return false;
+}
+void VESSEL4::SetTouchdownPoints(const VECTOR3 &, const VECTOR3 &,
+                                 const VECTOR3 &)
+{
+    warn_once("SetTouchdownPoints(3vec)");
+}
+void VESSEL4::ClearThrusterDefinitions() { warn_once("ClearThrusterDefinitions"); }
+void VESSEL4::DelThruster(THRUSTER_HANDLE) { warn_once("DelThruster"); }
+bool VESSEL4::GetThrusterMoment(THRUSTER_HANDLE, VECTOR3 &, VECTOR3 &) const
+{
+    warn_once("GetThrusterMoment");
+    return false;
+}
+bool VESSEL4::GetThrusterDirection(THRUSTER_HANDLE, VECTOR3 &) const
+{
+    warn_once("GetThrusterDirection");
+    return false;
+}
+bool VESSEL4::GetThrusterParams(THRUSTER_HANDLE, VECTOR3 &, VECTOR3 &, double &,
+                                PROPELLANT_HANDLE &, double &, double &) const
+{
+    warn_once("GetThrusterParams");
+    return false;
+}
+bool VESSEL4::SetAttachmentParams(ATTACHMENTHANDLE, const VECTOR3 &,
+                                  const VECTOR3 &, const VECTOR3 &)
+{
+    warn_once("SetAttachmentParams");
+    return false;
+}
+bool VESSEL4::SetCameraMovement(const VECTOR3 &, double, double, const VECTOR3 &,
+                                double, double, const VECTOR3 &, double, double)
+{
+    warn_once("SetCameraMovement");
+    return false;
+}
+/* T71b: groundpad/CT/Xenon vocabulary warn-stubs */
+LightEmitter *VESSEL4::AddSpotLight(const VECTOR3 &, const VECTOR3 &, double,
+                                    double, double, double, double, double,
+                                    const COLOUR4 &, const COLOUR4 &,
+                                    const COLOUR4 &)
+{
+    warn_once("AddSpotLight");
+    return NULL;
+}
+LightEmitter *VESSEL4::AddBeacon(const BEACONLIGHTSPEC *)
+{
+    warn_once("AddBeacon");
+    return NULL;
+}
+const char *VESSEL4::GetAttachmentId(ATTACHMENTHANDLE) const
+{
+    warn_once("GetAttachmentId");
+    return "";
+}
+int VESSEL4::GetFlightStatus() const
+{
+    warn_once("GetFlightStatus");
+    return 0;
+}
+char *VESSEL4::GetClassNameA() const
+{
+    warn_once("GetClassNameA");
+    return const_cast<char *>("");
+}
+double VESSEL4::GetYaw() const
+{
+    warn_once("GetYaw");
+    return 0;
+}
+OBJHANDLE VESSEL4::GetGravityRef() const
+{
+    warn_once("GetGravityRef");
+    return NULL;
+}
+void VESSEL4::SetCameraShiftRange(const VECTOR3 &, const VECTOR3 &,
+                                  const VECTOR3 &)
+{
+    warn_once("SetCameraShiftRange");
+}
+void VESSEL4::SetYawMomentScale(double) { warn_once("SetYawMomentScale"); }
+void VESSEL4::SetPitchMomentScale(double) { warn_once("SetPitchMomentScale"); }
+MESHHANDLE VESSEL4::GetMeshTemplate(MESHHANDLE proto)
+{
+    warn_once("GetMeshTemplate");
+    return proto;
+}
+PARTICULATEHANDLE VESSEL4::AddReentryStream(const PARTICLESTREAMSPEC *)
+{
+    warn_once("AddReentryStream");
+    return NULL;
+}
+AIRFOILHANDLE VESSEL4::CreateAirfoil2(int, const VECTOR3 &, LIFTFUNCTION,
+                                      double, double, double)
+{
+    warn_once("CreateAirfoil2");
+    return NULL;
+}
+double VESSEL4::GetDynPressure() const { warn_once("GetDynPressure"); return 0; }
+void VESSEL4::EditAirfoil(AIRFOILHANDLE, int, const VECTOR3 &, LIFTFUNCTION,
+                          double, double, double)
+{
+    warn_once("EditAirfoil");
+}
+void oapiDisableMFDMode(int) { warn_once("oapiDisableMFDMode"); }
+bool oapiMeshMaterial(DEVMESHHANDLE, unsigned int, MATERIAL *)
+{
+    warn_once("oapiMeshMaterial");
+    return false;
+}
+bool oapiSetMaterial(DEVMESHHANDLE, unsigned int, MATERIAL *)
+{
+    warn_once("oapiSetMaterial");
+    return false;
+}
 void VESSEL4::SetADCtrlMode(int) { warn_once("SetADCtrlMode"); }
 int VESSEL4::RegisterMFDMode(const MFDMODESPECEX &)
 {

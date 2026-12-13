@@ -70,6 +70,7 @@ typedef short SHORT;
 #define sprintf_s     snprintf
 #define _snprintf_s(buf, n, fmt, ...) snprintf(buf, n, fmt, __VA_ARGS__)
 #define strncpy_s(dst, n, src, cnt) strncpy(dst, src, cnt)
+#define strcpy_s(dst, src) strcpy(dst, src)
 #define _strnicmp strncasecmp
 #define _stricmp strcasecmp
 
@@ -87,6 +88,64 @@ inline auto min(T1 a, T2 b) -> decltype(a < b ? a : b)
 {
     return a < b ? a : b;
 }
+/* T71b: MSVC truth is a MACRO — class members named max/min (CT gauges)
+ * shadow the templates but not the macro. Defined AFTER the templates and
+ * AFTER a comprehensive stdlib pre-include (superset of the exception-macro
+ * shield): any stdlib header parsed later would choke on the min/max
+ * tokens (observed: <unordered_map>'s hashtable with Atlantis), so every
+ * likely stdlib header is parsed macro-free here; later includes no-op on
+ * the guard. */
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bitset>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <list>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <numeric>
+#include <optional>
+#include <queue>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <streambuf>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <tuple>
+#include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <valarray>
+#include <variant>
+#include <vector>
+#undef max
+#ifdef ORBITERSDK_MSVC_MINMAX
+/* T71c: the MSVC-faithful MACRO is opt-in. std::max(x,y) written in any
+ * header parsed AFTER this point macro-expands to std::((x)>(y)?...) and
+ * breaks — HR1/Luna3 (Linux-native code) hit exactly that (were 0 errors,
+ * went red). SSV-side builds (class members named max/min) compile with
+ * -DORBITERSDK_MSVC_MINMAX; everyone else keeps the templates above. */
+#define max(a, b) (((a) > (b)) ? (a) : (b))
+#endif
+#undef min
+#ifdef ORBITERSDK_MSVC_MINMAX
+#define min(a, b) (((a) < (b)) ? (a) : (b))
+#endif
 
 // --- std::exception("literal") (MSVC extension) -----------------------------
 namespace std
@@ -100,5 +159,16 @@ public:
 };
 } // namespace std
 #define exception shim_msvc_exception
+
+// --- SSV mps/SSME.h MSVC-ism (T71) ------------------------------------------
+// MSVC lets a class declared only by a `friend class X;` inside a class be
+// USED as a member type within that same class; gcc (correctly) injects the
+// name into the enclosing namespace only, so SSME.h's
+// `SSMEController* Controller;` aborts the TU. No compile flag rescues it
+// (-fpermissive/-fms-extensions tested). The compat header is force-included
+// before the addon TU, so pre-declaring the two names in namespace mps
+// reproduces what MSVC effectively sees. Harmless for other addons (an
+// unused fwd decl); SSV's own `class SSMEController {...}` definitions match.
+namespace mps { class SSMEController; class PneumaticControlAssembly; }
 
 #endif // ORBITERSDK_SHIM_COMPAT_H

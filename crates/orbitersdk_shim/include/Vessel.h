@@ -18,6 +18,7 @@
 
 #include <string>
 #include <vector>
+#include <type_traits>  // T71: VESSEL2 converting-ctor trait
 #include "windows.h" // own minimal alias: DWORD/HANDLE etc — header must be self-contained (macOS clang found Vessel.h order-dependent)
 
 #include "Vector.h"
@@ -60,13 +61,12 @@ typedef int PROPELLANT_HANDLE;   /* propellant resource */
 enum AttitudeModeEnum { RCS_NONE = 0, RCS_BOTH, RCS_ROT, RCS_LIN, RCS_USER,
                         RCS_USER2 };
 typedef int THGROUP_HANDLE;      /* thruster group */
+/* classic altitude modes (2005 Vessel.h: SURFACE/RETRO spelled *_GROUND) */
+enum AltitudeMode { ALTMODE_RADIAL = 0, ALTMODE_NORMAL = 1,
+                    ALTMODE_GROUND = 2, ALTMODE_RETRO = 3 };
 typedef void *AIRFOILHANDLE;     /* aerodynamic control surface */
 typedef void *CTRLSURFHANDLE;    /* control surface (animation-linked) */
-typedef VESSEL4 VESSEL2;         /* Orbiter 2005-era vessel base name
-                                  * (Pylon); same collapsed v0 class. T70:
-                                  * SSV OV/VCAI.h writes `class VESSEL2;` —
-                                  * legal as an ELaborated-TypeSpecifier
-                                  * re-declaration of this alias's class. */
+/* VESSEL2 base + VESSEL4 definition at bottom of this header */
 typedef VESSEL4 VESSEL3;         /* Orbiter 2008-era vessel base name (T68) */
 typedef void *SURFHANDLE;        /* texture/surface registration handle */
 typedef void *PSTREAM_HANDLE;    /* classic particle-stream handle (T68) */
@@ -74,6 +74,19 @@ typedef void *PSTREAM_HANDLE;    /* classic particle-stream handle (T68) */
  * mesh model is the DeclMESH name-handle, so alias that (SRB/SLC6 pass
  * these to oapiSetTexture/oapiEditMeshGroup, never touch geometry). */
 typedef DeclMESH *DEVMESHHANDLE;
+/* T71 (Atlantis purge-seal repaint): classic material record + mesh
+ * material get/set. Declared here (not Orbitersdk.h) so shim.cpp, which
+ * implements the warn-stubs, sees the type without the umbrella include. */
+struct MHASSAUX { float r, g, b, a; };
+struct MATERIAL {
+    MHASSAUX ambient, diffuse, specular, emissive;
+    float shininess = 0.0f;
+    SURFHANDLE tex = NULL;
+};
+bool oapiMeshMaterial(DEVMESHHANDLE hMesh, unsigned int idx,
+                      MATERIAL *mat);        /* warn-stub -> false */
+bool oapiSetMaterial(DEVMESHHANDLE hMesh, unsigned int idx,
+                     MATERIAL *mat);         /* warn-stub -> false */
 
 /* classic CreateAirfoil3 lift-data callback (HR1 hlift/vlift; classic
  * signature: (vessel, aoa/beta, mach, reynolds, ctx, cl, cm, cd)) */
@@ -193,7 +206,9 @@ struct PARTICLESTREAMSPEC {
     enum ATMMODELMODEL { ATM_NONE, ATM_LIN_P, ATM_LIN_ATM, ATM_EXP_P,
                          ATM_EXP_ATM, ATM_PLOG, ATM_ATM_PLOG, ATM_ATM_PLIN,
                          ATM_PEXP, ATM_EXP_DIST, ATM_EXP_ALT, ATM_FLAT,
-                         ATM_CLOUD };
+                         ATM_CLOUD,
+                         ATM_PLIN /* T71: SSV reentry spec spelling (Atlantis
+                                    rps); appended, symbolic for SSV */ };
     /* T67: classic 2010 field order. SRB/OV brace-init positionally, so
      * order/count are load-bearing (verified against SSV SRB.cpp inits):
      * level/atm models sit AFTER 8 state fields, right before their ext
@@ -220,6 +235,7 @@ struct PARTICLESTREAMSPEC {
     double srcsize = 0.0, srcrate = 0.0, v0 = 0.0, srcspread = 0.0,
            lifetime = 0.0, growthrate = 0.0, atmslowdown = 0.0,
            lmin = 0.0, lmax = 0.0, atmsmin = 0.0, atmsmax = 0.0;
+    double amin = 0.0, amax = 0.0;  /* T71: 2016 atm-ext bounds (Atlantis RCS) */
     int ltype = DIFFUSE;
 };
 
@@ -239,11 +255,14 @@ public:
      * inline: v0 has no light rig). */
     void SetPosition(const VECTOR3 &pos) { (void)pos; }
     void SetDirection(const VECTOR3 &dir) { (void)dir; }
+    void SetIntensity(double level) { (void)level; }  // T71 warn-stub inline
+    void SetVisibility(int mode) { (void)mode; }      // T71b warn-stub inline
     void SetEnabledState(bool enable) { active = enable; }
 private:
     bool active = false;
 };
 typedef LightEmitter *LIGHTHANDLE;
+struct BEACONLIGHTSPEC;         /* defined below (beacon block); fwd for AddBeacon */
 
 /* classic group-edit spec (oapiEditMeshGroup payload, 2010 VesselAPI.h).
  * Field set = what SSV writes (flags/Vtx/nVtx/vIdx/UsrFlag); flag values
@@ -267,6 +286,24 @@ struct GROUPEDITSPEC {
     unsigned int nVtx;
     void *Vtx;            /* VERTEXLIST (svertex*) — opaque in v0 */
     unsigned int *vIdx;   /* VERTTEXIDX* */
+};
+
+/* T71 (CISS.h): classic oapiGetMeshGroup request record. NTVERTEX is the
+ * 2010 DrawAPI textured vertex; fields CISS stores/traverses. */
+struct NTVERTEX {
+    float x, y, z;
+    float tu, tv;
+    DWORD color;
+};
+struct GROUPREQUESTSPEC {
+    unsigned int igroup;
+    unsigned int nVtx;
+    NTVERTEX *Vtx;
+    unsigned int nIdx;
+    unsigned int *Idx;
+    unsigned int *VtxPerm;
+    unsigned int *IdxPerm;
+    unsigned int TexIdx;
 };
 
 /* classic lift-coefficient function (SetLiftCoeffFunc; 0/NULL = default) */
@@ -316,7 +353,20 @@ struct VESSELSTATUS2 {
     void *fuel, *thruster, *dockinfo; /* 2005 optional detail arrays */
 };
 
-class VESSEL4 {
+/* Orbiter 2005-era vessel base name. Real class (not a VESSEL4 typedef):
+ * SSV OV/VCAI.h writes `class VESSEL2;` (legal only against a class) AND
+ * Atlantis passes its `this` (VESSEL4-derived) to a VESSEL2* parameter —
+ * the only way an implicit pointer conversion exists is base/derived, so
+ * VESSEL2 is the (data-free) polymorphic base of VESSEL4: everything in
+ * VESSEL4 is reachable through a VESSEL4*, while VESSEL2* carries just the
+ * classic VESSEL2-era surface VCAI actually calls (clbkVCMouseEvent). */
+class VESSEL2 {
+public:
+    virtual ~VESSEL2() {}
+    virtual bool clbkVCMouseEvent(int id, int event, VECTOR3 &p); // shim: warn-stub -> false
+};
+
+class VESSEL4 : public VESSEL2 {
 public:
     VESSEL4(void *ctx, const std::string &name);
     VESSEL4(OBJHANDLE hVessel, int flightmodel = 1); /* classic ctor (HR1 et al.);
@@ -460,6 +510,66 @@ public:
                                    double rot = 0.0); // warn-stub
     void SetCameraRotationRange(double lmin, double lmax, double pmin,
                                 double pmax);   // warn-stub
+    /* ---- T71 Atlantis surface (all warn-stubs; signatures re-declared
+     * from SSV call sites, classic 2010/2016 spellings) ---- */
+    double Version() const { return 2016; }  /* classic compat stamp */
+    double GetAltitude(int altmode) const;    // warn-stub -> 0
+    double GetGroundspeed() const;            // warn-stub -> 0
+    double GetDynPressure() const;            // warn-stub -> 0
+    static double GetAtmPressure(double altitude = 0.0);   // -> 0
+    static double GetAtmDensity(double altitude = 0.0);    // -> 0
+    static double GetAtmTemperature(double altitude = 0.0);// -> 0
+    bool GroundContact() const;               // warn-stub -> false
+    bool GetTouchdownPoints(VECTOR3 &pt1, VECTOR3 &pt2,
+                            VECTOR3 &pt3) const;  // warn-stub -> false
+    void SetTouchdownPoints(const VECTOR3 &pt_nose, const VECTOR3 &pt_left,
+                            const VECTOR3 &pt_right); // warn-stub
+    void ClearThrusterDefinitions();          // warn-stub
+    void DelThruster(THRUSTER_HANDLE hthr);   // warn-stub
+    bool GetThrusterMoment(THRUSTER_HANDLE hthr, VECTOR3 &Moment,
+                           VECTOR3 &Force) const;   // warn-stub -> false
+    bool GetThrusterDirection(THRUSTER_HANDLE hthr,
+                              VECTOR3 &dir) const;  // warn-stub -> false
+    bool GetThrusterParams(THRUSTER_HANDLE hthr, VECTOR3 &pos,
+                           VECTOR3 &dir, double &maxthrust,
+                           PROPELLANT_HANDLE &ph, double &isp0,
+                           double &isp1) const;      // warn-stub -> false
+    bool SetAttachmentParams(ATTACHMENTHANDLE ah, const VECTOR3 &pos,
+                             const VECTOR3 &fdir,
+                             const VECTOR3 &rdir);   // warn-stub -> false
+    bool SetCameraMovement(const VECTOR3 &fwd_ofs, double fwd_az, double fwd_el,
+                           const VECTOR3 &l_ofs, double l_az, double l_el,
+                           const VECTOR3 &r_ofs, double r_az, double r_el); // -> false
+    /* T71b: groundpad/CT/Xenon vocabulary (2016 VesselAPI spellings) */
+    LIGHTHANDLE AddSpotLight(const VECTOR3 &pos, const VECTOR3 &dir,
+                             double range, double att0, double att1,
+                             double att2, double umbra, double penumbra,
+                             const COLOUR4 &diffuse, const COLOUR4 &specular,
+                             const COLOUR4 &ambient);   // warn-stub -> NULL
+    LIGHTHANDLE AddBeacon(const BEACONLIGHTSPEC *spec); // warn-stub -> NULL
+    const char *GetAttachmentId(ATTACHMENTHANDLE ah) const; // warn-stub -> ""
+    int GetFlightStatus() const;                    // warn-stub -> 0
+    char *GetClassNameA() const;                    // warn-stub -> ""
+    double GetYaw() const;                          // warn-stub -> 0
+    OBJHANDLE GetGravityRef() const;                // warn-stub -> NULL
+    void SetCameraShiftRange(const VECTOR3 &ofsmin, const VECTOR3 &ofsmax,
+                             const VECTOR3 &ofsdef);
+    void SetYawMomentScale(double scale);
+    void SetPitchMomentScale(double scale);
+    MESHHANDLE GetMeshTemplate(MESHHANDLE proto);   // warn-stub -> proto
+    int vccVis;                 /* active VC camera visibility (SSV reads) */
+    PARTICULATEHANDLE AddReentryStream(const PARTICLESTREAMSPEC *spec); // NULL
+    AIRFOILHANDLE CreateAirfoil2(int type, const VECTOR3 &pos,
+                                 LIFTFUNCTION fn, double cl, double wa,
+                                 double ar);         // warn-stub -> NULL
+    /* T71: SSV's 2016 CreateAirfoil3 passes a context pointer where the
+     * classic API took a numeric arg — template so any ctx type fits. */
+    template <typename Fn, typename Ctx>
+    AIRFOILHANDLE CreateAirfoil3(int type, const VECTOR3 &p1, Fn fndata,
+                                 Ctx *ctx, double d2, double d3, double d4);
+    void EditAirfoil(AIRFOILHANDLE h, int editmask, const VECTOR3 &pos,
+                     LIFTFUNCTION fn, double cl, double wa,
+                     double ar);               // warn-stub
     void SetTouchdownPoints(const TOUCHDOWNVTX *ctx, int nctx,
                             int active = -1);       // warn-stub
     void SetDockParams(const VECTOR3 &pos, const VECTOR3 &dir,
@@ -489,10 +599,18 @@ public:
     void SetPMI(const VECTOR3 &pmi);                // warn-stub
     void SetCrossSections(const VECTOR3 &cs);       // warn-stub
     void SetLiftCoeffFunc(LIFTFUNCTION fn, void *param = NULL); // warn-stub
-    PARTICULATEHANDLE AddExhaust(THRUSTER_HANDLE hthr, double len, double rad,
-                                 double tail, SURFHANDLE tex); // warn-stub (2010 form; T70: returns stream handle, SSV stores it)
-    void AddExhaustStream(THRUSTER_HANDLE hthr,
-                          const PARTICLESTREAMSPEC *css); // warn-stub
+    /* T71: SSV stores the 5-arg and pos/dir forms' return in UINT slots
+     * (Atlantis ex_main[]/vExRCS) — those overloads return UINT (index-like,
+     * NULL never compared); stream handles stay void*. */
+    UINT AddExhaust(THRUSTER_HANDLE hthr, double len, double rad,
+                    const VECTOR3 &pos, const VECTOR3 &dir,
+                    SURFHANDLE tex);             // warn-stub -> 0
+    UINT AddExhaust(THRUSTER_HANDLE hthr, double len, double rad,
+                    double tail, SURFHANDLE tex);  // warn-stub -> 0 (5-arg)
+    /* T71: the 2-arg stream form now returns the handle like its 3-arg
+     * sibling (Atlantis pushes it into std::vector<PARTICULATEHANDLE>). */
+    PARTICULATEHANDLE AddExhaustStream(THRUSTER_HANDLE hthr,
+                                       const PARTICLESTREAMSPEC *css); // warn-stub -> NULL
     /* T70: SSV (2016) spellings: 3-pos-arg + meshgroup forms returning the
      * stream handle, DelExhaustStream, and the 6-arg AddExhaust whose
      * handle SSV stores. Warn-stubs -> NULL (no particle rig in v0).
@@ -500,9 +618,6 @@ public:
      * now); a distinct 4-arg form keeps ET's 4-arg calls unambiguous. */
     void AddExhaust(THRUSTER_HANDLE hthr, double len, double rad,
                     double tail);                  // warn-stub (4-arg)
-    PARTICULATEHANDLE AddExhaust(THRUSTER_HANDLE hthr, double len, double rad,
-                                 const VECTOR3 &pos, const VECTOR3 &dir,
-                                 SURFHANDLE tex);   // warn-stub -> NULL
     PARTICULATEHANDLE AddExhaustStream(THRUSTER_HANDLE hthr, const VECTOR3 &pos,
                                        const PARTICLESTREAMSPEC *css);
     void DelExhaustStream(PARTICULATEHANDLE hstream); // warn-stub
@@ -584,6 +699,13 @@ private:
     VESSEL4 &operator=(const VESSEL4 &);
 };
 
+/* T71: ctx-pointer CreateAirfoil3 form (see decl) — warn-stub -> NULL. */
+template <typename Fn, typename Ctx>
+AIRFOILHANDLE VESSEL4::CreateAirfoil3(int, const VECTOR3 &, Fn, Ctx *,
+                                      double, double, double) {
+    return NULL;
+}
+
 /* T69 (issue #24): classic animation-state + beacon surface, modelled on
  * the MIT upstream declarations (VesselAPI.h class AnimState ~line 6512,
  * OrbiterAPI.h BEACONLIGHTSPEC) — shim re-declaration, same relationship as
@@ -616,7 +738,9 @@ void sscan_state(char *str, AnimState &s);                            // warn-st
 #define BEACONSHAPE_MERCURY 2
 #define BEACONSHAPE_FLARE   3
 #define BEACONSHAPE_FLASH   4
-typedef struct {
+#define BEACONSHAPE_DIFFUSE 5
+#define BEACONSHAPE_STAR    6
+typedef struct BEACONLIGHTSPEC {
     DWORD shape;       /* beacon shape identifier (BEACONSHAPE_*) */
     VECTOR3 *pos;      /* position in vessel coordinates */
     VECTOR3 *col;      /* beacon RGB colour */

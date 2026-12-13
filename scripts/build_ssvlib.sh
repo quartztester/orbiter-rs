@@ -41,6 +41,7 @@ CXXFLAGS=(
     # MSVC's CRT leaks sscanf_s/max/min/... into every TU; force-include the
     # compat header so SSV TUs that include no Orbiter header see them too
     # (see header docs).
+    -DORBITERSDK_MSVC_MINMAX
     -include "$root/crates/orbitersdk_shim/include/orbitersdk_compat.h"
     -I "$ssvlib/include"
     -I "$root/crates/orbitersdk_shim/include"
