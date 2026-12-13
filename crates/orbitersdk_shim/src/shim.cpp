@@ -1530,7 +1530,7 @@ void ReplaceStockSound(int, const char *, int)
 // in-variadic (varargs promote floats; nobody scans %f targets here). A
 // stray non-pointer arg simply behaves as it would on the broken macro —
 // no worse than the platform being emulated.
-// glibc hides this behind stdio2.h fortify gates; name it directly.
+#ifdef __GLIBC__
 extern "C" int __isoc99_sscanf(const char *s, const char *fmt, ...);
 extern "C" int sscanf_s(const char *s, const char *fmt, ...)
 {
@@ -1577,3 +1577,4 @@ extern "C" int sscanf_s(const char *s, const char *fmt, ...)
                                    args[4], args[5], args[6], args[7]);
     }
 }
+#endif  // __GLIBC__ (sscanf_s interpose)

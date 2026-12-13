@@ -67,6 +67,13 @@ fn prepared_ssv_addon() -> Option<PathBuf> {
     so.exists().then_some(so)
 }
 
+#[cfg(not(unix))]
+#[test]
+fn shim_sscanf_s_interpose_drops_msvc_size_words() {
+    eprintln!("SKIP: sscanf_s interpose probe is unix-only (glibc layout)");
+}
+
+#[cfg(unix)]
 #[test]
 fn shim_sscanf_s_interpose_drops_msvc_size_words() {
     // Serialize with any in-process dlopen user (--test-threads=1 is the

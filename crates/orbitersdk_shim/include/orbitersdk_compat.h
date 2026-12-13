@@ -66,17 +66,20 @@ typedef short SHORT;
 #endif
 
 // --- MSVC secure-CRT + case-insensitive helpers ----------------------------
-// T78: `#define sscanf_s sscanf` was WRONG, not just lossy. SSV calls
-// sscanf_s with MSVC's per-%s/%[ buffer-size arguments (LandingSite.cpp:117
-// passes `str1, 32, str2, 32, str3, 32, ...`). The macro kept those `32`s
-// in the vararg list, so glibc sscanf used the INTEGER 32 as a %[^ target
-// and wrote through address 0x20 -> SIGSEGV at spawn. glibc's own
-// sscanf_s honours the same (size-after-pointer) layout, so instead of a
-// macro we let calls bind to glibc's declaration and INTERPOSE a real
-// symbol below: orbitersdk_shim's shim.cpp exports sscanf_s, which drops
-// the size words (MSVC ignores them) and tail-jumps to __isoc99_vsscanf.
-// The .so's own definition wins over libc's inline at link time.
+// T78: SSV calls sscanf_s with MSVC's per-%s/%[ buffer-size arguments
+// (LandingSite.cpp:117 `str1, 32, str2, 32, ...`). A macro to plain sscanf
+// keeps those `32`s in the vararg list and glibc sscanf uses the INTEGER
+// as a write target -> SIGSEGV through 0x20. Under glibc we let calls
+// bind to a REAL interposing sscanf_s exported from the shim .so
+// (shim.cpp: drops the size words, dispatches to __isoc99_sscanf). Other
+// libc (macOS libSystem) has no such layout and no __isoc99_sscanf
+// symbol — keep the plain rename there (SSV addon builds are glibc-side;
+// Windows addon builds come later with their own CRT story).
+#ifdef __GLIBC__
 extern "C" int sscanf_s(const char *s, const char *fmt, ...);
+#else
+#define sscanf_s sscanf
+#endif
 #define sprintf_s     snprintf
 #define _snprintf_s(buf, n, fmt, ...) snprintf(buf, n, fmt, __VA_ARGS__)
 /* T73: MSVC secure-str macros could not carry the template overloads SSV
