@@ -105,6 +105,133 @@ public:
     {
         (void)tah; (void)tav;
     }
+    oapi::Pen *SetPen(oapi::Pen *pen) override { (void)pen; return nullptr; }
+    oapi::Brush *SetBrush(oapi::Brush *brush) override { (void)brush; return nullptr; }
+    // Every base virtual that assert(false)s gets a recorder-safe override:
+    // geometry ops record, everything else is an honest no-op default.
+    DWORD SetBackgroundColor(DWORD col) override { (void)col; return 0; }
+    void SetBackgroundMode(BkgMode mode) override { (void)mode; }
+    DWORD GetCharSize() override { return 8; }
+    DWORD GetTextWidth(const char *str, int len = 0) override
+    {
+        return (DWORD)(8 * (len > 0 ? len : (str ? (int)strlen(str) : 0)));
+    }
+    void SetOrigin(int x, int y) override { (void)x; (void)y; }
+    void GetOrigin(int *x, int *y) const override
+    {
+        if (x) *x = 0;
+        if (y) *y = 0;
+    }
+    void Pixel(int x, int y, DWORD col) override { (void)x; (void)y; (void)col; }
+    void MoveTo(int x, int y) override { pen_x = x; pen_y = y; }
+    void LineTo(int x, int y) override
+    {
+        (void)x; (void)y;
+        ops.push_back({3, "line"});
+    }
+    void Ellipse(int x0, int y0, int x1, int y1) override
+    {
+        (void)x0; (void)y0; (void)x1; (void)y1;
+        ops.push_back({4, "ellipse"});
+    }
+    void Polygon(const oapi::IVECTOR2 *pt, int npt) override { (void)pt; (void)npt; ops.push_back({5, "polygon"}); }
+    void Polyline(const oapi::IVECTOR2 *pt, int npt) override { (void)pt; (void)npt; ops.push_back({5, "polyline"}); }
+    void GetRenderSurfaceSize(LPSIZE size) override
+    {
+        if (size) { size->cx = 512; size->cy = 384; }
+    }
+    void QuickPen(DWORD color, float width = 1.0f, DWORD style = 1) override { (void)color; (void)width; (void)style; }
+    void QuickBrush(DWORD color) override { (void)color; }
+    void SetGlobalLineScale(float width = 1.0f, float pattern = 1.0f) override { (void)width; (void)pattern; }
+    void SetWorldTransform(const oapi::FMATRIX4 *pWT = nullptr) override { (void)pWT; }
+    const oapi::FMATRIX4 *ViewMatrix() const override { return &id4; }
+    const oapi::FMATRIX4 *ProjectionMatrix() const override { return &id4; }
+    const oapi::FMATRIX4 *GetViewProjectionMatrix() const override { return &id4; }
+    void SetViewMode(SkpView mode = SkpView::ORTHO) override { (void)mode; }
+    void SetWorldTransform2D(float scale = 1.0f, float rot = 0.0f, const oapi::IVECTOR2 *ctr = nullptr,
+                             const oapi::IVECTOR2 *trl = nullptr) override
+    {
+        (void)scale; (void)rot; (void)ctr; (void)trl;
+    }
+    void ClipRect(const LPRECT pClip = nullptr) override { (void)pClip; }
+    void Clipper(int idx, const VECTOR3 *pPos = nullptr, double cos_angle = 0.0, double dist = 0.0) override
+    {
+        (void)idx; (void)pPos; (void)cos_angle; (void)dist;
+    }
+    void DepthEnable(bool bEnable) override { (void)bEnable; }
+    int DrawMeshGroup(const MESHHANDLE hMesh, DWORD grp, MeshFlags flags = MeshFlags::SMOOTH_SHADE,
+                      const SURFHANDLE hTex = nullptr) override
+    {
+        (void)hMesh; (void)grp; (void)flags; (void)hTex;
+        return -2; // -2 = unsupported (header contract)
+    }
+    void CopyRect(const SURFHANDLE hSrc, const LPRECT src, int tx, int ty) override
+    {
+        (void)hSrc; (void)src; (void)tx; (void)ty;
+    }
+    void StretchRect(const SURFHANDLE hSrc, const LPRECT src = nullptr, const LPRECT tgt = nullptr) override
+    {
+        (void)hSrc; (void)src; (void)tgt;
+    }
+    void RotateRect(const SURFHANDLE hSrc, const LPRECT src, int cx, int cy, float angle = 0.0f,
+                    float sw = 1.0f, float sh = 1.0f) override
+    {
+        (void)hSrc; (void)src; (void)cx; (void)cy; (void)angle; (void)sw; (void)sh;
+    }
+    void ColorKey(const SURFHANDLE hSrc, const LPRECT src, int tx, int ty) override
+    {
+        (void)hSrc; (void)src; (void)tx; (void)ty;
+    }
+    void TextEx(float x, float y, const char *str, float scale = 1.0f, float angle = 0.0f) override
+    {
+        (void)x; (void)y; (void)scale; (void)angle;
+        ops.push_back({1, str ? std::string(str) : std::string()});
+    }
+    void DrawPoly(const HPOLY hPoly, DWORD flags = 0) override { (void)hPoly; (void)flags; ops.push_back({5, "poly"}); }
+    void Lines(const oapi::FVECTOR2 *pt1, int nlines) override { (void)pt1; ops.push_back({3, std::to_string(nlines)}); }
+    void SetViewMatrix(const oapi::FMATRIX4 *pV = nullptr) override { (void)pV; }
+    void SetProjectionMatrix(const oapi::FMATRIX4 *pP = nullptr) override { (void)pP; }
+    const oapi::FMATRIX4 *GetColorMatrix() override { return &id4; }
+    void SetColorMatrix(const oapi::FMATRIX4 *pMatrix = nullptr) override { (void)pMatrix; }
+    void SetBrightness(const oapi::FVECTOR4 *pBrightness = nullptr) override { (void)pBrightness; }
+    oapi::FVECTOR4 GetRenderParam(RenderParam param) override { (void)param; return oapi::FVECTOR4(0, 0, 0, 0); }
+    void SetRenderParam(RenderParam param, const oapi::FVECTOR4 *data = nullptr) override { (void)param; (void)data; }
+    void SetBlendState(BlendState State = (BlendState)((int)BlendState::ALPHABLEND | (int)BlendState::FILTER_LINEAR)) override { (void)State; }
+    void PushWorldTransform() override {}
+    void PopWorldTransform() override {}
+    void SetWorldScaleTransform2D(const oapi::FVECTOR2 *scl = nullptr, const oapi::IVECTOR2 *trl = nullptr) override
+    {
+        (void)scl; (void)trl;
+    }
+    void GradientFillRect(const LPRECT tgt, DWORD c1, DWORD c2, bool bVertical = false) override
+    {
+        (void)tgt; (void)c1; (void)c2; (void)bVertical;
+        ops.push_back({2, "gradrect"});
+    }
+    void ColorFill(DWORD color, const LPRECT tgt) override { (void)color; (void)tgt; ops.push_back({2, "fill"}); }
+    void StretchRegion(const skpRegion *rgn, const SURFHANDLE hSrc, const LPRECT out) override
+    {
+        (void)rgn; (void)hSrc; (void)out;
+    }
+    void CopyTetragon(const SURFHANDLE hSrc, const LPRECT sr, const oapi::FVECTOR2 pt[4]) override
+    {
+        (void)hSrc; (void)sr; (void)pt;
+    }
+    void FillTetragon(DWORD color, const oapi::FVECTOR2 pt[4]) override { (void)color; (void)pt; ops.push_back({5, "tetragon"}); }
+    void ColorCompatibility(bool bEnable) override { (void)bEnable; }
+    void Clear(DWORD color = 0, bool bColor = true, bool bDepth = true) override
+    {
+        (void)color; (void)bColor; (void)bDepth;
+    }
+    void SetClipDistance(float _near, float _far) override { (void)_near; (void)_far; }
+    void SetWorldBillboard(const oapi::FVECTOR3 &wpos, float scl = 1.0f, bool bFixed = true,
+                           const oapi::FVECTOR3 *index = nullptr) override
+    {
+        (void)wpos; (void)scl; (void)bFixed; (void)index;
+    }
+protected:
+    static inline const oapi::FMATRIX4 id4{};
+    int pen_x = 0, pen_y = 0;
     DWORD SetTextColor(DWORD col) override { (void)col; return 0; }
     bool Text(int x, int y, const char *str, int len) override
     {
@@ -216,7 +343,201 @@ void oapiReleaseFont(oapi::Font *font)
 // lib link on MSVC; the call survives into Linux objects as a real ref.
 void dummy() {}
 
+// ============================================================================
+// 2024 scenario world for TransX (issue #28): Earth/Moon/Sun static bodies
+// with REAL gravitational params + a driveable focus vessel in LEO. Real
+// numbers feed TransX's own orbital math; nothing here fakes an ephemeris —
+// shortcut: bodies are fixed-position (no orbital propagation), upgrade when
+// in-game bodies arrive.
+// ============================================================================
+struct ShimBody {
+    const char *name;
+    VECTOR3 pos;
+    double gm, mass, size, period;
+};
+static ShimBody g_bodies[] = {
+    {"Earth", {0.0, 0.0, 0.0}, 3.986004418e14, 5.9722e24, 6.371e6, 86164.0},
+    {"Moon", {3.844e8, 0.0, 0.0}, 4.9048695e12, 7.346e22, 1.7374e6, 2.3606e6},
+    {"Sun", {1.496e11, 0.0, 0.0}, 1.32712440018e20, 1.9885e30, 6.957e8, 3.1558e7},
+};
+#define SHIM_NGBODIES ((int)(sizeof(g_bodies) / sizeof(g_bodies[0])))
+
+struct FocusState {
+    VECTOR3 pos{{6.671e6, 0.0, 0.0}};                 // ~300 km circular LEO
+    VECTOR3 vel{{0.0, 7729.6, 0.0}};                  // sqrt(GM_E/r)
+    double mass = 98000.0, size = 30.0;               // shuttle-scale defaults
+};
+static FocusState g_focus;
+static int g_focus_marker; // distinct OBJHANDLE for the focus vessel
+static struct ShimFocusVessel *focus_vessel(); // fwd (defined with VESSEL host below)
+
+static bool is_focus(OBJHANDLE h) { return h == (OBJHANDLE)&g_focus_marker; }
+static ShimBody *as_body(OBJHANDLE h)
+{
+    for (int i = 0; i < SHIM_NGBODIES; ++i)
+        if (h == (OBJHANDLE)&g_bodies[i])
+            return &g_bodies[i];
+    return nullptr;
+}
+static void obj_pos(OBJHANDLE h, VECTOR3 &p)
+{
+    p = is_focus(h) ? g_focus.pos : (as_body(h) ? as_body(h)->pos : VECTOR3{{0, 0, 0}});
+}
+static void obj_vel(OBJHANDLE h, VECTOR3 &v)
+{
+    v = is_focus(h) ? g_focus.vel : VECTOR3{{0, 0, 0}}; // shortcut: static bodies
+}
+
+OBJHANDLE oapiGetFocusObject() { return (OBJHANDLE)&g_focus_marker; }
+VESSEL *oapiGetFocusInterface() { return (VESSEL *)focus_vessel(); }
+VESSEL *oapiGetVesselInterface(OBJHANDLE h) { return is_focus(h) ? (VESSEL *)focus_vessel() : nullptr; }
+OBJHANDLE oapiGetVesselByName(char *name)
+{
+    return name && !strcmp(name, "Shuttle") ? (OBJHANDLE)&g_focus_marker : nullptr;
+}
+OBJHANDLE oapiGetObjectByName(char *name)
+{
+    if (!name)
+        return nullptr;
+    if (!strcmp(name, "Shuttle"))
+        return (OBJHANDLE)&g_focus_marker;
+    for (int i = 0; i < SHIM_NGBODIES; ++i)
+        if (!strcmp(name, g_bodies[i].name))
+            return (OBJHANDLE)&g_bodies[i];
+    return nullptr;
+}
+DWORD oapiGetGbodyCount() { return SHIM_NGBODIES; }
+OBJHANDLE oapiGetGbodyByIndex(int index)
+{
+    return (index >= 0 && index < SHIM_NGBODIES) ? (OBJHANDLE)&g_bodies[index] : nullptr;
+}
+OBJHANDLE oapiGetGbodyByName(char *name) { return oapiGetObjectByName(name); }
+
+void oapiGetObjectName(OBJHANDLE hObj, char *name, int n)
+{
+    if (!name || n <= 0)
+        return;
+    const char *s = is_focus(hObj) ? "Shuttle" : (as_body(hObj) ? as_body(hObj)->name : "");
+    snprintf(name, n, "%s", s);
+}
+double oapiGetSize(OBJHANDLE h) { return is_focus(h) ? g_focus.size : (as_body(h) ? as_body(h)->size : 0.0); }
+double oapiGetMass(OBJHANDLE h) { return is_focus(h) ? g_focus.mass : (as_body(h) ? as_body(h)->mass : 0.0); }
+void oapiGetGlobalPos(OBJHANDLE h, VECTOR3 *pos) { obj_pos(h, *pos); }
+void oapiGetGlobalVel(OBJHANDLE h, VECTOR3 *vel) { obj_vel(h, *vel); }
+void oapiGetRelativePos(OBJHANDLE a, OBJHANDLE b, VECTOR3 *p)
+{
+    VECTOR3 pa, pb;
+    obj_pos(a, pa);
+    obj_pos(b, pb);
+    p->x = pa.x - pb.x; p->y = pa.y - pb.y; p->z = pa.z - pb.z;
+}
+void oapiGetRelativeVel(OBJHANDLE a, OBJHANDLE b, VECTOR3 *p)
+{
+    VECTOR3 pa, pb;
+    obj_vel(a, pa);
+    obj_vel(b, pb);
+    p->x = pa.x - pb.x; p->y = pa.y - pb.y; p->z = pa.z - pb.z;
+}
+void oapiGetFocusRelativePos(OBJHANDLE hRef, VECTOR3 *p) { oapiGetRelativePos((OBJHANDLE)&g_focus_marker, hRef, p); }
+void oapiGetFocusRelativeVel(OBJHANDLE hRef, VECTOR3 *p) { oapiGetRelativeVel((OBJHANDLE)&g_focus_marker, hRef, p); }
+void oapiGetRotationMatrix(OBJHANDLE, MATRIX3 *m)
+{
+    memset(m->data, 0, sizeof(m->data));
+    m->data[0] = m->data[4] = m->data[8] = 1.0; // identity: static frame
+}
+void oapiGetPlanetObliquityMatrix(OBJHANDLE, MATRIX3 *m) { oapiGetRotationMatrix(nullptr, m); }
+double oapiGetPlanetPeriod(OBJHANDLE h) { return as_body(h) ? as_body(h)->period : 0.0; }
+bool oapiPlanetHasAtmosphere(OBJHANDLE) { return false; }
+static const ATMCONST g_no_atm{};
+const ATMCONST *oapiGetPlanetAtmConstants(OBJHANDLE) { return &g_no_atm; }
+void oapiGetPlanetAtmParams(OBJHANDLE, double, double, double, ATMPARAM *prm) { memset(prm, 0, sizeof(*prm)); }
+BOOL oapiGetFocusShipAirspeedVector(VECTOR3 *v)
+{
+    v->x = v->y = v->z = 0.0; // vacuum: no atmosphere hosted
+    return TRUE;
+}
+BOOL oapiGetFocusEquPos(double *lon, double *lat, double *radius)
+{
+    double r = sqrt(g_focus.pos.x * g_focus.pos.x + g_focus.pos.y * g_focus.pos.y + g_focus.pos.z * g_focus.pos.z);
+    if (lat)
+        *lat = asin(g_focus.pos.z / r);
+    if (lon)
+        *lon = atan2(g_focus.pos.y, g_focus.pos.x);
+    if (radius)
+        *radius = r;
+    return TRUE;
+}
+double oapiTime2MJD(double simt)
+{
+    // Anchor on the live sim clock so dates agree with oapiGetSimMJD.
+    double now_t = g_hf.sim_time ? g_hf.sim_time(g_hf.ctx) : 0.0;
+    double now_mjd = g_hf.sim_mjd ? g_hf.sim_mjd(g_hf.ctx) : 54000.0;
+    return now_mjd + (simt - now_t) / 86400.0;
+}
+
+// GDI-free pens/brushes (2024 device-independent objects, host-constructed).
+struct ShimPen : oapi::Pen { ShimPen(int s, int w, DWORD c) : Pen(s, w, c) {} };
+struct ShimBrush : oapi::Brush { ShimBrush(DWORD c) : Brush(c) {} };
+oapi::Pen *oapiCreatePen(int style, int width, DWORD col) { return new ShimPen(style, width, col); }
+void oapiReleasePen(oapi::Pen *pen) { delete pen; }
+oapi::Brush *oapiCreateBrush(DWORD col) { return new ShimBrush(col); }
+void oapiReleaseBrush(oapi::Brush *brush) { delete brush; }
+oapi::Pen *MFD2::GetDefaultPen(DWORD colidx, DWORD intens, DWORD style) const
+{
+    static ShimPen pen(1, 1, 0xFFFFFF); // recorder: colours are not recorded
+    (void)colidx; (void)intens; (void)style;
+    return &pen;
+}
+
+// Focus vessel instance: only a vtable host — TransX drives it through the
+// VESSEL methods implemented against g_focus below.
+struct ShimFocusVessel : VESSEL4 { ShimFocusVessel() : VESSEL4(nullptr, 0) {} };
+static ShimFocusVessel *focus_vessel()
+{
+    static ShimFocusVessel v;
+    return &v;
+}
+void VESSEL::GetStatus(VESSELSTATUS &st) const
+{
+    memset(&st, 0, sizeof(st));
+    st.rpos = g_focus.pos; // relative to rbody (Earth at origin)
+    st.rvel = g_focus.vel;
+    st.rbody = (OBJHANDLE)&g_bodies[0];
+}
+void VESSEL::GetStatusEx(void *st) const { (void)st; warn_once("VESSEL::GetStatusEx(VESSELSTATUS2*)"); }
+UINT VESSEL::DockCount() const { return 0; }
+DOCKHANDLE VESSEL::GetDockHandle(UINT) const { return nullptr; }
+OBJHANDLE VESSEL::GetDockStatus(DOCKHANDLE) const { return nullptr; }
+const OBJHANDLE VESSEL::GetSurfaceRef() const { return (OBJHANDLE)&g_bodies[0]; }
+DWORD VESSEL::GetGroupThrusterCount(THGROUP_TYPE) const { return 1; }
+THRUSTER_HANDLE VESSEL::GetGroupThruster(THGROUP_TYPE, DWORD idx) const { return (THRUSTER_HANDLE)(size_t)(idx + 1); }
+double VESSEL::GetThrusterMax0(THRUSTER_HANDLE) const { return 3.0e5; }  // shuttle OMS-scale
+double VESSEL::GetThrusterIsp0(THRUSTER_HANDLE) const { return 316.0; }  // OMS Isp
+
+// Host-side dialogs/persistence the in-game host does not provide yet:
+void oapiOpenInputBox(char *, bool (*)(void *, char *, void *), char *, int, void *)
+{
+    warn_once("oapiOpenInputBox"); // TODO(issue #28): input-box host surface
+}
+bool oapiReadScenario_nextline(FILEHANDLE, char *&line)
+{
+    line = nullptr;
+    warn_once("oapiReadScenario_nextline"); // TODO(issue #28): scenario file host
+    return false;
+}
+void oapiWriteLine(FILEHANDLE, char *line) { host_log(line); } // honest: log the line
+void oapiWriteScenario_string(FILEHANDLE, char *item, char *s) { warn_once("oapiWriteScenario_string"); (void)item; (void)s; } // TODO(issue #28)
+void oapiWriteScenario_int(FILEHANDLE, char *item, int i) { warn_once("oapiWriteScenario_int"); (void)item; (void)i; }         // TODO(issue #28)
+void oapiWriteLog(char *line) { host_log(line); } // non-const overload the 2024 header declares
+
 // ---- MFD drive exports (registry-side: presence = this is an MFD addon) ----
+// Plugin DLLCLBK pumps, weak within the bundle: a real MFD plugin like
+// TransX runs its staged work (solar-system init, calc passes) off these;
+// MFDTemplate/vessel bundles export neither, so the null checks skip.
+extern "C" {
+void opcOpenRenderViewport(HWND, DWORD, DWORD, BOOL) __attribute__((weak));
+void opcPostStep(double, double, double) __attribute__((weak));
+}
 extern "C" {
 unsigned orbitersdk_addon_mfd_count(void)
 {
@@ -238,6 +559,11 @@ int orbitersdk_addon_mfd_open(unsigned idx, unsigned w, unsigned h)
     MfdSlot &s = g_mfd_modes[idx];
     if (s.instance)
         return 1;
+    // Plugin-level DLLCLBK pumps (weak: vessel/MFDTemplate bundles lack
+    // them). Real Orbiter opens the render viewport before any MFD opens;
+    // TransX uses opcOpenRenderViewport to kick off its solar-system init.
+    if (opcOpenRenderViewport)
+        opcOpenRenderViewport(nullptr, w, h, TRUE);
     WPARAM wp = (WPARAM)w | ((WPARAM)h << 16); // classic MAKELONG(w,h)
     s.instance = (MFD *)s.spec.msgproc(OAPI_MSG_MFD_OPENED, idx + 1, wp, (LPARAM)nullptr);
     return s.instance ? 1 : 0;
@@ -250,6 +576,10 @@ int orbitersdk_addon_mfd_redraw(unsigned idx)
     MFD *m = g_mfd_modes[idx].instance;
     if (!m)
         return 0;
+    // One pump per redraw: v0 treats a redraw as a frame boundary (real
+    // Orbiter pumps opcPostStep every frame regardless of the MFD).
+    if (opcPostStep)
+        opcPostStep(oapiGetSimTime(), 0.1, oapiGetSimMJD());
     g_skp.ops.clear();
     MFD2 *m2 = dynamic_cast<MFD2 *>(m);
     if (m2)
@@ -269,6 +599,25 @@ int orbitersdk_addon_mfd_op(int k)
     if (k < 0 || k >= (int)g_skp.ops.size())
         return 0;
     return g_skp.ops[k].kind;
+}
+
+// Text payload of op k (1 = text op copied into buf, 0 = other/none).
+int orbitersdk_addon_mfd_op_text(int k, char *buf, int buflen)
+{
+    if (k < 0 || k >= (int)g_skp.ops.size() || g_skp.ops[k].kind != 1 || !buf || buflen <= 0)
+        return 0;
+    snprintf(buf, buflen, "%s", g_skp.ops[k].text.c_str());
+    return 1;
+}
+
+// Feed the 2024 host world with an orbital focus state (issue #28: lets a
+// test/host drive TransX's real orbital math with a known vessel state).
+void orbitersdk_addon_mfd_set_focus(const double pos[3], const double vel[3], double mass_kg)
+{
+    g_focus.pos.x = pos[0]; g_focus.pos.y = pos[1]; g_focus.pos.z = pos[2];
+    g_focus.vel.x = vel[0]; g_focus.vel.y = vel[1]; g_focus.vel.z = vel[2];
+    if (mass_kg > 0.0)
+        g_focus.mass = mass_kg;
 }
 
 int orbitersdk_addon_mfd_close(unsigned idx)

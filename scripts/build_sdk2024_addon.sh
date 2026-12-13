@@ -44,7 +44,22 @@ if [ ! -d "$stage" ] || [ "$inc2024/DrawAPI.h" -nt "$stage/.staged" ]; then
     touch "$stage/.staged"
 fi
 mkdir -p "$stage/alias" "$objdir" "$out"
+# Stage TransX byte-identical then apply one auditable sed: MSVC tolerates
+# ifstream::open(path, NULL); libstdc++ openmode is a class, so gcc needs
+# the real mode. Same staged-copy doctrine as the four patched header lines.
+txsrc="$root/crates/orbitersdk_shim/tests/fixtures/sdk2024/TransX"
+txstage="$root/build/sdk2024_tx"
+if [ ! -d "$txstage" ] || [ "$txsrc/globals.cpp" -nt "$txstage/.staged" ]; then
+    rm -rf "$txstage"; mkdir -p "$txstage"
+    cp "$txsrc"/*.cpp "$txsrc"/*.h "$txstage/"
+    sed -i '/kstream\.open/s/,NULL);/,std::ios::in);/' "$txstage/globals.cpp"
+    touch "$txstage/.staged"
+fi
 ln -sf "$stage/Orbitersdk.h" "$stage/alias/orbitersdk.h"  # lowercase alias (same trick as build_addons_ext.sh)
+# case aliases: TransX sources include the mixed-case spellings gcc can't find
+ln -sf "$stage/OrbiterAPI.h"  "$stage/alias/orbiterapi.h"
+ln -sf "$stage/Orbitersdk.h"  "$stage/alias/OrbiterSdk.h"
+ln -sf "$stage/Orbitersdk.h"  "$stage/alias/OrbiterSDK.h"
 
 CXXFLAGS=(-std=c++17 -O1 -fPIC -w -fpermissive
           -include "$inc/orbitersdk2024_compat.h"
@@ -74,4 +89,7 @@ build() { # <name> <addon-src...> -> $out/<name>.so
 rc=0
 build MFDTemplate "$root/crates/orbitersdk_shim/tests/fixtures/sdk2024/MFDTemplate/MFDTemplate.cpp" || rc=1
 build T28Probe    "$root/crates/orbitersdk_shim/tests/fixtures/sdk2024/T28Probe.cpp" || rc=1
+# TransX: real shipped 2024 MFD (vendored byte-identical, MIT; see the
+# fixture README). Whole source set compiled + linked against shim2024.
+build TransX "$txstage"/*.cpp || rc=1
 exit $rc

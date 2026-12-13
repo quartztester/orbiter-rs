@@ -144,9 +144,10 @@ fn sdk2024_vessel4_fixture_spawns_and_steps() {
     );
 }
 
-/// The game's startup scan roots stay classic-only; the ext2024 tree is a
-/// SEPARATE dir (test-only scan above). This pins that classic Addon/ext
-/// scanning is unaffected by a populated ext2024 (regression guard for E).
+/// Classic ext/ and the 2024 ext2024 tree are SEPARATE scan roots: the
+/// classic dir must show no MFD host exports (those symbols are
+/// shim2024-only), and startup_scan (game root, #28 follow-up) merges
+/// ext2024 on top when present. This pins both facts.
 #[test]
 fn sdk2024_ext2024_is_a_separate_scan_root() {
     let Some(dir) = prepared_ext2024() else {
@@ -161,5 +162,9 @@ fn sdk2024_ext2024_is_a_separate_scan_root() {
         classic.mfd_modules().is_empty(),
         "classic ext/ must show no 2024 MFD hosts"
     );
-    assert!(dir.join("MFDTemplate.so").is_file() && dir.join("T28Probe.so").is_file());
+    assert!(
+        dir.join("MFDTemplate.so").is_file()
+            && dir.join("T28Probe.so").is_file()
+            && dir.join("TransX.so").is_file()
+    );
 }

@@ -35,7 +35,15 @@ pub fn default_addon_dir() -> PathBuf {
 /// non-empty.
 pub fn startup_scan() -> AddonRegistry {
     let disabled = load_disabled_cfg(&addons_cfg_path());
-    let reg = AddonRegistry::scan_with(&default_addon_dir(), &disabled);
+    let mut reg = AddonRegistry::scan_with(&default_addon_dir(), &disabled);
+    // Issue #28: 2024-SDK bundles live in <addon_dir>/ext2024 and join the
+    // same registry (self-contained shim2024 host per .so). addons.cfg
+    // enable/disable is the classic ext/ list; ext2024 modules are v0
+    // always-on, upgrade when the Modules dialog learns to page them.
+    let ext2024 = default_addon_dir().join("ext2024");
+    if ext2024.is_dir() {
+        reg.merge(AddonRegistry::scan(&ext2024));
+    }
     let mods: Vec<String> = reg
         .modules()
         .iter()
@@ -236,6 +244,13 @@ impl AddonRegistry {
     /// reads exactly this).
     pub fn modules(&self) -> &[ModuleInfo] {
         &self.modules
+    }
+
+    /// Append another registry's modules/libs (#28: ext2024 joins the game
+    /// scan; both sides loaded through the same handshake/loader path).
+    pub fn merge(&mut self, other: AddonRegistry) {
+        self.modules.extend(other.modules);
+        self.libs.extend(other.libs);
     }
 
     /// MFD providers among the loaded modules (#28): one

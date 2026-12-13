@@ -22,6 +22,7 @@
 #define ORBITERSDK_SHIM_2024_COMPAT_H
 
 #include <stddef.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -68,5 +69,36 @@ typedef void VOID;
 #define TRUE 1
 #define FALSE 0
 #endif
+
+// --- Win32/MSVC runtime names shipped addons use beyond the stand-in -------
+// (issue #28 TransX: ZeroMemory + the *_s secure-CRT family. gcc has no
+// size-checking sprintf; these forward to the plain calls, arg order kept.)
+#ifndef ZeroMemory
+#define ZeroMemory(d, l) memset((d), 0, (l))
+#endif
+template <size_t N> int sprintf_s(char (&buf)[N], const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+template <size_t N> int sprintf_s(char (&buf)[N], const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(buf, N, fmt, ap);
+    va_end(ap);
+    return r;
+}
+template <size_t N> int sprintf_s(char (&buf)[N], size_t, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+template <size_t N> int sprintf_s(char (&buf)[N], size_t, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(buf, N, fmt, ap);
+    va_end(ap);
+    return r;
+}
+template <size_t N> int strcpy_s(char (&dst)[N], const char *src)
+{
+    return strcpy(dst, src) ? 0 : 0;
+}
 
 #endif // ORBITERSDK_SHIM_2024_COMPAT_H

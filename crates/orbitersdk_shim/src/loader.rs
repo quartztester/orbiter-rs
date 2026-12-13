@@ -246,6 +246,13 @@ pub struct MfdExports {
     pub op_count: extern "C" fn() -> i32,
     pub op: extern "C" fn(i32) -> i32,
     pub close: extern "C" fn(u32) -> i32,
+    /// OPTIONAL (#28 follow-up): text payload of a recorded text op
+    /// (`orbitersdk_addon_mfd_op_text`); `None` on an older host object.
+    pub op_text: Option<extern "C" fn(i32, *mut c_char, i32) -> i32>,
+    /// OPTIONAL (#28 follow-up): drive the host's 2024 focus world
+    /// (`orbitersdk_addon_mfd_set_focus`) so addons like TransX run their
+    /// real orbital math against a known vessel state.
+    pub set_focus: Option<extern "C" fn(*const f64, *const f64, f64)>,
 }
 
 /// A loaded shim addon library: mapping + resolved entry points.
@@ -525,6 +532,20 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
                     op_count: xf!(opt("orbitersdk_addon_mfd_op_count"), extern "C" fn() -> i32),
                     op: xf!(opt("orbitersdk_addon_mfd_op"), extern "C" fn(i32) -> i32),
                     close: xf!(opt("orbitersdk_addon_mfd_close"), extern "C" fn(u32) -> i32),
+                    op_text: (!opt("orbitersdk_addon_mfd_op_text").is_null()).then(|| {
+                        // SAFETY group 4 (#28): abi signature frozen in shim2024.cpp.
+                        xf!(
+                            opt("orbitersdk_addon_mfd_op_text"),
+                            extern "C" fn(i32, *mut c_char, i32) -> i32
+                        )
+                    }),
+                    set_focus: (!opt("orbitersdk_addon_mfd_set_focus").is_null()).then(|| {
+                        // SAFETY group 4 (#28): abi signature frozen in shim2024.cpp.
+                        xf!(
+                            opt("orbitersdk_addon_mfd_set_focus"),
+                            extern "C" fn(*const f64, *const f64, f64)
+                        )
+                    }),
                 }
             })
         },
