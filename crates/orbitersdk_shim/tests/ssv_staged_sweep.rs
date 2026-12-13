@@ -249,11 +249,18 @@ fn ctad_repro_still_rejected_by_host_gcc() {
         return;
     }
     let fixture = repo_root().join("crates/orbitersdk_shim/tests/fixtures/ctad_repro.cpp");
+    // repo_root() canonicalizes; on Windows that yields a verbatim `\\?\D:\`
+    // path the MSYS g++ front-end mangles (CI saw `\\ctad_repro.cpp`). The
+    // stripped form is what cc1plus parses.
+    let fixture_arg = {
+        let s = fixture.display().to_string();
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    };
     for std_ in ["c++14", "c++17", "c++20"] {
         let out = Command::new("g++")
             .args(["-fsyntax-only", "-w"])
             .arg(format!("-std={std_}"))
-            .arg(&fixture)
+            .arg(&fixture_arg)
             .output()
             .expect("g++ runs");
         if out.status.success() {
@@ -264,8 +271,19 @@ fn ctad_repro_still_rejected_by_host_gcc() {
             );
         } else {
             let err = String::from_utf8_lossy(&out.stderr);
+            // Rejection wording is vendor-flavored: gcc says "does not have
+            // any field named", clang (incl. Apple's /usr/bin/g++) says
+            // "does not name a non-static data member or base class". The
+            // test asserts REJECTION, not phrasing — but not any error: the
+            // file must be found and the initializer specifically rejected,
+            // else a path/toolchain breakage would silently "pass".
             assert!(
-                err.contains("does not have any field named"),
+                !err.contains("No such file or directory"),
+                "fixture not found under {std_}: {err}"
+            );
+            assert!(
+                err.contains("does not have any field named")
+                    || err.contains("does not name a non-static data member"),
                 "unexpected rejection text under {std_}: {err}"
             );
         }
