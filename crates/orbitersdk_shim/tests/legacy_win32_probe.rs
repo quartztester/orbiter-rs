@@ -161,6 +161,10 @@ fn stub_def_exports_the_measured_surface() {
 /// stub never links and every LoadLibrary dies with err=126 (the exact
 /// failure this spike was created from; do not 'simplify' it back).
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "mkstub.sh needs sh+binutils; wine legs are unix-only"
+)]
 fn mkstub_emits_lld_lookup_aliases() {
     let rsp = std::env::temp_dir().join(format!("orbiter_mkstub_rsp_{}", std::process::id()));
     let out = Command::new("sh")
