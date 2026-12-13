@@ -41,13 +41,18 @@ const PRE_T24_SHA256: &[(&str, &str)] = &[
     // Exact adapter names only: byte-identity does NOT hold across mesa/WARP
     // builds, so substring keys silently asserted cross-machine equality
     // (CI llvmpipe != local llvmpipe, rings_clouds failure on 8f70e7b).
+    // Issue #27 refresh: view*model now composes in f64 with one f32 cast
+    // (Renderer::encode_item); in THIS golden's near-origin scene both paths
+    // are sub-pixel exact, and the byte change is pure matrix-multiply
+    // rounding order at edges/star cells (0.24% of px >100, mean 8x8-block
+    // diff <1/255), never a geometry move.
     (
         "nvidia geforce gtx 1060 3gb [vulkan]",
-        "a599f6a15705ee8d31394ead303479b66a19ec482ff315976581f3039070a1e0",
+        "c6bbc34e6aa992f673ba126d8cfe1040923b0f2240089a55384971edfd381710",
     ),
     (
         "llvmpipe (llvm 15.0.6, 256 bits) [vulkan]",
-        "ff7935c526d9fc9d07f7d61491069879007e0dda160110ad3a78de40c5ae1fd7",
+        "dc25141ac567067f9beea8ecd279a0012ca2b7d40b7e7280712be1416f193d4a",
     ),
 ];
 

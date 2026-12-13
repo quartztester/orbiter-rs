@@ -502,8 +502,16 @@ impl Renderer {
 
     /// Write the frame uniform (view+proj+light+ambient) from the current
     /// camera state. Shared by the offscreen and the swapchain passes.
+    ///
+    /// Issue #27: the frame `view` slot carries IDENTITY — the real view
+    /// transform is composed with each item's model in f64 inside
+    /// [`Renderer::encode_item`] and cast to f32 once, because an absolute
+    /// f32 view matrix (|eye*scale| up to ~1.6e9 render units, ulp ~1e2)
+    /// quantised away close-range geometry. The frame light direction rides
+    /// the same view rotation as the folded normals (dot products are
+    /// rotation-invariant, so shading is unchanged modulo f32 rounding).
     pub(crate) fn write_frame_uniform(&mut self) {
-        let view = camera::view_matrix(self.eye, self.target, self.up);
+        let (rot, _t) = camera::look_at(self.eye, self.target, self.up);
         let proj = perspective(
             self.fov_y,
             self.width as f32 / self.height as f32,
@@ -511,9 +519,15 @@ impl Renderer {
             self.far,
         );
         let mut u = Vec::with_capacity(40);
-        view.write_cols(&mut u);
+        Mat4::IDENTITY.write_cols(&mut u);
         proj.write_cols(&mut u);
-        u.extend_from_slice(&[LIGHT_DIR[0], LIGHT_DIR[1], LIGHT_DIR[2], 0.0]);
+        let l = rot
+            * Vec3::new(
+                f64::from(LIGHT_DIR[0]),
+                f64::from(LIGHT_DIR[1]),
+                f64::from(LIGHT_DIR[2]),
+            );
+        u.extend_from_slice(&[l.x as f32, l.y as f32, l.z as f32, 0.0]);
         u.extend_from_slice(&[AMBIENT[0], AMBIENT[1], AMBIENT[2], 1.0]);
         let frame_bytes: Vec<u8> = u.iter().flat_map(|v| v.to_le_bytes()).collect();
         self.queue.write_buffer(&self.frame_buffer, 0, &frame_bytes);
@@ -532,9 +546,13 @@ impl Renderer {
         blend_pipeline: &wgpu::RenderPipeline,
     ) {
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        // Issue #27: one f64 view basis per frame, folded into every item's
+        // model matrix (see `encode_item`) so no absolute render coordinate
+        // ever lands in an f32 matrix on its own.
+        let (view_rot, view_t) = camera::look_at(self.eye, self.target, self.up);
         for item in items {
             if !item.transparent {
-                self.encode_item(pass, item);
+                self.encode_item(pass, item, view_rot, view_t);
             }
         }
         let mut tr: Vec<&DrawItem> = items.iter().filter(|i| i.transparent).collect();
@@ -545,44 +563,57 @@ impl Renderer {
         // sort keeps caller order for equal depths -> deterministic frame.
         // Depth uses the translation only: correct for well-separated shells
         // (rings/clouds on different bodies); upgrade to per-primitive sorted
-        // transparency when overlapping transparent meshes ship.
-        let view = camera::view_matrix(self.eye, self.target, self.up);
-        let depth = |it: &DrawItem| {
-            let p = it.transform.translation;
-            -(view.r[2][0] * p.x as f32
-                + view.r[2][1] * p.y as f32
-                + view.r[2][2] * p.z as f32
-                + view.r[2][3])
-        };
+        // transparency when overlapping transparent meshes ship. Issue #27:
+        // the depth key composes in f64 — the old f32 view rows quantised at
+        // ulp ~1e2 render units for absolute translations ~1e9.
+        let depth = |it: &DrawItem| -(view_rot * it.transform.translation + view_t).z;
         tr.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
         pass.set_pipeline(blend_pipeline);
         for item in tr {
-            self.encode_item(pass, item);
+            self.encode_item(pass, item, view_rot, view_t);
         }
     }
 
     /// One draw item at the currently set pipeline: model uniform + one bind
     /// group and indexed draw per mesh group (T13 body moved verbatim).
-    fn encode_item(&self, pass: &mut wgpu::RenderPass, item: &DrawItem) {
+    ///
+    /// Issue #27: the uniform's `model` slot carries `view * model` composed
+    /// in f64 with a SINGLE f32 cast of the final matrix — the huge absolute
+    /// translation (pos*scale) and the view translation (-rot*eye, same
+    /// magnitude) cancel in f64 (ulp ~2.4e-7 render units at 1.6e9), so the
+    /// cast lands on O(1) entries. The frame view slot is identity, hence
+    /// `world_norm` arrives in view space and `mesh.light_dir` is rotated by
+    /// the same view rotation (dot(n, l) is rotation-invariant).
+    fn encode_item(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        item: &DrawItem,
+        view_rot: Mat3,
+        view_t: Vec3,
+    ) {
         let mesh = item.mesh;
         if mesh.vertex_count == 0 {
             return;
         }
         let mut m = Vec::with_capacity(28);
-        let s = item.transform.scale as f32;
-        let mut model = Mat4::from_rot_trans(item.transform.rotation, item.transform.translation);
-        if s != 1.0 {
-            // Uniform scale on the basis columns (translation column untouched).
-            for row in model.r.iter_mut() {
-                row[0] *= s;
-                row[1] *= s;
-                row[2] *= s;
-            }
-        }
+        let s = item.transform.scale;
+        // view * model in f64: (Rv*Rm*s, Rv*t_m + t_v). `Mat3 * f64` scales
+        // the basis columns — the same uniform scale the old f32 path applied
+        // post-cast, now before it.
+        let model = Mat4::from_rot_trans(
+            view_rot * item.transform.rotation * s,
+            view_rot * item.transform.translation + view_t,
+        );
         model.write_cols(&mut m);
         m.extend_from_slice(&item.albedo);
         let ld = if item.light_override {
-            [item.light_dir[0], item.light_dir[1], item.light_dir[2], 1.0]
+            let l = view_rot
+                * Vec3::new(
+                    f64::from(item.light_dir[0]),
+                    f64::from(item.light_dir[1]),
+                    f64::from(item.light_dir[2]),
+                );
+            [l.x as f32, l.y as f32, l.z as f32, 1.0]
         } else {
             [0.0; 4]
         };
