@@ -1,4 +1,22 @@
 #!/bin/sh
+# BROKER=1 mode (issue #32 broker v0): instead of the ret-stub bodies, run
+# genbroker.py to emit broker_stubs.s (jmp thunks + honest 0xDEFE17 defer
+# bodies), broker_exports.c (typed dispatch wrappers) and broker_export.rsp
+# into the response-file directory; compile the two .c files with mingw and
+# link with the SAME lld /EXPORT recipe. Without BROKER=1 nothing below
+# this block runs and the stub path stays byte-identical (issue #29).
+if [ -n "$BROKER" ]; then
+    set -e
+    def="${1:?usage: BROKER=1 mkstub.sh orbiter.def export.rsp}"
+    rsp="${2:?usage: BROKER=1 mkstub.sh orbiter.def export.rsp}"
+    here=$(dirname "$0")
+    out=$(dirname "$rsp")
+    python3 "$here/genbroker.py" "$def" "$out"
+    i686-w64-mingw32-gcc -c -O1 -I"$here" -o "$out/broker_exports.o" "$out/broker_exports.c"
+    i686-w64-mingw32-gcc -c -O1 -I"$here" -o "$out/broker_client.o" "$here/broker_client.c"
+    cp "$out/broker_export.rsp" "$rsp"
+    exit 0
+fi
 # From orbiter.def emit, on stdout: the stub.s assembly body, and to the
 # second argument path an lld response file of /EXPORT:"name" lines.
 # Why lld: GNU ld on i386 refuses to export decorated names containing @

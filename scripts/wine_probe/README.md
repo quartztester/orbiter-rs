@@ -77,3 +77,41 @@ Rust-side capability-gated tiered driver (T1 own-fixture load, T2 oapi
 round-trip, T3 Pylon load, T4 InitModule executes):
 `crates/orbitersdk_shim/tests/legacy_win32_probe.rs`,
 opt-in via `ORBITER_LEGACY_PROBE=1`.
+
+## Broker v0 — live Rust host behind the stub (issue #32)
+
+The `#29` stub returns baked constants. `BROKER=1` mode replaces the ret
+bodies with real RPC: each classified export forwards over TCP to a live
+`legacy_broker` host process (`crates/orbitersdk_shim/src/bin/legacy_broker.rs`).
+
+```
+ addon DLL --call--> Orbiter.exe export thunk (jmp)
+                        |  broker_stubs.s  (genbroker.py, tier A/B)
+                        v
+                 broker_exports.c wrapper (cdecl, typed args)
+                        |  broker_client.c  {u32 ordinal|u32 len|LE payload}
+                        v  TCP 127.0.0.1:$ORBITER_BROKER_PORT (--network host)
+              legacy_broker (Rust, std-only)   -> BROKER_CALL <ord> log
+```
+
+Measured tier counts (`genbroker.py orbiter.def`, 112 names):
+**real=16** scalar cdecl -> live RPC · **name=1** `oapiGetObjectName`
+(buffer filled from host reply bytes) · **defer=95** class-thiscall /
+by-ref-struct / varargs -> honest return 0 + `0xDEFE17` poison marker,
+tier-2 work for issue #33.
+
+Measured probe facts (`legacy_broker_probe.rs`, ORBITER_LEGACY_PROBE=1):
+version=20168; two consecutive `oapiGetSimTime` calls DIFFER (live clock,
+baked stub cannot fake it); focus=1; name="ISS" written back into the
+addon's buffer. `PylonMFD!InitModule(NULL)` survives vs the brokered exe;
+ordinals it executes on the live host, in order:
+`474 InitLib, 970 oapiGetOrbiterVersion, 1066 oapiRegisterMFDMode,
+1124 oapiUnregisterMFDMode` (1066/1124 answered by the defer tier).
+
+Pitfalls encoded the hard way:
+* an import shim must TAIL-jmp (`jmp "name"`); `call import; ret` pushes a
+  second return address and shifts every stack arg one dword (observed as
+  page fault on write to `0x1` inside `oapiGetObjectName`).
+* container→host TCP needs `--network host`: the probe machine's firewall
+  drops docker-bridge connections to host-listening ports (measured:
+  172.17.0.1:port RST/timeout from bridge, fine with host net).
