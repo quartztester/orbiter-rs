@@ -67,9 +67,16 @@ extern "C" int orbitersdk_shim_init(const ShimHostFunctions *hf)
     g_hf = *hf;
     // Classic module lifecycle: the host calls the addon's InitModule once
     // the handshake is done (weak: pure-ABI bundles may not have one).
+    // Once per IMAGE: a re-dlopen of an already-loaded path shares the
+    // image, and a second InitModule would re-register MFD modes (CI
+    // double-scan duplicated "MFD Template" — issue #28 regression).
     extern void InitModule(HINSTANCE) __attribute__((weak));
-    if (InitModule)
+    static bool s_init_ran = false;
+    if (InitModule && !s_init_ran)
+    {
+        s_init_ran = true;
         InitModule(nullptr);
+    }
     return 1;
 }
 
