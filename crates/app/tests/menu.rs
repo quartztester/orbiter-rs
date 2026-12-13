@@ -450,6 +450,18 @@ fn module_row_shows_file_classes_and_state() {
     );
     let l = module_row(&off);
     assert!(l.contains("y.so") && l.contains("[disabled]"), "{l}");
+    // T75: the real staged-SSV row shape (scripts/build_ssv_addon.sh output
+    // as the startup scan sees it) renders honestly in the Modules dialog.
+    let ssv = ModuleInfo {
+        file: "SSV_Atlantis.so".into(),
+        classes: vec!["Atlantis".into()],
+        enabled: true,
+    };
+    let l = module_row(&ssv);
+    assert!(
+        l.contains("SSV_Atlantis.so") && l.contains("Atlantis") && l.contains("[enabled]"),
+        "{l}"
+    );
 }
 
 /// App-level write path: toggling flips enable AND persists addons.cfg.

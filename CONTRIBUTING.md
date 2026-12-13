@@ -36,6 +36,35 @@ VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json cargo test --worksp
   `vulkaninfo --summary | grep -i llvmpipe` so GPU tests run, never silently
   skip.
 
+## Running SSV Atlantis in game (staged SSV addon)
+
+The Space Shuttle Vessel (SSV) OV module builds into a real shim addon with
+the same in-game path as any third-party `.so`:
+
+```
+SSV_SRC=/path/to/Space.Shuttle.Vessel/SSVlib scripts/build_ssv_addon.sh
+```
+
+The script stages the SSV tree (`scripts/ssv_stage.sh`), compiles the whole
+OV closure against the vendored shim, and writes `Addon/ext/SSV_Atlantis.so`
+(unix only; without an SSV tree or a C++ compiler it skips with exit 2).
+
+1. Copy `Addon/ext/SSV_Atlantis.so` into the `Addon/` directory next to the
+   executable (or point `ORBITER_ADDON_DIR` at `Addon/ext`) — the startup
+   scan reads `*.so` from that one directory, not recursively.
+2. Start the app. The Launchpad's **Modules** dialog lists
+   `SSV_Atlantis.so — Atlantis [enabled]`; the toggle flips enable state and
+   persists it to `Config/addons.cfg` (live enable mid-session works too).
+3. Select or create a scenario whose vessel `CLASSNAME` is `Atlantis` and
+   press **Run** — the class resolves through the addon registry and spawns.
+
+Known v0 wall (reported, not hidden): SSV reads its `Atlantis.cfg` through
+the scenario-file API, which the shim warns-and-stubs, so clbkSetClassCaps
+bails to zero caps (mass/size/thrusters read 0) and the vessel has no
+physics config yet; meshes and MFD panels are likewise stub-warned. Spawn,
+`clbkPreStep` ticking and destroy run clean. Pin:
+`crates/orbitersdk_shim/tests/ssv_in_game.rs`.
+
 ## License
 
 - Workspace license: `AGPL-3.0-or-later` (`Cargo.toml` `[workspace.package]`);
