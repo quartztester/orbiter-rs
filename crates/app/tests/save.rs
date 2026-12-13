@@ -165,17 +165,23 @@ fn save_collision_gets_suffix() {
         .expect("save ok despite collision");
     let fname = saved.file_name().unwrap().to_string_lossy().into_owned();
     eprintln!("collision save -> {fname}");
-    // must not be any blocked plain name (that would mean a clobber path)
-    for ts_back in 0..3u64 {
-        let ts = {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs();
-            now - ts_back
-        };
-        assert_ne!(fname, format!("{stem}_saved_{ts}.scn"), "would clobber");
-    }
+    // No clobber, checked DETERMINISTICALLY: every placeholder we planted
+    // must still hold its placeholder bytes. The old wall-clock window
+    // compare raced a one-second tick between planting and the save
+    // (macOS CI: the save picked now+1, outside the blocked and asserted
+    // windows both, and the assert misfired on a name nothing was
+    // clobbered from). Content check cannot race.
+    let intact = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{stem}_saved_"))
+        })
+        .filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|c| c == "placeholder"))
+        .count();
+    assert_eq!(intact, blocked, "save clobbered a pre-existing file");
     assert!(
         fname.contains("_saved_") && fname.contains('_'),
         "suffixed name expected, got {fname}"
