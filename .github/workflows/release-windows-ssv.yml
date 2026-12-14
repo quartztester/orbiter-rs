@@ -8,6 +8,9 @@ on:
   push:
     tags: ['v*']
 
+permissions:
+  contents: write
+
 env:
   SSV_REPO: https://github.com/GLS-SSV/SSV
   SSV_COMMIT: f8f7e80df78babdc1b32a69d5f73509390a48a44
