@@ -1,0 +1,306 @@
+//! Issue #33 tier-2 class-ABI probe: MSVC thiscall/vtable plumbing between a
+//! PE32 addon and the LIVE Rust host, measured in three stages:
+//!
+//!   1. `class_entry`  — local-only proof of the exact asm pattern every
+//!      brokered class member needs (vptr object, `[vtable+4*idx]` dispatch,
+//!      `this` in ECX, doubles through ST(0)). Deterministic: 325 / 750.
+//!   2. `vessel_entry` — the same shape ACROSS the socket: the brokered
+//!      `?GetMass@VESSEL@@QBENXZ` thiscall export must serve the host's
+//!      live VESSEL record (5.671e6 exists only in legacy_broker), and
+//!      SetEmptyMass(777.25)->GetEmptyMass must observe the mutation.
+//!   3. `mfd_entry`    — real PylonMFD driven past InitModule: spec
+//!      capture -> the addon's own MFD-create callback. Measurement, not a
+//!      gate: how far it gets is printed for the tier-2 cost verdict.
+//!
+//! Same skip-gate chain as legacy_broker_probe.rs (ORBITER_LEGACY_PROBE=1
+//! + docker + image; stage 3 additionally needs the Pylon fixtures).
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+fn harness_dir() -> PathBuf {
+    repo_root().join("scripts/wine_probe")
+}
+
+fn docker_probe_ready() -> Option<()> {
+    if !cfg!(unix) {
+        eprintln!("SKIP: wine probe path is unix-only");
+        return None;
+    }
+    if std::env::var("ORBITER_LEGACY_PROBE").is_err() {
+        eprintln!("SKIP: set ORBITER_LEGACY_PROBE=1 to run the tier-2 class probe (issue #33)");
+        return None;
+    }
+    let ok = Command::new("docker")
+        .args(["image", "inspect", "wine32mgw:probe"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        eprintln!(
+            "SKIP: no docker CLI or wine32mgw:probe image (scripts/wine_probe/Dockerfile.mingw)"
+        );
+        return None;
+    }
+    Some(())
+}
+
+fn pylon_fixtures() -> Option<PathBuf> {
+    let dir = std::env::var("ORBITER_PYLON_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/root/workspace/addon_candidates/Pylon"));
+    if !dir.join("pylonmfd/Release/PylonMFD.dll").is_file() {
+        eprintln!("SKIP: Pylon binary fixtures absent under {}", dir.display());
+        return None;
+    }
+    Some(dir)
+}
+
+fn spawn_broker(log_path: &Path) -> (Child, u16) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_legacy_broker"))
+        .arg("0")
+        .env("ORBITER_BROKER_LOG", log_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn legacy_broker");
+    let port = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(std::result::Result::ok)
+        .find_map(|l| {
+            l.strip_prefix("BROKER_LISTEN ")
+                .map(|p| p.trim().to_owned())
+        })
+        .and_then(|p| p.parse().ok())
+        .expect("BROKER_LISTEN line");
+    (child, port)
+}
+
+fn probe_run(work: &Path, port: u16, fixtures: Option<&Path>, script: &str) -> String {
+    let mut cmd = Command::new("docker");
+    cmd.args(["run", "--rm", "--network", "host"])
+        .arg("-e")
+        .arg(format!("ORBITER_BROKER_PORT={port}"))
+        .arg("-v")
+        .arg(format!("{}:/s:ro", harness_dir().display()))
+        .arg("-v")
+        .arg(format!("{}:/w", work.display()));
+    if let Some(f) = fixtures {
+        cmd.arg("-v").arg(format!("{}:/f:ro", f.display()));
+    }
+    let dbg = std::env::var("CLASS_PROBE_DEBUG").is_ok();
+    if dbg {
+        let mut argv: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for (k, v) in cmd.get_envs() {
+            argv.push(format!("ENV {}={:?}", k.to_string_lossy(), v));
+        }
+        eprintln!("DOCKER_ARGV: {argv:?}");
+    }
+    let out = cmd
+        .arg("wine32mgw:probe")
+        .args(["bash", "-c", script])
+        .output()
+        .expect("run class probe container");
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        text.push_str(&format!("EXIT={:?}\n", out.status.code()));
+        if dbg {
+            text.push_str("STDERR:\n");
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+        }
+    }
+    text
+}
+
+/// brokered exe + the class fixture DLL (same lld recipe as #32; the
+/// fixture is class_probe.c + class_probe_t.s thunks — the earlier
+/// hand-asm class_probe.s was superseded, C bodies bind reliably)
+const BUILD_BROKER_AND_CLASS: &str = "set -e; cd /w; \
+     BROKER=1 sh /s/mkstub.sh /s/orbiter.def broker.rsp; \
+     i686-w64-mingw32-gcc -c broker_stubs.s -o broker_stubs.o; \
+     lld-link /MACHINE:X86 /DLL /NOENTRY /SAFESEH:NO broker_stubs.o \
+         broker_exports.o broker_client.o @broker.rsp \
+         /IMPLIB:Orbiter.exe.lib /OUT:Orbiter.exe \
+         /LIBPATH:/usr/i686-w64-mingw32/lib libws2_32.a libmsvcrt.a; \
+     i686-w64-mingw32-gcc -static -o loadprobe32.exe /s/loadprobe.c; \
+     i686-w64-mingw32-gcc -c /s/class_probe.c -o cp_raw.o; \
+     i686-w64-mingw32-objcopy --remove-section .drectve cp_raw.o cp.o; \
+     i686-w64-mingw32-gcc -c /s/class_probe_t.s -o cpt.o; \
+     i686-w64-mingw32-gcc -c /s/class_probe_c.c -o cpc_raw.o; \
+     i686-w64-mingw32-objcopy --remove-section .drectve cpc_raw.o cpc.o; \
+     lld-link /MACHINE:X86 /DLL /NOENTRY /SAFESEH:NO cp.o cpt.o cpc.o \
+         /EXPORT:class_entry /EXPORT:vessel_entry /EXPORT:mfd_slot_entry \
+         /EXPORT:mfd_entry /OUT:class_probe.dll Orbiter.exe.lib \
+         /LIBPATH:/usr/i686-w64-mingw32/lib libkernel32.a libuser32.a \
+         libgdi32.a libmsvcrt.a; \
+     wineboot --init >/dev/null 2>&1 || true";
+
+fn wine_call(work: &Path, port: u16, fixtures: Option<&Path>, entry: &str) -> String {
+    probe_run(
+        work,
+        port,
+        fixtures,
+        &format!(
+            "{BUILD_BROKER_AND_CLASS}; \
+             WINEDEBUG=-all timeout 60 wine /w/loadprobe32.exe /w/class_probe.dll \
+                 call {entry} 2>/dev/null"
+        ),
+    )
+}
+
+#[test]
+fn thiscall_fixture_local_vtable_pattern() {
+    let Some(()) = docker_probe_ready() else {
+        return;
+    };
+    let work = std::env::temp_dir().join(format!("orbiter_class_local_{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let log = work.join("broker_calls.log");
+    let (mut broker, port) = spawn_broker(&log); // no RPC, but keep the exe honest
+    let out = wine_call(&work, port, None, "class_entry");
+    let _ = broker.kill();
+    eprintln!("CLASS_LOCAL_OUT:\n{out}");
+    assert!(
+        out.contains("CALL_OK class_entry ret=7"),
+        "thiscall fixture crashed or mis-returned:\n{out}"
+    );
+    assert!(
+        out.contains("THISCALL m0=325 m1=750"),
+        "MSVC vtable dispatch pattern wrong (want 325/750):\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn getmass_rpc_roundtrip_host_handle_table() {
+    let Some(()) = docker_probe_ready() else {
+        return;
+    };
+    let work = std::env::temp_dir().join(format!("orbiter_class_rpc_{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let log = work.join("broker_calls.log");
+    let (mut broker, port) = spawn_broker(&log);
+    let out = wine_call(&work, port, None, "vessel_entry");
+    let _ = broker.kill();
+    eprintln!("CLASS_RPC_OUT:\n{out}");
+    let trace = std::fs::read_to_string(&log).unwrap_or_default();
+    eprintln!("CLASS_RPC_TRACE:\n{trace}");
+    assert!(
+        out.contains("CALL_OK vessel_entry ret=7"),
+        "class RPC fixture crashed:\n{out}"
+    );
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("VESSELRT "))
+        .unwrap_or("");
+    // 5671000: exists only in the host handle table (not a fixture constant)
+    assert!(
+        line.contains("mass=5671000.0000"),
+        "host-served mass missing from roundtrip:\n{out}"
+    );
+    assert!(
+        line.contains("empty=4200000.0000"),
+        "empty mass wrong:\nline"
+    );
+    // SetEmptyMass mutated the HOST record: 777.25 came FROM the fixture
+    // and must come BACK from the host on the re-read.
+    assert!(
+        line.contains("empty2=777.2500"),
+        "SetEmptyMass->GetEmptyMass roundtrip broken:\n{out}"
+    );
+    assert!(line.contains("cls=ISS"), "class-name string return:\n{out}");
+    // class sids = orbiter.def ordinal | 0x10000, measured from the live
+    // trace: GetMass@343, GetEmptyMass@298, GetClassNameA@268,
+    // SetEmptyMass@582 (the def is the only source for these numbers).
+    for sid in [65879, 65834, 65804, 66118] {
+        assert!(
+            trace.contains(&format!("BROKER_CALL {sid} ")),
+            "class sid {sid} never reached the live host:\n{trace}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn fake_mfd2_vtable_slot_sweep() {
+    let Some(()) = docker_probe_ready() else {
+        return;
+    };
+    let work = std::env::temp_dir().join(format!("orbiter_class_vtbl_{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let log = work.join("broker_calls.log");
+    let (mut broker, port) = spawn_broker(&log);
+    let out = wine_call(&work, port, None, "mfd_slot_entry");
+    let _ = broker.kill();
+    eprintln!("VTBL_SWEEP_OUT:\n{out}");
+    let trace = std::fs::read_to_string(&log).unwrap_or_default();
+    eprintln!("VTBL_SWEEP_TRACE:\n{trace}");
+    // The DATA export must serve a real 20-slot vtable image; every slot
+    // logged {slot, this} and answered without faulting.
+    assert!(
+        out.contains("CALL_OK mfd_slot_entry ret=7"),
+        "fake ??_7MFD2 vtable sweep died:\n{out}"
+    );
+    for s in 0..20 {
+        assert!(
+            trace.contains(&format!("BROKER_CALL 65649 len=16")),
+            "vtable slot RPC missing:\n{trace}"
+        );
+        assert!(
+            trace.contains(&format!("slot={s}")),
+            "slot {s} never logged:\n{trace}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn pylonmfd_deeper_call_slot_survival() {
+    let Some(()) = docker_probe_ready() else {
+        return;
+    };
+    let Some(fx) = pylon_fixtures() else { return };
+    let work = std::env::temp_dir().join(format!("orbiter_class_pylon_{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let log = work.join("broker_calls.log");
+    let (mut broker, port) = spawn_broker(&log);
+    let out = probe_run(
+        &work,
+        port,
+        Some(&fx),
+        &format!(
+            "{BUILD_BROKER_AND_CLASS}; cp /f/pylonmfd/Release/PylonMFD.dll /w/; \
+             WINEDEBUG=-all timeout 60 wine /w/loadprobe32.exe /w/class_probe.dll \
+                 call mfd_entry 2>/dev/null"
+        ),
+    );
+    let _ = broker.kill();
+    let trace = std::fs::read_to_string(&log).unwrap_or_default();
+    // MEASUREMENT: survive InitModule + spec capture is the floor we pin;
+    // the create-callback depth is printed for the issue verdict, not
+    // asserted (it is exactly the number #33 asks us to measure).
+    eprintln!("PYLON_DEEP_OUT:\n{out}");
+    eprintln!("PYLON_DEEP_TRACE:\n{trace}");
+    assert!(
+        out.contains("MFDPROBE survived InitModule"),
+        "tier-2 exe broke the #32 InitModule baseline:\n{out}"
+    );
+    assert!(
+        trace.contains("BROKER_CALL 66602 "),
+        "registerMFDMode spec capture missing (ord 1066 | 0x10000):\n{trace}"
+    );
+    let _ = std::fs::remove_dir_all(&work);
+}

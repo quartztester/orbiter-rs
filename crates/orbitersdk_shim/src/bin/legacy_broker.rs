@@ -38,6 +38,110 @@ const OAPI_GET_SIM_TIME: u32 = 995;
 const FOCUS_HANDLE: u32 = 1;
 const FOCUS_NAME: &[u8] = b"ISS";
 
+// ---- issue #33 tier D: class-member RPC (id = orbiter ordinal | bit) ----
+/// Marks a class-ABI RPC; the low 16 bits are the orbiter.def ordinal the
+/// call mirrors, so `BROKER_CALL <id>` maps straight back to the import.
+const CLASS_SID_BIT: u32 = 0x10000;
+/// Mirror of $ORBITER_BROKER_LOG for dispatch-side (class) trace lines:
+/// serve() holds the Arc for the socket loop, dispatch has no handle, so
+/// the class log lines land through this process-wide append-only file.
+fn broker_log() -> &'static std::sync::Mutex<Option<std::fs::File>> {
+    use std::sync::OnceLock;
+    static L: OnceLock<std::sync::Mutex<Option<std::fs::File>>> = OnceLock::new();
+    L.get_or_init(|| {
+        std::sync::Mutex::new(std::env::var("ORBITER_BROKER_LOG").ok().and_then(|p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .ok()
+        }))
+    })
+}
+fn log_class(line: &str) {
+    eprintln!("{line}");
+    if let Ok(mut g) = broker_log().lock() {
+        if let Some(f) = g.as_mut() {
+            let _ = writeln!(f, "{line}");
+            let _ = f.flush();
+        }
+    }
+}
+const CLS_GET_MASS: u32 = 343 | CLASS_SID_BIT;
+const CLS_GET_EMPTY_MASS: u32 = 298 | CLASS_SID_BIT;
+const CLS_SET_EMPTY_MASS: u32 = 582 | CLASS_SID_BIT;
+const CLS_GET_CLASS_NAME: u32 = 268 | CLASS_SID_BIT;
+/// ??_7MFD2@@6B@ (ord 113): payload [slot, this, arg0, arg1] — per-slot
+/// datapoint for the vtable survival measurement.
+const CLS_MFD2_VTBL: u32 = 113 | CLASS_SID_BIT;
+/// ??0MFD@@ ctor (ord 35): payload [this]; vtable install logged host-side.
+const CLS_MFD_CTOR: u32 = 35 | CLASS_SID_BIT;
+/// oapiRegisterMFDMode (ord 1066) spec capture: payload [spec, raw bytes].
+const CLS_MFD_SPEC: u32 = 1066 | CLASS_SID_BIT;
+
+/// Host-side VESSEL record: the fields the tier-D members serve from.
+/// `empty_mass` starts EMPTY_MASS and SetEmptyMass mutates it, so a
+/// set->get roundtrip observing the new value proves the host record is
+/// LIVE state, not a baked constant.
+#[derive(Clone)]
+struct Vessel {
+    name: &'static [u8],
+    mass: f64,
+    empty_mass: f64,
+}
+
+fn vessels() -> &'static std::sync::Mutex<[Vessel; 2]> {
+    use std::sync::OnceLock;
+    static V: OnceLock<std::sync::Mutex<[Vessel; 2]>> = OnceLock::new();
+    V.get_or_init(|| {
+        std::sync::Mutex::new([
+            Vessel {
+                name: b"ISS",
+                mass: 5.671e6,
+                empty_mass: 4.2e6,
+            },
+            Vessel {
+                name: b"PYLON-TEST",
+                mass: 123.5,
+                empty_mass: 100.25,
+            },
+        ])
+    })
+}
+
+fn word(payload: &[u8], i: usize) -> u32 {
+    payload
+        .get(i * 4..i * 4 + 4)
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .unwrap_or(0)
+}
+
+fn dispatch_class(sid: u32, payload: &[u8], line: &str) -> Vec<u8> {
+    let vs = vessels().lock().unwrap();
+    let idx = match word(payload, 0) {
+        FOCUS_HANDLE => 0,
+        2 => 1,
+        _ => 0, // unknown this: serve the focus record (logged verbatim)
+    };
+    match sid {
+        CLS_GET_MASS | CLS_GET_EMPTY_MASS => {
+            let v = if sid == CLS_GET_MASS {
+                vs[idx].mass
+            } else {
+                vs[idx].empty_mass
+            };
+            // mark provenance: live value + observed this-handle in the log
+            log_class(&format!(
+                "BROKER_CLASS {line} this={} mass={v}",
+                word(payload, 0)
+            ));
+            v.to_le_bytes().to_vec()
+        }
+        CLS_GET_CLASS_NAME => vs[idx].name.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
 fn main() {
     let want = env::args()
         .nth(1)
@@ -161,6 +265,60 @@ fn serve(mut stream: TcpStream, start: &Mutex<Instant>, log: &Mutex<Option<std::
 }
 
 fn dispatch(ordinal: u32, payload: &[u8], start: &Mutex<Instant>) -> Vec<u8> {
+    if ordinal & CLASS_SID_BIT != 0 {
+        // class-ABI ids: log the decoded frame, serve the handle table
+        let line = format!("{ordinal:#x}");
+        match ordinal {
+            CLS_SET_EMPTY_MASS => {
+                // frame = [this, double(lo,hi)]
+                let bits = (word(payload, 1) as u64) | ((word(payload, 2) as u64) << 32);
+                let v = f64::from_bits(bits);
+                let mut vs = vessels().lock().unwrap();
+                let idx = if word(payload, 0) == 2 { 1 } else { 0 };
+                vs[idx].empty_mass = v;
+                log_class(&format!(
+                    "BROKER_CLASS {line} SetEmptyMass this={} v={v}",
+                    word(payload, 0)
+                ));
+                return Vec::new();
+            }
+            CLS_MFD2_VTBL => {
+                log_class(&format!(
+                    "BROKER_CLASS {line} MFD2-vtbl slot={} this={:#x}",
+                    word(payload, 0),
+                    word(payload, 1)
+                ));
+                return Vec::new();
+            }
+            CLS_MFD_CTOR => {
+                log_class(&format!(
+                    "BROKER_CLASS {line} MFD-ctor this={:#x}",
+                    word(payload, 0)
+                ));
+                return Vec::new();
+            }
+            CLS_MFD_SPEC => {
+                // dump EVERY live spec dword: this runs in-process during
+                // InitModule, so these bytes are the only trustworthy copy
+                // (the spec lives on the addon's InitModule stack and is
+                // reused memory the moment InitModule returns — a post-hoc
+                // fixture scan of that stack reads garbage and calls a stale
+                // pointer, measured: page fault pylonmfd+0x7027).
+                let mut dump = String::new();
+                for w in 1..payload.len() / 4 {
+                    dump.push_str(&format!(" +{:#x}={:#x}", 4 * (w - 1), word(payload, w)));
+                }
+                log_class(&format!(
+                    "BROKER_CLASS {line} MFD-spec addr={:#x} bytes={}{}",
+                    word(payload, 0),
+                    payload.len() - 4,
+                    dump
+                ));
+                return 7u32.to_le_bytes().to_vec(); // mode id 7
+            }
+            _ => return dispatch_class(ordinal, payload, &line),
+        }
+    }
     match ordinal {
         OAPI_GET_ORBITER_VERSION => ORBITER_VERSION.to_le_bytes().to_vec(),
         OAPI_GET_SIM_TIME => {

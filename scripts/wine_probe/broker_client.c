@@ -164,3 +164,94 @@ unsigned int bk_putf(unsigned int *slot, float v)
     memcpy(slot, &v, 4);
     return 1;
 }
+
+/* ---- tier D (issue #33 class ABI) ---- */
+
+static char g_str[512];          /* persistent copy of the last reply */
+static unsigned char g_dbl[8];
+static unsigned int g_last_spec; /* last MFDMODESPEC address captured */
+/* the spec lives on the registering call's stack and is dead by the time
+ * a driver can read it — snapshot the bytes at capture time (same process) */
+static unsigned char g_spec_bytes[1024];
+static unsigned g_spec_len;
+
+unsigned int bk_last_spec(void)
+{
+    return g_last_spec;
+}
+
+unsigned int bk_last_spec_bytes(void *dst, unsigned int cap)
+{
+    unsigned n = g_spec_len < cap ? g_spec_len : cap;
+    memcpy(dst, g_spec_bytes, n);
+    return n;
+}
+
+unsigned int bk_class_call(unsigned int sid, const unsigned int *frame,
+                           unsigned int nslots)
+{
+    unsigned int r = bk_call(sid, nslots, frame);
+    if (g_reply_len < sizeof(g_str)) {
+        memcpy(g_str, g_reply, g_reply_len);
+        g_str[g_reply_len] = 0;
+    }
+    memset(g_dbl, 0, 8);
+    if (g_reply_len >= 8)
+        memcpy(g_dbl, g_reply, 8);
+    return r;
+}
+
+double bk_reply_d(void)
+{
+    double v = 0.0;
+    memcpy(&v, g_dbl, 8);
+    return v;
+}
+
+const char *bk_reply_ptr(void)
+{
+    return g_str;
+}
+
+unsigned int bk_spec_call(unsigned int sid, unsigned int spec,
+                          unsigned int nbytes)
+{
+    unsigned char hdr[8];
+    unsigned int mode = 0;
+    const unsigned char *p = (const unsigned char *)spec;  /* same process */
+    unsigned i, len;
+    g_reply_len = 0;
+    g_spec_len = nbytes > 1024 ? 1024 : nbytes;
+    g_last_spec = spec;
+    memcpy(g_spec_bytes, (const void *)spec, g_spec_len);
+    if (!ensure_connected())
+        return BROKER_DEFER_MAGIC;
+    if (nbytes > 1024)
+        nbytes = 1024;
+    len = nbytes + 4;
+    hdr[0] = (unsigned char)sid; hdr[1] = (unsigned char)(sid >> 8);
+    hdr[2] = (unsigned char)(sid >> 16); hdr[3] = (unsigned char)(sid >> 24);
+    hdr[4] = (unsigned char)len; hdr[5] = (unsigned char)(len >> 8);
+    hdr[6] = hdr[7] = 0;
+    if (!wr_exact(hdr, 8)) { drop(); return BROKER_DEFER_MAGIC; }
+    {   /* payload = [spec address, raw spec bytes] */
+        unsigned char w[4];
+        w[0] = (unsigned char)spec; w[1] = (unsigned char)(spec >> 8);
+        w[2] = (unsigned char)(spec >> 16); w[3] = (unsigned char)(spec >> 24);
+        if (!wr_exact(w, 4)) { drop(); return BROKER_DEFER_MAGIC; }
+        for (i = 0; i < nbytes; i += 4) {
+            unsigned j;
+            for (j = 0; j < 4; j++)
+                w[j] = (i + j < nbytes) ? p[i + j] : 0;
+            if (!wr_exact(w, 4)) { drop(); return BROKER_DEFER_MAGIC; }
+        }
+    }
+    if (!rd_exact(hdr, 4)) { drop(); return BROKER_DEFER_MAGIC; }
+    g_reply_len = hdr[0] | (hdr[1] << 8) | (hdr[2] << 16) | ((unsigned)hdr[3] << 24);
+    if (g_reply_len > sizeof(g_reply)) { drop(); return BROKER_DEFER_MAGIC; }
+    if (g_reply_len && !rd_exact(g_reply, g_reply_len)) { drop(); return BROKER_DEFER_MAGIC; }
+    if (g_reply_len >= 4)
+        mode = g_reply[0] | (g_reply[1] << 8) | (g_reply[2] << 16) |
+               ((unsigned)g_reply[3] << 24);
+    return mode;
+}

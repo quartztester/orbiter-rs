@@ -115,3 +115,58 @@ Pitfalls encoded the hard way:
 * container→host TCP needs `--network host`: the probe machine's firewall
   drops docker-bridge connections to host-listening ports (measured:
   172.17.0.1:port RST/timeout from bridge, fine with host net).
+
+## Tier-2 class ABI — measured verdict (issue #33)
+
+genbroker class mode (tier D) models the four live VESSEL members, the
+imported `??_7MFD2@@6B@` vtable (20-slot RPC DATA export), the `??0MFD@@`
+base ctor (re-installs the fake vtable, returns `this`), and the
+`oapiRegisterMFDMode(MFDMODESPECEX&)` spec capture. Measured tiers:
+**real=15 name=1 class=7 defer=89** (112 imports).
+
+Frame plumbing rules (each bought by a page fault, do not "simplify"):
+* a stub-side wrapper captures the caller frame with `push ecx; push esp;
+  call wrapper; add $8,esp; ret[$pop]` — a TAIL-jmp after `push esp` makes
+  the wrapper's own `ret` pop its arg slot as the return address.
+* at the wrapper: `frame -> [this, retn, args...]`, so stack args start at
+  `f[2]` (`f[1]` is the return address) and `this` arrives as the ecx arg.
+* the vtable thunk pushed `[this][slot][esp@entry]`; the wrapper reads
+  `this` at `f[1]`, args at `f[3+i]` (`f[-2]` was the caller's frame).
+* MSVC thiscall callees pop the DECLARED stack args only — `this` is never
+  on the stack: `SetEmptyMass(double)` is `ret $8`, not `$12`.
+* `jmp "__imp__X"` from gas lands on the raw data slot (execute fault);
+  C externs bind the implib correctly — accessor exports must be taken
+  through C, not asm.
+* wine-8 wow64 `K32GetModuleInformation` reports a bogus module base;
+  parse the in-memory PE headers (e_lfanew+24+56 = SizeOfImage).
+
+Live roundtrip (`legacy_class_probe.rs::getmass_rpc_roundtrip`):
+`VESSELRT h=1 mass=5671000.0000 empty=4200000.0000 cls=ISS
+empty2=777.2500` — mass/empty/name served from the HOST handle table,
+`SetEmptyMass(777.25)->GetEmptyMass` observed host-side (trace:
+`BROKER_CLASS 0x10246 SetEmptyMass this=1 v=777.25`).
+
+Slot-survival table (fake `??_7MFD2@@6B@`, `mfd_slot_entry`):
+
+| slot | 0 | 1 (deleting dtor) | 2..19 |
+|---|---|---|---|
+| survived | yes | yes (native flag: caller pushes, callee `ret $4`) | yes (18/18) |
+
+20/20 slots answer as RPC thunks (`BROKER_CALL 65649 len=16`,
+`MFD2-vtbl slot=N this=...` logged for every N), zero faults.
+
+Deeper PylonMFD (`mfd_entry`, class_probe_c.c): InitModule survives, the
+spec is captured client-side (48-byte snapshot via `bk_last_spec_bytes` —
+the registerMFDMode argument lives on a dead stack by driving time), mode
+7 issued. First divergence: firing the addon's create callback faults
+INSIDE pylonmfd (`+0x7027`, page fault on WRITE to its own image) before
+any MFD2 ctor/vtable RPC reaches the host — the callback path additionally
+needs host-served VESSEL semantics (and the captured spec pointer shows a
+stale preferred base 0x10001957 vs actual load 0x010a0000). clbkInstall is
+NOT reachable with broker v0; the remaining #33 cost is host-side MFD
+state (VESSEL identity, clbk dispatch semantics), NOT the client ABI
+layer, which is now proven end-to-end.
+
+Fixture recipe + gates: `crates/orbitersdk_shim/tests/legacy_class_probe.rs`
+(ORBITER_LEGACY_PROBE=1 + wine32mgw:probe + /f Pylon fixtures); per-member
+bisection lives in `iso3.c` (r_focus/r_mass/r_name/r_set/r_setget).
