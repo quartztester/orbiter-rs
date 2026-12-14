@@ -31,6 +31,10 @@ use std::time::Instant;
 const ORBITER_VERSION: u32 = 20168;
 const OAPI_GET_FOCUS_OBJECT: u32 = 925;
 const OAPI_GET_OBJECT_NAME: u32 = 966;
+/// oapiGetVesselInterface(OBJHANDLE): slice C serves handle-passthrough so
+/// PylonMFDInnerClass ctor gets focus != NULL and Update reaches the
+/// Vessel:/Mass: draw lines (pylonmfd.cpp:672-675).
+const OAPI_GET_VESSEL_INTERFACE: u32 = 1010;
 const OAPI_GET_ORBITER_VERSION: u32 = 970;
 const OAPI_GET_SIM_TIME: u32 = 995;
 /// Focus object handle served to addons; name tier maps it to the repo's
@@ -460,6 +464,17 @@ fn mfd_open(
 const CLS_DRAW_REQ: u32 = 0x4452_4157;
 const CLS_DRAW_DATA: u32 = 0x4441_5441;
 
+/// Slice C: host vessel-state frame counter. Each completed draw frame
+/// advances it, so two captures bracket a REAL host state change: frame 0
+/// serves the focus record "ISS", frame 1 renames the same handle to
+/// "PYLON-TEST" (the handle table, not a fixture constant).
+fn draw_frame() -> &'static std::sync::atomic::AtomicU32 {
+    use std::sync::atomic::AtomicU32;
+    use std::sync::OnceLock;
+    static F: OnceLock<AtomicU32> = OnceLock::new();
+    F.get_or_init(|| AtomicU32::new(0))
+}
+
 fn draw_state() -> &'static std::sync::Mutex<(u32, u32, u32, u32, Vec<u8>)> {
     use std::sync::OnceLock;
     static D: OnceLock<std::sync::Mutex<(u32, u32, u32, u32, Vec<u8>)>> = OnceLock::new();
@@ -528,7 +543,14 @@ fn draw_data(payload: &[u8]) -> Vec<u8> {
     if done {
         let img = px.clone();
         let size = 54 + img.len();
-        let mut f = match std::fs::File::create(&out) {
+        // slice C: frame 0 -> $ORBITER_BROKER_OUT, frame N -> "<out>.<N>"
+        let n = draw_frame().load(std::sync::atomic::Ordering::SeqCst);
+        let path = if n == 0 {
+            out.clone()
+        } else {
+            format!("{out}.{n}")
+        };
+        let mut f = match std::fs::File::create(&path) {
             Ok(f) => f,
             Err(_) => return 0u32.to_le_bytes().to_vec(),
         };
@@ -548,7 +570,9 @@ fn draw_data(payload: &[u8]) -> Vec<u8> {
         hdr.extend_from_slice(&[0u8; 16]);
         let _ = f.write_all(&hdr);
         let _ = f.write_all(&img);
-        log_class(&format!("BROKER_DRAW wrote {out} ({} bytes)", img.len()));
+        log_class(&format!("BROKER_DRAW wrote {path} ({} bytes)", img.len()));
+        // state advance AFTER the frame landed: the next capture sees it
+        draw_frame().fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
     vec![u8::from(done)]
 }
@@ -648,6 +672,13 @@ fn dispatch(
             (20000.0 + secs / 86400.0).to_le_bytes().to_vec()
         }
         OAPI_GET_FOCUS_OBJECT => FOCUS_HANDLE.to_le_bytes().to_vec(),
+        // slice C: VESSEL* passthrough of the host handle — class-member
+        // RPCs then carry `this` = the handle straight back into dispatch.
+        OAPI_GET_VESSEL_INTERFACE => payload
+            .chunks_exact(4)
+            .next()
+            .map(<[u8]>::to_vec)
+            .unwrap_or_else(|| vec![0, 0, 0, 0]),
         OAPI_GET_OBJECT_NAME => {
             // payload = [handle, bufcap]; serve the name for our focus handle
             let handle = payload
@@ -656,7 +687,15 @@ fn dispatch(
                 .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
                 .unwrap_or(0);
             if handle == FOCUS_HANDLE {
-                FOCUS_NAME.to_vec()
+                // slice C two-state proof: frame 0 = "ISS", frame 1+ the
+                // SECOND handle-table record (a real host state change).
+                if draw_frame().load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                    b"PYLON-TEST".to_vec()
+                } else {
+                    FOCUS_NAME.to_vec()
+                }
+            } else if handle == 2 {
+                b"PYLON-TEST".to_vec()
             } else {
                 Vec::new()
             }

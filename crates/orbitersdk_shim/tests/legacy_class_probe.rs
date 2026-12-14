@@ -14,6 +14,10 @@
 //!
 //! Same skip-gate chain as legacy_broker_probe.rs (ORBITER_LEGACY_PROBE=1
 //! + docker + image; stage 3 additionally needs the Pylon fixtures).
+//!
+//! Gated runs are CPU-heavy: each test spins its own wine container under
+//! a fixed `timeout 60` inside. Measured: 8 in parallel all hit EXIT=124.
+//! Run the gated suite with `-- --test-threads=1`.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -145,7 +149,8 @@ const BUILD_BROKER_AND_CLASS: &str = "set -e; cd /w; \
      lld-link /MACHINE:X86 /DLL /NOENTRY /SAFESEH:NO cp.o cpt.o cpc.o \
          /EXPORT:class_entry /EXPORT:vessel_entry /EXPORT:mfd_slot_entry \
          /EXPORT:mfd_entry /EXPORT:rev_entry /EXPORT:rev_msgproc_x \
-         /EXPORT:rev_cb2_x /EXPORT:draw_entry /EXPORT:draw_cb_x /OUT:class_probe.dll Orbiter.exe.lib \
+         /EXPORT:rev_cb2_x /EXPORT:draw_entry /EXPORT:draw_cb_x \
+        /EXPORT:pyupd_entry /OUT:class_probe.dll Orbiter.exe.lib \
          /LIBPATH:/usr/i686-w64-mingw32/lib libkernel32.a libuser32.a \
          libgdi32.a libmsvcrt.a; \
      wineboot --init >/dev/null 2>&1 || true";
@@ -475,5 +480,73 @@ fn s3_reverse_draw_capture() {
         .count();
     eprintln!("S3 host-side nonblack={nonblack}");
     assert!(nonblack > 500, "captured BMP is ~black: {nonblack} px");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+// ---- issue #34 slice C: REAL Pylon pixels (Update dispatch on the live obj)
+
+#[test]
+fn pylonmfd_update_pixels() {
+    let Some(()) = docker_probe_ready() else {
+        return;
+    };
+    let Some(fx) = pylon_fixtures() else { return };
+    let work = std::env::temp_dir().join(format!("orbiter_pyupd_{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let log = work.join("broker_calls.log");
+    let out_bmp = work.join("pylon_capture.bmp");
+    let out_bmp2 = work.join("pylon_capture.bmp.1");
+    let _ = std::fs::remove_file(&out_bmp);
+    let _ = std::fs::remove_file(&out_bmp2);
+    let out_str = out_bmp.display().to_string();
+    let (mut broker, port) = spawn_broker(
+        &log,
+        &[
+            ("BROKER_MFDOPEN", "1"),
+            ("ORBITER_BROKER_OUT", out_str.as_str()),
+        ],
+    );
+    let out = probe_run(
+        &work,
+        port,
+        Some(&fx),
+        &format!(
+            "{BUILD_BROKER_AND_CLASS}; cp /f/pylonmfd/Release/PylonMFD.dll /w/; \
+             WINEDEBUG=-all timeout 60 wine /w/loadprobe32.exe /w/class_probe.dll \
+                 call pyupd_entry 2>/dev/null"
+        ),
+    );
+    let _ = broker.kill();
+    let trace = std::fs::read_to_string(&log).unwrap_or_default();
+    eprintln!("PYUPD_OUT:\n{out}");
+    eprintln!("PYUPD_TRACE:\n{trace}");
+    assert!(
+        out.contains("PYUPD obj="),
+        "live Pylon object never reached the fixture:\n{out}\ntrace:\n{trace}"
+    );
+    assert!(
+        out.contains("f=0 nonblack=") && out.contains("f=1 nonblack="),
+        "both draw frames must complete (crash = bounded first-divergence, \
+         last trace line is the death point):\n{out}\ntrace:\n{trace}"
+    );
+    let read_px = |p: &Path| -> Vec<u8> {
+        let bytes = std::fs::read(p).unwrap_or_else(|e| panic!("{} missing: {e}", p.display()));
+        assert_eq!(&bytes[0..2], b"BM", "{} not a BMP", p.display());
+        bytes[54..].to_vec()
+    };
+    let px1 = read_px(&out_bmp);
+    let px2 = read_px(&out_bmp2);
+    let nb = |px: &[u8]| {
+        px.chunks_exact(4)
+            .filter(|p| p[0] | p[1] | p[2] != 0)
+            .count()
+    };
+    let (n1, n2) = (nb(&px1), nb(&px2));
+    eprintln!("PYUPD host-side nonblack f0={n1} f1={n2}");
+    assert!(n1 > 500, "frame 0 BMP ~black: {n1} px");
+    assert!(n2 > 500, "frame 1 BMP ~black: {n2} px");
+    // two-state proof: the frames differ because the HOST state changed
+    // (focus record ISS -> PYLON-TEST), not because the fixture redrew.
+    assert_ne!(px1, px2, "two host vessel states produced identical pixels");
     let _ = std::fs::remove_dir_all(&work);
 }

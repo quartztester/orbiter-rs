@@ -198,6 +198,11 @@ CLASS_MEMBERS = {
 # the attachment-scan loop is skipped cleanly, GetAttachmentHandle 0.
 CLASS_MEMBERS["?AttachmentCount@VESSEL@@QBEK_N@Z"]     = ("v", 1, 4)
 CLASS_MEMBERS["?GetAttachmentHandle@VESSEL@@QBEPAX_NK@Z"] = ("v", 2, 8)
+# issue #34 slice C (disasm-verified): PylonMFD2010's draw path thiscalls
+# these MFD/MFD2 base members through the IAT. The generic defer stub's
+# plain `ret` leaks the declared stack args (MSVC thiscall pops them).
+CLASS_MEMBERS["?Title@MFD@@QBEXPAUHDC__@@PBD@Z"]        = ("v", 2, 8)
+CLASS_MEMBERS["?GetDefaultColour@MFD2@@QBEKKK@Z"]       = ("v", 2, 8)
 # Imported vtables (??_7..@@6B@) bind by NAME to the vtable ADDRESS: the
 # addon copies the imported value straight into object[0] (measured:
 # PylonMFD 0x10002f59 and 0x10004b7f `mov IAT,%eax; mov %eax,(%esi)`), so

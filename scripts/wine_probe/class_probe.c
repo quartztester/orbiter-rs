@@ -46,6 +46,14 @@ static void putfix(double v)      /* %.4f for non-negative small magnitudes */
         WriteFile(GetStdHandle(-11), &c, 1, &k, 0);
     }
 }
+static void puthexw(unsigned v)   /* 0x%08x without CRT */
+{
+    static const char hx[] = "0123456789abcdef";
+    char b[11] = "0x????????\0";
+    int i;
+    for (i = 7; i >= 0; i--) { b[2 + i] = hx[v & 0xf]; v >>= 4; }
+    WriteFile(GetStdHandle(-11), b, 10, &(DWORD){0}, 0);
+}
 
 /* thiscall member: this in ECX. gcc i386 models it via fastcall-style
    first arg; a plain indirect call with ecx-loaded `this` is what the
@@ -307,4 +315,82 @@ __declspec(dllexport) int draw_entry(void)
     if (!bk_draw_send(0, b, need)) { outs(" UPLOAD_DIED\n"); return 1; }
     outs(" upload=ok\n");
     return (nonblack > 500) ? 7 : 1;
+}
+
+/* ---- issue #34 slice C: REAL Pylon pixels ----
+ * pyupd_entry: InitModule under BROKER_MFDOPEN lets the host reverse-open
+ * construct the live PylonMFD (bk_mfd() = tagged handle). Read its OWN
+ * vtable in-process, reverse-thiscall the host-chosen slot through the
+ * proven S3 DRAW channel, upload the DIB twice: the host flips the focus
+ * record between frames, so the two BMPs must differ pixel-wise.
+ * Slot id comes from $PYUPD_SLOT (default 1). Measured slot map of the
+ * PylonMFD2010 vtable @ pylonmfd+0x6708 (RTTI-confirmed .?AVPylonMFD2010):
+ * 0 dtor(+0x2f00) | 1 Update(HDC) (+0x3b20: all 21 print() call sites,
+ * AttachmentCount/GetEmptyMass RPC pattern = pylonmfd.cpp:453) | 2 ctor-ish
+ * (+0x4b30) | 3 MFD::ConsumeKeyImmediate base | 4 ConsumeButton(+0x4c40,
+ * 12-case switch; live-called with an HDC: returns false, no paint, clean)
+ * | 5 ButtonLabel | 6 ButtonMenu | 7 WriteStatus(oapiWriteScenario) |
+ * 8 ReadStatus svc(+0x2740, scenario-read) | 9 StoreStatus base | 10
+ * RecallStatus base. */
+extern unsigned bk_mfd(void);
+
+__declspec(dllexport) int pyupd_entry(void)
+{
+    HMODULE m;
+    int (__cdecl *init)(void *);
+    unsigned obj, *vt, fn, slot;
+    char eb[8];
+    DWORD en, i;
+    BITMAPINFO bi;
+    unsigned *u = (unsigned *)&bi;
+    HDC mem;
+    HBITMAP bmp;
+    void *bits = 0;
+    unsigned char *b;
+    unsigned nonblack, need;
+    int frame, rc = 7;
+
+    m = LoadLibraryA("PylonMFD.dll");
+    if (!m) { outs("PYUPD load fail\n"); return 1; }
+    init = (int (__cdecl *)(void *))GetProcAddress(m, "InitModule");
+    if (!init) { outs("PYUPD no InitModule\n"); return 3; }
+    init(NULL); /* host open flow constructs the object here */
+    obj = bk_mfd();
+    if (obj & 0x80000000u) obj &= ~0x80000000u;
+    if (obj < 0x10000) { outs("PYUPD no live obj\n"); return 2; }
+    vt = *(unsigned **)(size_t)obj;
+    en = GetEnvironmentVariableA("PYUPD_SLOT", eb, sizeof eb);
+    slot = 1;
+    if (en) { slot = 0; for (i = 0; i < en && eb[i] >= '0' && eb[i] <= '9'; i++) slot = slot * 10 + (unsigned)(eb[i] - '0'); }
+    fn = vt[slot];
+    outs("PYUPD obj="); puthexw(obj); outs(" vt="); puthexw((unsigned)(size_t)vt);
+    outs(" slot="); putdig(slot); outs(" fn="); puthexw(fn); outs("\n");
+    for (i = 0; i < 14; i++) u[i] = 0;
+    bi.bmiHeader.biSize = 40;
+    bi.bmiHeader.biWidth = DRAW_W;
+    bi.bmiHeader.biHeight = -DRAW_H;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    need = DRAW_W * DRAW_H * 4;
+    for (frame = 0; frame < 2; frame++) {
+        if (bits) { VirtualFree(bits, 0, 0x8000 /*MEM_RELEASE*/); bits = 0; }
+        mem = CreateCompatibleDC(0);
+        bmp = CreateDIBSection(0, &bi, 0, &bits, 0, 0);
+        if (!bmp || !bits) { outs("PYUPD dib fail\n"); return 4; }
+        SelectObject(mem, bmp);
+        if (!bk_draw_request(fn, obj, (unsigned)(size_t)mem, DRAW_W, DRAW_H)) {
+            outs("PYUPD req died frame "); putdig((unsigned)frame); outs("\n");
+            return frame ? 5 : 6; /* 6 = died before ANY frame */
+        }
+        b = (unsigned char *)bits;
+        for (i = nonblack = 0; i < need; i += 4)
+            if (b[i] || b[i + 1] || b[i + 2]) nonblack++;
+        outs("PYUPD f="); putdig((unsigned)frame);
+        outs(" nonblack="); putdig(nonblack);
+        if (!bk_draw_send(0, b, need)) { outs(" UPLOAD_DIED\n"); rc = 8; break; }
+        outs(" up=ok\n");
+        if (frame == 0 && nonblack == 0) rc = 7; /* blank frame still measurable */
+    }
+    outs(rc == 7 ? "PYUPD done\n" : "PYUPD upload died\n");
+    return rc;
 }

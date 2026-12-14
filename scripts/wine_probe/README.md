@@ -168,7 +168,9 @@ state (VESSEL identity, clbk dispatch semantics), NOT the client ABI
 layer, which is now proven end-to-end.
 
 Fixture recipe + gates: `crates/orbitersdk_shim/tests/legacy_class_probe.rs`
-(ORBITER_LEGACY_PROBE=1 + wine32mgw:probe + /f Pylon fixtures); per-member
+(ORBITER_LEGACY_PROBE=1 + wine32mgw:probe + /f Pylon fixtures; run the gated
+suite with `-- --test-threads=1` — measured: 8 parallel wine containers all
+trip the fixed `timeout 60` as EXIT=124); per-member
 bisection lives in `iso3.c` (r_focus/r_mass/r_name/r_set/r_setget).
 
 ## Tier-3 (issue #34) — REVERSE dispatch + real MFD2 open semantics — measured verdict
@@ -193,7 +195,41 @@ reply tagged 0xC0DE), 4 = memory WRITE (HeapAlloc, EAX=new wine pointer).
 | S2 MFD2 base ctor (fixture) | GREEN | ctor filled +4 mx/+8 my/+C W/+10 H/+14 vessel/+18 pV per include/Orbitersdk.h:550-559 with w=464 h=272 pv=1 (`REVPROBE ... w=464 h=272 W=464 H=272 pv=1`) |
 | S2 tagged handles | GREEN | MFD2* = this \| 0x80000000 (`BROKER_REV MFD2 created obj=0x10003020 handle=0x90003020`); VESSEL handles stay untagged |
 | S2 real Pylon open | GREEN (slice-B) | ctor-frame plumbing fixed (see pitfall below): `MFD-ctor this=0x14c11f0 w=464 h=272 vessel=1`, fastfail GONE; the real PylonMFD2010 body then RPCs `oapiGetFocusObject`/`oapiGetVesselInterface` (nested, from inside the answered OPENEDEX) and `MsgProc` RETURNS the live object (`BROKER_REV <- eax=0x14c11f0`); read-op confirms obj+0 vtable = `pylonmfd+0x6708` (PylonMFD2010 vftable, 8 slots read back). |
-| S3 draw capture | GREEN (fixture painter) | fixture makes a 464x272 32bpp top-down DIB (dims = broker MFD_DEFAULT_W/H; headers carry no literal — MFD2 ctor takes w,h verbatim, include/Orbitersdk.h:550-559, include2024/MFDAPI.h:296); host REVERSE-thiscalls the draw callback (ECX=this, arg=hdc) via `rev_dispatch`, client uploads the surface in 1KB chunks (sid 'DATA'), host writes a top-down BMP to `ORBITER_BROKER_OUT`: `DRAWPROBE painted nonblack=79152 upload=ok`, BMP magic `BM`, host-side recount 79152 > 500. Mechanism proof with the OWN fixture painter; the live Pylon object from S2 sits on the identical channel (Update(HDC) slot dispatch = next step). |
+| S3 draw capture | GREEN (fixture painter) | fixture makes a 464x272 32bpp top-down DIB (dims = broker MFD_DEFAULT_W/H; headers carry no literal — MFD2 ctor takes w,h verbatim, include/Orbitersdk.h:550-559, include2024/MFDAPI.h:296); host REVERSE-thiscalls the draw callback (ECX=this, arg=hdc) via `rev_dispatch`, client uploads the surface in 1KB chunks (sid 'DATA'), host writes a top-down BMP to `ORBITER_BROKER_OUT`: `DRAWPROBE painted nonblack=79152 upload=ok`, BMP magic `BM`, host-side recount 79152 > 500. |
+| S4 REAL Pylon pixels (slice C) | GREEN | `pyupd_entry` reverse-thiscalls slot 1 (Update(HDC)) of the LIVE constructed PylonMFD2010 (obj from the S2 open flow): two frames captured to `ORBITER_BROKER_OUT` (+`.1`) — nonblack 4573 / 5375, pixel-hash differs across a real host state change (focus record ISS -> PYLON-TEST served between frames); zero crashes, all base-member RPCs answered (`pylonmfd_update_pixels` test). Slot map below is the durable artifact. |
+
+Slice-C vtable map — `PylonMFD2010` vftable @ `pylonmfd+0x6708`
+(RTTI COL +0x7060 `.?AVPylonMFD2010@@`; the sibling COL +0x7134
+`.?AVPylonMFD@@` owns +0x6738, the 2024-sketchpad class MsgProc
+constructs — but the ctor-RPC evidence says the OPENEDEX `new` chain
+runs the 2010 body; RTTI+slots measured on the live object):
+
+| slot | target | identity (disasm fingerprint) |
+|---|---|---|
+| 0 | +0x2f00 | complete dtor (thiscall `??1MFD@@` IAT) |
+| 1 | +0x3b20 | **Update(HDC)** — all 21 `print()` call sites + AttachmentCount/GetEmptyMass pattern = pylonmfd.cpp:453 |
+| 2 | +0x4b30 | ctor-shaped (`??0MFD@@`, `??_7MFD2` vptr install) |
+| 3 | +0x4f08 | `jmp *IAT` MFD::ConsumeKeyImmediate (base, not overridden) |
+| 4 | +0x4f00 | `add $0x20; jmp +0x4c40` ConsumeButton (12-case switch, InputBox) — live HDC call: false, NO paint, frame stays balanced |
+| 5 | +0x2f80 | ButtonLabel(int) (12-string table) |
+| 6 | +0x2f30 | ButtonMenu |
+| 7 | +0x2fa0 | WriteStatus (oapiWriteScenario_int) |
+| 8 | +0x2fc0 | `add $0x20; jmp +0x2740` ReadStatus service (scenario-read + CreateVesselEx) |
+| 9 | +0x4f0e | MFD::StoreStatus base |
+| 10 | +0x4f14 | MFD::RecallStatus base (+0x4f1a = MFD2::Update(HDC) base thunk — used by the OTHER table) |
+
+Slice-C measured pitfalls:
+* the "slot-4 = Update" guess from the slice-B notes was WRONG: +0x4c40 is
+  ConsumeButton (ret $8 = 2 stack args; HDC alone = 1 -> would have read
+  the caller's return slot as the button id). Slot identity rule that
+  worked: match callee `ret $N` against the DECLARED arg count and grep
+  which function body reaches `print()`/GDI import thunks.
+* base members on the draw path must be tier-D class members (pop
+  discipline): `?Title@MFD@@QBEXPAUHDC__@@PBD@Z` + `?GetDefaultColour@MFD2@
+@QBEKKK@Z` `ret $8` (defer `ret` leaks 8 caller bytes).
+* host name-flip between frames proves state-driven redraw: same fixture,
+  same slot call, different pixels because the broker changed the handle
+  table between draws (`BROKER_DRAW wrote ... .1`).
 
 New measured pitfalls (each cost a cycle):
 * a gas `jmp "<ctor mangled name>"` fixture thunk reaches the
