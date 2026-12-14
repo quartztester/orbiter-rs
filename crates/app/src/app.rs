@@ -217,20 +217,35 @@ pub fn parse_script(text: &str) -> Result<Vec<(u64, KeyAction, bool)>, String> {
             "F9" => KeyCode::F9,
             "[" => KeyCode::BracketLeft,
             "]" => KeyCode::BracketRight,
-            s if s.chars().count() == 1 => {
-                match s.to_ascii_uppercase().as_str() {
-                    "A" => KeyCode::KeyA, "B" => KeyCode::KeyB, "C" => KeyCode::KeyC,
-                    "D" => KeyCode::KeyD, "E" => KeyCode::KeyE, "F" => KeyCode::KeyF,
-                    "G" => KeyCode::KeyG, "H" => KeyCode::KeyH, "I" => KeyCode::KeyI,
-                    "J" => KeyCode::KeyJ, "K" => KeyCode::KeyK, "L" => KeyCode::KeyL,
-                    "M" => KeyCode::KeyM, "N" => KeyCode::KeyN, "O" => KeyCode::KeyO,
-                    "P" => KeyCode::KeyP, "Q" => KeyCode::KeyQ, "R" => KeyCode::KeyR,
-                    "S" => KeyCode::KeyS, "T" => KeyCode::KeyT, "U" => KeyCode::KeyU,
-                    "V" => KeyCode::KeyV, "W" => KeyCode::KeyW, "X" => KeyCode::KeyX,
-                    "Y" => KeyCode::KeyY, "Z" => KeyCode::KeyZ,
-                    _ => return None,
-                }
-            }
+            s if s.chars().count() == 1 => match s.to_ascii_uppercase().as_str() {
+                "A" => KeyCode::KeyA,
+                "B" => KeyCode::KeyB,
+                "C" => KeyCode::KeyC,
+                "D" => KeyCode::KeyD,
+                "E" => KeyCode::KeyE,
+                "F" => KeyCode::KeyF,
+                "G" => KeyCode::KeyG,
+                "H" => KeyCode::KeyH,
+                "I" => KeyCode::KeyI,
+                "J" => KeyCode::KeyJ,
+                "K" => KeyCode::KeyK,
+                "L" => KeyCode::KeyL,
+                "M" => KeyCode::KeyM,
+                "N" => KeyCode::KeyN,
+                "O" => KeyCode::KeyO,
+                "P" => KeyCode::KeyP,
+                "Q" => KeyCode::KeyQ,
+                "R" => KeyCode::KeyR,
+                "S" => KeyCode::KeyS,
+                "T" => KeyCode::KeyT,
+                "U" => KeyCode::KeyU,
+                "V" => KeyCode::KeyV,
+                "W" => KeyCode::KeyW,
+                "X" => KeyCode::KeyX,
+                "Y" => KeyCode::KeyY,
+                "Z" => KeyCode::KeyZ,
+                _ => return None,
+            },
             _ => return None,
         })
     }
@@ -253,9 +268,8 @@ pub fn parse_script(text: &str) -> Result<Vec<(u64, KeyAction, bool)>, String> {
         };
         let code = key_name_code(k)
             .ok_or_else(|| format!("--input-script item {item:?}: unknown key {k:?}"))?;
-        let action = key_action(&winit::keyboard::PhysicalKey::Code(code)).ok_or_else(|| {
-            format!("--input-script item {item:?}: key {k:?} is unbound")
-        })?;
+        let action = key_action(&winit::keyboard::PhysicalKey::Code(code))
+            .ok_or_else(|| format!("--input-script item {item:?}: key {k:?} is unbound"))?;
         out.push((frame, action, pressed));
     }
     out.sort_by_key(|e| e.0);
@@ -1843,7 +1857,9 @@ impl App {
             orbitersdk_shim::registry::default_addon_dir(),
             orbitersdk_shim::registry::default_addon_dir().join("ext2024"),
         ] {
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             for p in rd.flatten().map(|e| e.path()) {
                 let Some(file) = p.file_name().map(|s| s.to_string_lossy().into_owned()) else {
                     continue;
@@ -2123,7 +2139,9 @@ impl App {
                         dx: delta.0,
                         dy: delta.1,
                     };
-                    let cmd = scene.controls.apply(controls::classify(&ev, scene.controls.mode));
+                    let cmd = scene
+                        .controls
+                        .apply(controls::classify(&ev, scene.controls.mode));
                     Self::run_command(scene, cmd, dir.as_deref(), speed);
                 }
             }
@@ -2159,7 +2177,9 @@ impl App {
                         ..
                     } = self;
                     if let Some(scene) = scene.as_mut() {
-                        let cmd = scene.controls.apply(controls::classify(&ev, scene.controls.mode));
+                        let cmd = scene
+                            .controls
+                            .apply(controls::classify(&ev, scene.controls.mode));
                         match cmd {
                             controls::Command::PadAxis { axis, level } => {
                                 if axis == pad_registry::PadAxis::Throttle {
@@ -2194,8 +2214,9 @@ impl App {
                     let dir = self.effective_save_dir();
                     let speed = self.config.camera_speed;
                     if let Some(scene) = self.scene.as_mut() {
-                        let cmd =
-                            scene.controls.apply(controls::classify(&ev, scene.controls.mode));
+                        let cmd = scene
+                            .controls
+                            .apply(controls::classify(&ev, scene.controls.mode));
                         Self::run_command(scene, cmd, dir.as_deref(), speed);
                     }
                 }
@@ -2375,7 +2396,10 @@ impl App {
                 }
                 // Overlays: all keys are swallowed until the overlay closes
                 // (Q-quit removed — the overlay's Quit button is the way out).
-                UiState::SimEsc | UiState::SimSettings | UiState::MenuSettings | UiState::SimDiagnostics => {
+                UiState::SimEsc
+                | UiState::SimSettings
+                | UiState::MenuSettings
+                | UiState::SimDiagnostics => {
                     let text_focus = self.egui_ctx.memory(|m| m.focused().is_some());
                     // T64: M opens Modules from the Esc overlay too.
                     if code == KeyCode::KeyM && self.ui == UiState::SimEsc && !text_focus {
@@ -2439,7 +2463,9 @@ impl App {
         };
         let dir = args.save_dir.clone().or_else(|| config.save_dir.clone());
         let speed = config.camera_speed;
-        let cmd = scene.controls.apply(controls::classify(&ev, scene.controls.mode));
+        let cmd = scene
+            .controls
+            .apply(controls::classify(&ev, scene.controls.mode));
         match cmd {
             controls::Command::PadAxis { axis, level } => latch_rcs_axis(pad_rcs, axis, level),
             // Mode switch: drop stale attitude levels (they are mode-local).
@@ -2797,11 +2823,7 @@ impl App {
             if std::env::var("ORBITER_DEBUG_DRAW").is_ok() {
                 eprintln!(
                     "[cam] view eye={:?} target={:?} up={:?} scale={:?} dt={:.2}",
-                    view.eye,
-                    view.target,
-                    view.up,
-                    view.scale,
-                    dt,
+                    view.eye, view.target, view.up, view.scale, dt,
                 );
             }
             items = renderer::scenario_items(

@@ -100,7 +100,7 @@ fn playtest_hold_w_pitches_the_vessel() {
         eprintln!("SKIP: STS-61G scenario not present");
         return;
     }
-    let r = run_windowed(&[
+    let Some(r) = run_windowed(&[
         scn.to_str().unwrap(),
         "--frames",
         "250",
@@ -110,8 +110,9 @@ fn playtest_hold_w_pitches_the_vessel() {
         "360",
         "--input-script",
         "30:W+240:^W",
-    ])
-    .expect("run");
+    ]) else {
+        return; // environment cannot run windows (SKIP already printed)
+    };
     assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
     let p = probes(&r.stdout);
     let first = p.iter().find(|(f, _, _)| *f == 30).expect("probe at 30");
@@ -127,7 +128,7 @@ fn playtest_hold_w_pitches_the_vessel() {
 #[test]
 fn playtest_throttle_t_raises_throttle() {
     let scn = repo_root().join("scenarios/dg_launch.scn");
-    let r = run_windowed(&[
+    let Some(r) = run_windowed(&[
         scn.to_str().unwrap(),
         "--frames",
         "30",
@@ -137,8 +138,9 @@ fn playtest_throttle_t_raises_throttle() {
         "360",
         "--input-script",
         "10:T+12:T",
-    ])
-    .expect("run");
+    ]) else {
+        return; // environment cannot run windows (SKIP already printed)
+    };
     assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
     let p = probes(&r.stdout);
     let before = p.iter().find(|(f, _, _)| *f == 10).expect("probe at 10");
@@ -146,8 +148,12 @@ fn playtest_throttle_t_raises_throttle() {
     // the frame-10 probe prints AFTER routing that event (T folded), so
     // compare against the last frame-<10 state: none exists -> use the
     // after-after state and the documented 0.25/press step.
-    assert!(after.1 > before.1 || (after.1 - 0.5).abs() < 1e-6,
-        "two T presses -> throttle 0.5 (before {}, after {})", before.1, after.1);
+    assert!(
+        after.1 > before.1 || (after.1 - 0.5).abs() < 1e-6,
+        "two T presses -> throttle 0.5 (before {}, after {})",
+        before.1,
+        after.1
+    );
     assert!(after.1 > 0.0, "throttle must rise");
 }
 
@@ -158,7 +164,7 @@ fn playtest_q_does_not_quit() {
     let scn = repo_root().join("scenarios/dg_launch.scn");
     let out = std::env::temp_dir().join(format!("playtest_q_{}.png", std::process::id()));
     let _ = std::fs::remove_file(&out);
-    let r = run_windowed(&[
+    let Some(r) = run_windowed(&[
         scn.to_str().unwrap(),
         "--frames",
         "20",
@@ -170,8 +176,9 @@ fn playtest_q_does_not_quit() {
         "360",
         "--input-script",
         "5:Q",
-    ])
-    .expect("run");
+    ]) else {
+        return; // environment cannot run windows (SKIP already printed)
+    };
     assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
     assert!(
         r.stdout.contains("frames: 20"),

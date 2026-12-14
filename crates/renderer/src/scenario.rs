@@ -612,7 +612,12 @@ impl VesselModels {
                 .map(|r| r.display().to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            let shown = missed.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+            let shown = missed
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
             crate::warn(format!(
                 "warning: mesh '{}': {} unresolved texture name(s) [{shown}{}] under roots [{roots}]",
                 mesh.name,
@@ -839,8 +844,9 @@ pub fn scenario_items<'a>(
     let dbg = std::env::var("ORBITER_DEBUG_DRAW").is_ok();
     // ORBITER_DEBUG_DRAW=2 additionally forces vessels emissive (lit=false):
     // isolates shading/normal faults from geometry/depth faults.
-    let dbg_lit_off =
-        std::env::var("ORBITER_DEBUG_DRAW").map(|v| v == "2").unwrap_or(false);
+    let dbg_lit_off = std::env::var("ORBITER_DEBUG_DRAW")
+        .map(|v| v == "2")
+        .unwrap_or(false);
     let mut items = scene.view_items(eph, mjd, view, height_px);
     if dbg {
         eprintln!(

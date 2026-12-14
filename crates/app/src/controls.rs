@@ -200,9 +200,7 @@ pub fn classify(ev: &Event, mode: Mode) -> Option<Effect> {
     };
     Some(match *ev {
         Event::Key(k) => match k {
-            k if mode == Mode::Pilot && attitude(k, true).is_some() => {
-                return attitude(k, true)
-            }
+            k if mode == Mode::Pilot && attitude(k, true).is_some() => return attitude(k, true),
             KeyAction::YawLeft => {
                 Effect::Camera(camera::InputEvent::KeyPress(camera::Key::YawLeft))
             }

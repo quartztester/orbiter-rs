@@ -34,8 +34,8 @@ pub use bodies::{
 pub use rings::{ring_mesh, ring_texture, RING_TEX_WIDTH, SATURN_RING_MAX_R, SATURN_RING_MIN_R};
 pub use scenario::{
     class_tint, earth_view, locator_scale, mesh_radius, scenario_items, vessel_attitude,
-    vessel_ecliptic_pos,
-    ClassAssets, VesselModels, VesselPart, FALLBACK_RADIUS_M, LOCATOR_SCALE_CAP,
+    vessel_ecliptic_pos, ClassAssets, VesselModels, VesselPart, FALLBACK_RADIUS_M,
+    LOCATOR_SCALE_CAP,
 };
 pub use scenery::{
     ksc_scenery, load_scenery_cfg, merge_scenery, merged_scenery, parse_scenery_cfg,
@@ -62,7 +62,10 @@ pub(crate) fn warn(msg: String) {
 
 /// Drain the collected warnings (app calls after a scan/scenario load).
 pub fn take_warnings() -> Vec<String> {
-    WARNINGS.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+    WARNINGS
+        .lock()
+        .map(|mut v| std::mem::take(&mut *v))
+        .unwrap_or_default()
 }
 
 use camera::{perspective, Mat4};

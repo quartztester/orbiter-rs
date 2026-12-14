@@ -627,12 +627,7 @@ fn mission_tree_groups_expands_filters_and_activates() {
 fn launchpad_tab_cycle_wraps() {
     assert_eq!(
         TABS,
-        [
-            Tab::Missions,
-            Tab::Settings,
-            Tab::Modules,
-            Tab::Diagnostics
-        ]
+        [Tab::Missions, Tab::Settings, Tab::Modules, Tab::Diagnostics]
     );
     assert_eq!(next_tab(Tab::Missions), Tab::Settings);
     assert_eq!(next_tab(Tab::Settings), Tab::Modules);

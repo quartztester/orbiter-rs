@@ -131,7 +131,9 @@ fn throttle_warp_clamps_and_cutoff_zeroes() {
     }
     assert_eq!(c.throttle, 1.0, "T clamps at full after 4 steps");
     for _ in 0..8 {
-        c.apply(controls::classify_look(&Event::Key(KeyAction::ThrottleDown)));
+        c.apply(controls::classify_look(&Event::Key(
+            KeyAction::ThrottleDown,
+        )));
     }
     assert_eq!(c.throttle, 0.0, "G clamps at zero");
     for _ in 0..3 {
@@ -162,7 +164,9 @@ fn throttle_warp_clamps_and_cutoff_zeroes() {
         Command::Save
     );
     assert_eq!(
-        d.apply(controls::classify_look(&Event::Key(KeyAction::AttitudeHold))),
+        d.apply(controls::classify_look(&Event::Key(
+            KeyAction::AttitudeHold
+        ))),
         Command::SetAttitude(Attitude::Hold)
     );
     assert_eq!(
@@ -419,13 +423,55 @@ fn pilot_wasd_produces_attitude_torque_routed_to_rcs_bits() {
         controls::classify(&Event::KeyRelease(a), Mode::Pilot).expect("pilot release")
     };
     use Effect::PadAxis as PA;
-    assert_eq!(press(KeyCode::KeyW), PA { axis: PadAxis::Pitch, level: 1.0 });
-    assert_eq!(press(KeyCode::ArrowDown), PA { axis: PadAxis::Pitch, level: -1.0 });
-    assert_eq!(press(KeyCode::KeyA), PA { axis: PadAxis::Yaw, level: 1.0 });
-    assert_eq!(press(KeyCode::KeyD), PA { axis: PadAxis::Yaw, level: -1.0 });
-    assert_eq!(press(KeyCode::KeyZ), PA { axis: PadAxis::Roll, level: 1.0 });
-    assert_eq!(press(KeyCode::KeyV), PA { axis: PadAxis::Roll, level: -1.0 });
-    assert_eq!(release(KeyCode::KeyW), PA { axis: PadAxis::Pitch, level: 0.0 });
+    assert_eq!(
+        press(KeyCode::KeyW),
+        PA {
+            axis: PadAxis::Pitch,
+            level: 1.0
+        }
+    );
+    assert_eq!(
+        press(KeyCode::ArrowDown),
+        PA {
+            axis: PadAxis::Pitch,
+            level: -1.0
+        }
+    );
+    assert_eq!(
+        press(KeyCode::KeyA),
+        PA {
+            axis: PadAxis::Yaw,
+            level: 1.0
+        }
+    );
+    assert_eq!(
+        press(KeyCode::KeyD),
+        PA {
+            axis: PadAxis::Yaw,
+            level: -1.0
+        }
+    );
+    assert_eq!(
+        press(KeyCode::KeyZ),
+        PA {
+            axis: PadAxis::Roll,
+            level: 1.0
+        }
+    );
+    assert_eq!(
+        press(KeyCode::KeyV),
+        PA {
+            axis: PadAxis::Roll,
+            level: -1.0
+        }
+    );
+    assert_eq!(
+        release(KeyCode::KeyW),
+        PA {
+            axis: PadAxis::Pitch,
+            level: 0.0
+        }
+    );
 
     // Command routing + latch -> focus-vessel RCS bits (exact draw_frame
     // fold: from_levels(Vec3(pitch, yaw, roll))).
@@ -443,7 +489,11 @@ fn pilot_wasd_produces_attitude_torque_routed_to_rcs_bits() {
         other => panic!("expected PadAxis command, got {other:?}"),
     }
     let bits = physics::RcsInput::from_levels(obcore::Vec3::new(latch[1], latch[2], latch[0]));
-    assert_eq!(bits, physics::RcsInput(physics::RcsInput::FORWARD), "W press = pitch +X bit");
+    assert_eq!(
+        bits,
+        physics::RcsInput(physics::RcsInput::FORWARD),
+        "W press = pitch +X bit"
+    );
     // release zeroes the latch bit again
     let cmd = c.apply(controls::classify(
         &Event::KeyRelease(KeyAction::PitchUp),
@@ -475,7 +525,10 @@ fn c_toggles_pilot_look_and_wasd_follows_mode() {
         )))
     );
     // roll keys are pilot-only no-ops in Look; releases too
-    assert_eq!(controls::classify(&Event::Key(KeyAction::RollLeft), Mode::Look), None);
+    assert_eq!(
+        controls::classify(&Event::Key(KeyAction::RollLeft), Mode::Look),
+        None
+    );
     assert_eq!(
         controls::classify(&Event::KeyRelease(KeyAction::PitchUp), Mode::Look),
         None
@@ -496,29 +549,84 @@ fn no_physical_key_quits_the_game() {
     let letters = "abcdefghijklmnopqrstuvwxyz".chars();
     let mut codes: Vec<KeyCode> = letters
         .map(|c| match c {
-            'a' => KeyCode::KeyA, 'b' => KeyCode::KeyB, 'c' => KeyCode::KeyC,
-            'd' => KeyCode::KeyD, 'e' => KeyCode::KeyE, 'f' => KeyCode::KeyF,
-            'g' => KeyCode::KeyG, 'h' => KeyCode::KeyH, 'i' => KeyCode::KeyI,
-            'j' => KeyCode::KeyJ, 'k' => KeyCode::KeyK, 'l' => KeyCode::KeyL,
-            'm' => KeyCode::KeyM, 'n' => KeyCode::KeyN, 'o' => KeyCode::KeyO,
-            'p' => KeyCode::KeyP, 'q' => KeyCode::KeyQ, 'r' => KeyCode::KeyR,
-            's' => KeyCode::KeyS, 't' => KeyCode::KeyT, 'u' => KeyCode::KeyU,
-            'v' => KeyCode::KeyV, 'w' => KeyCode::KeyW, 'x' => KeyCode::KeyX,
-            'y' => KeyCode::KeyY, 'z' => KeyCode::KeyZ,
+            'a' => KeyCode::KeyA,
+            'b' => KeyCode::KeyB,
+            'c' => KeyCode::KeyC,
+            'd' => KeyCode::KeyD,
+            'e' => KeyCode::KeyE,
+            'f' => KeyCode::KeyF,
+            'g' => KeyCode::KeyG,
+            'h' => KeyCode::KeyH,
+            'i' => KeyCode::KeyI,
+            'j' => KeyCode::KeyJ,
+            'k' => KeyCode::KeyK,
+            'l' => KeyCode::KeyL,
+            'm' => KeyCode::KeyM,
+            'n' => KeyCode::KeyN,
+            'o' => KeyCode::KeyO,
+            'p' => KeyCode::KeyP,
+            'q' => KeyCode::KeyQ,
+            'r' => KeyCode::KeyR,
+            's' => KeyCode::KeyS,
+            't' => KeyCode::KeyT,
+            'u' => KeyCode::KeyU,
+            'v' => KeyCode::KeyV,
+            'w' => KeyCode::KeyW,
+            'x' => KeyCode::KeyX,
+            'y' => KeyCode::KeyY,
+            'z' => KeyCode::KeyZ,
             _ => unreachable!(),
         })
         .collect();
     codes.extend([
-        KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight,
-        KeyCode::Space, KeyCode::Tab, KeyCode::Enter, KeyCode::Escape, KeyCode::Backspace,
-        KeyCode::BracketLeft, KeyCode::BracketRight, KeyCode::Comma, KeyCode::Period,
-        KeyCode::Slash, KeyCode::Semicolon, KeyCode::Minus, KeyCode::Equal, KeyCode::Quote,
-        KeyCode::Backslash, KeyCode::Backquote, KeyCode::Home, KeyCode::End, KeyCode::PageUp,
-        KeyCode::PageDown, KeyCode::Insert, KeyCode::Delete, KeyCode::F1, KeyCode::F2,
-        KeyCode::F3, KeyCode::F4, KeyCode::F5, KeyCode::F6, KeyCode::F7, KeyCode::F8,
-        KeyCode::F9, KeyCode::F10, KeyCode::F11, KeyCode::F12,
-        KeyCode::Digit0, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4,
-        KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9,
+        KeyCode::ArrowUp,
+        KeyCode::ArrowDown,
+        KeyCode::ArrowLeft,
+        KeyCode::ArrowRight,
+        KeyCode::Space,
+        KeyCode::Tab,
+        KeyCode::Enter,
+        KeyCode::Escape,
+        KeyCode::Backspace,
+        KeyCode::BracketLeft,
+        KeyCode::BracketRight,
+        KeyCode::Comma,
+        KeyCode::Period,
+        KeyCode::Slash,
+        KeyCode::Semicolon,
+        KeyCode::Minus,
+        KeyCode::Equal,
+        KeyCode::Quote,
+        KeyCode::Backslash,
+        KeyCode::Backquote,
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+        KeyCode::Insert,
+        KeyCode::Delete,
+        KeyCode::F1,
+        KeyCode::F2,
+        KeyCode::F3,
+        KeyCode::F4,
+        KeyCode::F5,
+        KeyCode::F6,
+        KeyCode::F7,
+        KeyCode::F8,
+        KeyCode::F9,
+        KeyCode::F10,
+        KeyCode::F11,
+        KeyCode::F12,
+        KeyCode::Digit0,
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
     ]);
     assert_eq!(key_action(&code(KeyCode::KeyQ)), Some(KeyAction::ZoomIn));
     for kc in codes {
@@ -549,7 +657,10 @@ fn input_script_parses_press_release_and_rejects_junk() {
     );
     assert_eq!(
         parse_script("20:T+21:T").unwrap(),
-        vec![(20, KeyAction::ThrottleUp, true), (21, KeyAction::ThrottleUp, true)]
+        vec![
+            (20, KeyAction::ThrottleUp, true),
+            (21, KeyAction::ThrottleUp, true)
+        ]
     );
     assert_eq!(
         parse_script("5:Up").unwrap(),

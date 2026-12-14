@@ -189,12 +189,7 @@ pub enum Tab {
 }
 
 /// Tab order as painted in the tab strip.
-pub const TABS: [Tab; 4] = [
-    Tab::Missions,
-    Tab::Settings,
-    Tab::Modules,
-    Tab::Diagnostics,
-];
+pub const TABS: [Tab; 4] = [Tab::Missions, Tab::Settings, Tab::Modules, Tab::Diagnostics];
 
 /// Tab-key cycle (wraps both directions).
 pub fn next_tab(t: Tab) -> Tab {

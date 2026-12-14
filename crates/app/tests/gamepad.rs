@@ -147,7 +147,10 @@ fn pad_buttons_classify_to_keyboard_parity_effects() {
         controls::classify_look(&Event::Key(KeyAction::BrakeToggle))
     );
     // Start routes to the Esc-menu transition, never a flight effect.
-    assert_eq!(controls::classify_look(&Event::PadMenu), Some(Effect::PadMenu));
+    assert_eq!(
+        controls::classify_look(&Event::PadMenu),
+        Some(Effect::PadMenu)
+    );
     let mut c = Controls::default();
     assert_eq!(c.apply(Some(Effect::PadMenu)), Command::PadMenu);
 }

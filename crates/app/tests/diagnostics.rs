@@ -40,12 +40,20 @@ fn ring_renders_newest_last_and_evicts_oldest() {
 #[test]
 fn entry_line_format_is_the_single_render_and_copy_source() {
     let mut log = AppLog::new();
-    log.push(Level::Warn, "01-02 03:04:05".into(), "texture missing".into());
+    log.push(
+        Level::Warn,
+        "01-02 03:04:05".into(),
+        "texture missing".into(),
+    );
     log.push(Level::Error, "01-02 03:04:05".into(), "panic: x".into());
     let text = log.text();
     assert_eq!(
         text,
-        format!("{}\n{}\n", line(Level::Warn, "texture missing"), line(Level::Error, "panic: x")),
+        format!(
+            "{}\n{}\n",
+            line(Level::Warn, "texture missing"),
+            line(Level::Error, "panic: x")
+        ),
         "tab body == copy-all == file line format"
     );
     let (err, warn) = log.counts();
@@ -62,8 +70,14 @@ fn tab_label_flags_nonzero_counts() {
 #[test]
 fn diagnostics_states_route_through_the_esc_overlay() {
     // Esc overlay opens Diagnostics; Esc closes it back to the overlay.
-    assert_eq!(open_diagnostics(UiState::SimEsc), (UiState::SimDiagnostics, UiState::SimEsc));
-    assert_eq!(press_escape(UiState::SimDiagnostics), (UiState::SimEsc, false));
+    assert_eq!(
+        open_diagnostics(UiState::SimEsc),
+        (UiState::SimDiagnostics, UiState::SimEsc)
+    );
+    assert_eq!(
+        press_escape(UiState::SimDiagnostics),
+        (UiState::SimEsc, false)
+    );
     assert!(UiState::SimDiagnostics.in_sim());
     // Tab strip order keeps Diagnostics last.
     assert_eq!(Tab::Diagnostics, app::menu::next_tab(Tab::Modules));
@@ -73,10 +87,29 @@ fn diagnostics_states_route_through_the_esc_overlay() {
 fn now_utc_is_calendar_correct() {
     fn utc(y: u64, m: u32, d: u32, hh: u64, mm: u64, ss: u64) -> u64 {
         let days = (1970..y)
-            .map(|yy| if (yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0 { 366 } else { 365 })
+            .map(|yy| {
+                if (yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0 {
+                    366
+                } else {
+                    365
+                }
+            })
             .sum::<u64>();
         let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-        let mdays = [31u64, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let mdays = [
+            31u64,
+            if leap { 29 } else { 28 },
+            31,
+            30,
+            31,
+            30,
+            31,
+            31,
+            30,
+            31,
+            30,
+            31,
+        ];
         let doy: u64 = mdays[..(m - 1) as usize].iter().sum();
         (days + doy + (d as u64 - 1)) * 86400 + hh * 3600 + mm * 60 + ss
     }
@@ -84,7 +117,10 @@ fn now_utc_is_calendar_correct() {
     // 2023-11-14 22:13:20 UTC (independent constant, cross-checked)
     assert_eq!(applog::now_utc(1_700_000_000), "11-14 22:13:20");
     // leap day 2024-02-29 12:00:00 UTC
-    assert_eq!(applog::now_utc(utc(2024, 2, 29, 12, 0, 0)), "02-29 12:00:00");
+    assert_eq!(
+        applog::now_utc(utc(2024, 2, 29, 12, 0, 0)),
+        "02-29 12:00:00"
+    );
     // day/month boundary: 2024-03-01 00:00:00 UTC
     assert_eq!(applog::now_utc(utc(2024, 3, 1, 0, 0, 0)), "03-01 00:00:00");
 }
@@ -105,7 +141,10 @@ fn panic_hook_captures_a_real_panic() {
     let r = std::panic::catch_unwind(|| panic!("hook-boom-42"));
     assert!(r.is_err());
     let text = applog::text();
-    assert!(text.contains("panic: hook-boom-42"), "hook entry missing: {text}");
+    assert!(
+        text.contains("panic: hook-boom-42"),
+        "hook entry missing: {text}"
+    );
     assert!(text.contains("diagnostics.rs"), "location recorded: {text}");
 }
 
@@ -128,14 +167,20 @@ fn file_log_rotates_and_appends_under_the_config_dir() {
     let log = cfg.join("orbiter-app.log");
     std::fs::write(&log, vec![b'x'; applog::MAX_LOG_BYTES as usize + 1]).unwrap();
     applog::init_file_log();
-    assert!(cfg.join("orbiter-app.log.1").exists(), ">1 MiB log rotated to .1");
+    assert!(
+        cfg.join("orbiter-app.log.1").exists(),
+        ">1 MiB log rotated to .1"
+    );
     assert!(log.exists(), "fresh log opened");
 
     applog::error("file-log-marker-9");
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(text.contains("orbiter-app v"), "boot header: {text}");
     assert!(text.contains("exe:"), "exe path in header: {text}");
-    assert!(text.contains("ERROR file-log-marker-9"), "flushed per line: {text}");
+    assert!(
+        text.contains("ERROR file-log-marker-9"),
+        "flushed per line: {text}"
+    );
     drop(std::fs::remove_file(cfg.join("orbiter-app.log.1")));
     let _ = std::fs::remove_dir_all(&dir);
 }

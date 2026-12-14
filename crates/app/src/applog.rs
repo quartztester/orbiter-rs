@@ -67,7 +67,9 @@ pub struct AppLog {
 
 impl AppLog {
     pub const fn new() -> Self {
-        Self { entries: VecDeque::new() }
+        Self {
+            entries: VecDeque::new(),
+        }
     }
 
     pub fn push(&mut self, level: Level, time: String, msg: String) {
@@ -205,7 +207,10 @@ pub fn log_dir() -> Option<PathBuf> {
 
 /// Rotate `path` to `<path>.1` when it exceeds [`MAX_LOG_BYTES`].
 pub fn rotate_if_big(path: &std::path::Path) {
-    if fs::metadata(path).map(|m| m.len() > MAX_LOG_BYTES).unwrap_or(false) {
+    if fs::metadata(path)
+        .map(|m| m.len() > MAX_LOG_BYTES)
+        .unwrap_or(false)
+    {
         let rot = path.with_file_name(format!("{LOG_FILE}.1"));
         let _ = fs::remove_file(&rot);
         let _ = fs::rename(path, rot);
