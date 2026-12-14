@@ -154,6 +154,8 @@ fn issue27_iss_hull_true_scale_at_90m_chase_cam() {
         "issue#27 chase-cam deltas: hull_px(A vs empty)={hull_px_a}, \
                hull_px(B vs empty)={hull_px_b}, delta(A vs B)={delta_ab}"
     );
+    // shots/ is gitignored — CI checkouts lack it.
+    std::fs::create_dir_all(repo_root().join("shots")).expect("mkdir shots");
     for (name, img) in [("a", &img_a), ("b", &img_b)] {
         renderer::save_png(
             &repo_root().join(format!("shots/issue27_iss_closeup_{name}.png")),
