@@ -30,6 +30,7 @@
 //! readable at any phase — this is a locator render, not a photograph.
 
 use crate::bodies::{RenderView, SolarSystemScene};
+use crate::camera::look_at;
 use crate::texture::{load_rgba, texture_name_for, RgbaImage, TextureSet};
 use crate::{DrawItem, GpuMesh, ModelTransform, Renderer};
 use obcore::{Mat3, Mjd, Vec3};
@@ -832,7 +833,28 @@ pub fn scenario_items<'a>(
     let focus = physics::bridge::focus_body(scenario);
     let focus = focus.as_deref();
     let states = physics::bridge::initial_states_with(scenario, eph, mjd);
+    // ORBITER_DEBUG_DRAW=1: one line per vessel per frame — state present,
+    // mesh parts, model-matrix translation, bounding sphere in view space
+    // (render units), frustum verdict. Debug infrastructure, not a hot path.
+    let dbg = std::env::var("ORBITER_DEBUG_DRAW").is_ok();
+    // ORBITER_DEBUG_DRAW=2 additionally forces vessels emissive (lit=false):
+    // isolates shading/normal faults from geometry/depth faults.
+    let dbg_lit_off =
+        std::env::var("ORBITER_DEBUG_DRAW").map(|v| v == "2").unwrap_or(false);
     let mut items = scene.view_items(eph, mjd, view, height_px);
+    if dbg {
+        eprintln!(
+            "[draw] frame items={} states={} vessels={} eye={:?} target={:?} scale={:.3e} near={} far={}",
+            items.len(),
+            states.len(),
+            scenario.vessels.len(),
+            view.eye,
+            view.target,
+            view.scale,
+            view.near,
+            view.far
+        );
+    }
     for (name, st) in &states {
         let Some(v) = scenario.vessels.iter().find(|x| &x.name == name) else {
             continue;
@@ -870,6 +892,37 @@ pub fn scenario_items<'a>(
             ),
             None => 1.0,
         };
+        if dbg {
+            // eye/target are metres; render-space like every translation.
+            let s = view.scale;
+            let (vr, vt) = look_at(view.eye * s, view.target * s, view.up);
+            let tr = pos * view.scale;
+            let c = vr * tr + vt; // bounding-sphere centre, view-space render units
+            let depth = -c.z;
+            let rv = radius * metre_scale * view.scale;
+            let f = 1.0 / (f64::from(view.fov_y) / 2.0).tan();
+            let culled = depth - rv >= view.far as f64 || depth + rv <= view.near as f64 as f64;
+            eprintln!(
+                "[draw] {name} class={class:?} base={base} pos={:?} model={} parts={} radius={:.1}m metre_scale={:.3} tr={:?} view_c=({:.3},{:.3},{:.3}) depth={:.4} r_view={:.4} ndc_y={:.3} culled={} groups={:?}",
+                pos,
+                models.model(class).is_some(),
+                parts.len(),
+                radius,
+                metre_scale,
+                tr,
+                c.x,
+                c.y,
+                c.z,
+                depth,
+                rv,
+                c.y * f / depth.max(1e-9),
+                culled,
+                parts
+                    .iter()
+                    .map(|(m, _, _)| (m.vertex_count, m.group_ranges.len()))
+                    .collect::<Vec<_>>(),
+            );
+        }
         for (mesh, albedo, textures) in parts {
             items.push(DrawItem {
                 mesh,
@@ -877,7 +930,7 @@ pub fn scenario_items<'a>(
                 albedo,
                 textures,
                 light_dir: light,
-                lit: true,
+                lit: !dbg_lit_off,
                 light_override: true,
                 transparent: false,
             });

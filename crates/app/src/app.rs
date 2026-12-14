@@ -2690,6 +2690,11 @@ impl App {
                     s.primary.radius,
                 )
             });
+            // Camera target from the SAME state source `scenario_items`
+            // draws from (bridge re-derivation per frame). Do NOT feed the
+            // live sim state here: `scenario_items` ignores `VesselSim`
+            // states, so a live-fed camera aims kilometres off the drawn
+            // vessel (J2/drag vs unperturbed Kepler divergence).
             let target_pos = camera::resolve_target_pos(
                 &scene.eph,
                 &scene.mjd,
@@ -2706,6 +2711,16 @@ impl App {
                 scene.chase = None;
                 scene.camera.render_view(target_pos)
             };
+            if std::env::var("ORBITER_DEBUG_DRAW").is_ok() {
+                eprintln!(
+                    "[cam] view eye={:?} target={:?} up={:?} scale={:?} dt={:.2}",
+                    view.eye,
+                    view.target,
+                    view.up,
+                    view.scale,
+                    dt,
+                );
+            }
             items = renderer::scenario_items(
                 &scene.scene,
                 &scene.models,
@@ -2714,7 +2729,9 @@ impl App {
                 &scene.scenario,
                 &view,
                 h.max(1),
-                Some(30.0),
+                // No locator floor: draw vessels at true size (a distant
+                // ship is sub-pixel until the camera gets closer).
+                None,
             );
             // T42: KSC launch complex — Earth-anchored points, always valid
             // to draw (they ride the planet like landed vessels do).
@@ -3639,17 +3656,7 @@ fn pilot_view(
     let rot = obcore::Mat3::rotation_x(obliq) * renderer::vessel_attitude(v);
     let want = camera::chase_view(target_pos, &rot, scene.chase_dist);
     let k = camera::settle_k(dt, camera::CHASE_TAU);
-    let (eye, target) = match &mut scene.chase {
-        Some((n, e, t)) if *n == name => {
-            *e = camera::lerp_pos(*e, want.eye, k);
-            *t = camera::lerp_pos(*t, want.target, k);
-            (*e, *t)
-        }
-        slot => {
-            *slot = Some((name, want.eye, want.target));
-            (want.eye, want.target)
-        }
-    };
+    let (eye, target) = camera::chase_settle(&mut scene.chase, &name, &want, k);
     let d = (eye - target).norm().max(1.0);
     Some(renderer::RenderView {
         eye,
@@ -3713,8 +3720,14 @@ pub fn shot(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         &scenario,
         &view,
         args.height,
-        Some(30.0),
+        None,
     );
+    if std::env::var("ORBITER_DEBUG_DRAW").is_ok() {
+        eprintln!(
+            "[shotview] eye={:?} target={:?} up={:?} scale={:.6e} near={} far={} fov={}",
+            view.eye, view.target, view.up, view.scale, view.near, view.far, view.fov_y
+        );
+    }
     let placed = renderer::ksc_scenery(&eph, &mjd);
     items.extend(renderer::scenery_items(&scenery, &placed, &view));
     renderer::apply_view(&mut renderer, &view);

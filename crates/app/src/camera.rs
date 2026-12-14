@@ -289,6 +289,32 @@ pub fn lerp_pos(a: Vec3, b: Vec3, k: f64) -> Vec3 {
     a * (1.0 - k) + b * k
 }
 
+/// One chase-camera tick: the ANCHOR sticks exactly to the wanted target
+/// (a lagged anchor cannot track a target moving at surface-rotation or
+/// orbital speed — it parks kilometres off-axis and films empty sky),
+/// while the eye OFFSET settles toward `want_eye - want_target` so
+/// user-driven zoom/rotate stays smooth. `slot` is `(name, eye, target)`;
+/// a name change snaps both. Returns the applied `(eye, target)`.
+pub fn chase_settle(
+    slot: &mut Option<(String, Vec3, Vec3)>,
+    name: &str,
+    want: &RenderView,
+    k: f64,
+) -> (Vec3, Vec3) {
+    match slot {
+        Some((n, e, t)) if *n == name => {
+            let off_prev = *e - *t;
+            *t = want.target;
+            *e = want.target + lerp_pos(off_prev, want.eye - want.target, k);
+            (*e, *t)
+        }
+        s => {
+            *s = Some((name.to_string(), want.eye, want.target));
+            (want.eye, want.target)
+        }
+    }
+}
+
 /// Desired chase view for a vessel at `pos` (metres, render frame) with
 /// world attitude `rot` (the SAME `Mat3` `scenario_items` draws the mesh
 /// with: Rx(obliq) * vessel_attitude). Orbiter nose axis is body +Z, up +Y,
@@ -396,4 +422,69 @@ pub fn live_target_pos(
         }
     }
     resolve_target_pos(eph, mjd, scenario, target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rv(eye: Vec3, target: Vec3) -> RenderView {
+        RenderView {
+            eye,
+            target,
+            up: Vec3::Y,
+            scale: 1.0 / (eye - target).norm().max(1.0),
+            near: CHASE_NEAR,
+            far: CHASE_FAR,
+            fov_y: 0.7,
+            sky: true,
+            min_dot_px: Some(2.0),
+        }
+    }
+
+    /// Invisible-vessel regression: a chase anchor that lerps toward a
+    /// moving target reaches a steady-state LAG of v*dt*(1-k)/k — kilometres
+    /// off-axis at orbital speed — so the focus vessel draws outside the
+    /// frustum and no mesh pixel ever lands on screen. The anchor must stick
+    /// to the target EXACTLY, at any target speed and any (low) settle k.
+    #[test]
+    fn chase_anchor_zero_lag_on_moving_vessel() {
+        let mut slot: Option<(String, Vec3, Vec3)> = None;
+        let k = settle_k(1.0 / 12.0, CHASE_TAU); // 12 fps, slow settle
+        let v = Vec3::new(3000.0, 7000.0, 100.0); // orbital speed, m/frame
+        let mut pos = Vec3::new(-8.7e8, 3.9e8, 1.6e4);
+        for _ in 0..600 {
+            pos = pos + v;
+            let off = Vec3::new(0.0, 37.5, -150.0); // chase eye offset
+            let want = rv(pos + off, pos);
+            let (eye, target) = chase_settle(&mut slot, "DG1", &want, k);
+            assert!(
+                (target - pos).norm() < 1e-6,
+                "anchor lagged the vessel by {} m",
+                (target - pos).norm()
+            );
+            // Focus vessel dead-centre: the target is along the eye axis,
+            // so its view-space centre is (0, 0, -1) — depth inside
+            // (near, far), i.e. the drawitem is NOT frustum-culled and has
+            // a strictly positive screen-space radius at unit distance.
+            let fwd = (target - eye).normalized();
+            let to_ship = (pos - eye).normalized();
+            assert!(fwd.dot(to_ship) > 1.0 - 1e-9, "ship off the view axis");
+            let depth = (pos - eye).norm() * (1.0 / (eye - target).norm().max(1.0));
+            assert!(
+                f64::from(CHASE_NEAR) < depth && depth < f64::from(CHASE_FAR),
+                "depth {depth} outside near/far"
+            );
+        }
+        // Eye offset still settles (zoom smoothing kept): after a big zoom
+        // step the applied offset must be strictly between old and wanted.
+        let want_far = rv(pos + Vec3::new(0.0, 75.0, -300.0), pos);
+        let (e2, t2) = chase_settle(&mut slot, "DG1", &want_far, 0.25);
+        let off2 = (e2 - t2).norm();
+        assert!(154.0 < off2 && off2 < 309.0, "offset settle lost: {off2}");
+        // Vessel switch snaps (no lerp across different ships).
+        let other = rv(Vec3::new(10.0, 0.0, -10.0), Vec3::ZERO);
+        let (e3, t3) = chase_settle(&mut slot, "OV-2", &other, 0.01);
+        assert_eq!((e3, t3), (other.eye, other.target));
+    }
 }

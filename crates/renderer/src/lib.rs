@@ -320,6 +320,36 @@ impl Renderer {
         &self.adapter_name
     }
 
+    /// Vertex count of an uploaded mesh (debug/telemetry; 0 = empty mesh).
+    pub fn mesh_vertex_count(mesh: &GpuMesh) -> u32 {
+        mesh.vertex_count
+    }
+
+    /// Current camera state (debug tooling; see `set_camera_full`).
+    pub fn view_eye(&self) -> Vec3 {
+        self.eye
+    }
+    /// Current camera state (debug tooling; see `set_camera_full`).
+    pub fn view_target(&self) -> Vec3 {
+        self.target
+    }
+    /// Current camera state (debug tooling; see `set_camera_full`).
+    pub fn view_up(&self) -> Vec3 {
+        self.up
+    }
+    /// Current camera state (debug tooling; see `set_camera_full`).
+    pub fn view_near(&self) -> f32 {
+        self.near
+    }
+    /// Current camera state (debug tooling; see `set_camera_full`).
+    pub fn view_far(&self) -> f32 {
+        self.far
+    }
+    /// Current camera state (debug tooling; see `set_camera_full`).
+    pub fn view_fov(&self) -> f32 {
+        self.fov_y
+    }
+
     /// Move the camera; it always looks at the origin with up = +Y.
     pub fn set_camera(&mut self, eye: Vec3) {
         self.eye = eye;
@@ -512,6 +542,20 @@ impl Renderer {
     /// the same view rotation as the folded normals (dot products are
     /// rotation-invariant, so shading is unchanged modulo f32 rounding).
     pub(crate) fn write_frame_uniform(&mut self) {
+        if std::env::var("ORBITER_DEBUG_ITEMS").is_ok() {
+            eprintln!(
+                "[frame] eye={:?} target={:?} up={:?} near={} far={} fov={} {}x{} adapter={}",
+                self.eye,
+                self.target,
+                self.up,
+                self.near,
+                self.far,
+                self.fov_y,
+                self.width,
+                self.height,
+                &self.adapter_name
+            );
+        }
         let (rot, _t) = camera::look_at(self.eye, self.target, self.up);
         let proj = perspective(
             self.fov_y,
@@ -605,6 +649,27 @@ impl Renderer {
             view_rot * item.transform.rotation * s,
             view_rot * item.transform.translation + view_t,
         );
+        // ORBITER_DEBUG_DRAW=1: close-range meshes (a per-metre render scale
+        // — vessel hulls in chase views) dump the exact f32 matrix the GPU
+        // receives, per group-draw. Planet/sky scales are orders of magnitude
+        // larger, so the gate picks hulls only. Debug infrastructure.
+        if item.transform.scale < 0.05 && std::env::var("ORBITER_DEBUG_DRAW").is_ok() {
+            let t = model.r;
+            eprintln!(
+                "[gpu] model t=({:.4},{:.4},{:.4}) rownorm=({:.4},{:.4},{:.4}) albedo={:?} groups={:?} lit={} lo={} vcount={}",
+                t[0][3],
+                t[1][3],
+                t[2][3],
+                (t[0][0] * t[0][0] + t[0][1] * t[0][1] + t[0][2] * t[0][2]).sqrt(),
+                (t[1][0] * t[1][0] + t[1][1] * t[1][1] + t[1][2] * t[1][2]).sqrt(),
+                (t[2][0] * t[2][0] + t[2][1] * t[2][1] + t[2][2] * t[2][2]).sqrt(),
+                item.albedo,
+                mesh.group_ranges,
+                item.lit,
+                item.light_override,
+                mesh.vertex_count
+            );
+        }
         model.write_cols(&mut m);
         m.extend_from_slice(&item.albedo);
         let ld = if item.light_override {
