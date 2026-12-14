@@ -145,7 +145,7 @@ const BUILD_BROKER_AND_CLASS: &str = "set -e; cd /w; \
      lld-link /MACHINE:X86 /DLL /NOENTRY /SAFESEH:NO cp.o cpt.o cpc.o \
          /EXPORT:class_entry /EXPORT:vessel_entry /EXPORT:mfd_slot_entry \
          /EXPORT:mfd_entry /EXPORT:rev_entry /EXPORT:rev_msgproc_x \
-         /EXPORT:rev_cb2_x /OUT:class_probe.dll Orbiter.exe.lib \
+         /EXPORT:rev_cb2_x /EXPORT:draw_entry /EXPORT:draw_cb_x /OUT:class_probe.dll Orbiter.exe.lib \
          /LIBPATH:/usr/i686-w64-mingw32/lib libkernel32.a libuser32.a \
          libgdi32.a libmsvcrt.a; \
      wineboot --init >/dev/null 2>&1 || true";
@@ -425,5 +425,55 @@ fn pylonmfd_reverse_open_measurement() {
         trace.contains("BROKER_CALL 65571 "),
         "real Pylon ??0MFD@@ ctor RPC never reached the host (S2 depth):\n{trace}"
     );
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+// ---- issue #34 slice B: S3 draw-capture mechanism (reverse thiscall) ----
+
+#[test]
+fn s3_reverse_draw_capture() {
+    let Some(()) = docker_probe_ready() else {
+        return;
+    };
+    let work = std::env::temp_dir().join(format!("orbiter_s3_{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let log = work.join("broker_calls.log");
+    let out_bmp = work.join("mfd_capture.bmp");
+    let _ = std::fs::remove_file(&out_bmp);
+    let out_str = out_bmp.display().to_string();
+    let (mut broker, port) = spawn_broker(
+        &log,
+        &[
+            ("BROKER_MFDOPEN", "1"),
+            ("ORBITER_BROKER_OUT", out_str.as_str()),
+        ],
+    );
+    // OWN fixture painter over the identical reverse channel (the real
+    // Pylon Update(HDC) shares this transport; label: mechanism proof).
+    let out = wine_call(&work, port, None, "draw_entry");
+    let _ = broker.kill();
+    let trace = std::fs::read_to_string(&log).unwrap_or_default();
+    eprintln!("S3_OUT:\n{out}");
+    eprintln!("S3_TRACE:\n{trace}");
+    assert!(
+        out.contains("CALL_OK draw_entry ret=7"),
+        "S3 fixture died or painted <500 non-black px:\n{out}"
+    );
+    // the host must have REVERSE-thiscalled the callback...
+    assert!(
+        trace.contains("BROKER_DRAW -> addr="),
+        "host never reverse-thiscalled the draw callback:\n{trace}"
+    );
+    // ...and written the uploaded surface as a BMP
+    let bytes = std::fs::read(&out_bmp).expect("ORBITER_BROKER_OUT BMP missing");
+    assert_eq!(&bytes[0..2], b"BM", "not a BMP:\n{out}");
+    let px = &bytes[54..];
+    assert!(px.len() >= 464 * 272 * 4, "short surface: {}", px.len());
+    let nonblack = px
+        .chunks_exact(4)
+        .filter(|p| p[0] | p[1] | p[2] != 0)
+        .count();
+    eprintln!("S3 host-side nonblack={nonblack}");
+    assert!(nonblack > 500, "captured BMP is ~black: {nonblack} px");
     let _ = std::fs::remove_dir_all(&work);
 }

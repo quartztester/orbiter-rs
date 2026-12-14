@@ -192,8 +192,8 @@ reply tagged 0xC0DE), 4 = memory WRITE (HeapAlloc, EAX=new wine pointer).
 | S1 read/write ops | GREEN | openspec HeapAlloc'd wine-side (reply ptr), obj vtable + 8 slots read back |
 | S2 MFD2 base ctor (fixture) | GREEN | ctor filled +4 mx/+8 my/+C W/+10 H/+14 vessel/+18 pV per include/Orbitersdk.h:550-559 with w=464 h=272 pv=1 (`REVPROBE ... w=464 h=272 W=464 H=272 pv=1`) |
 | S2 tagged handles | GREEN | MFD2* = this \| 0x80000000 (`BROKER_REV MFD2 created obj=0x10003020 handle=0x90003020`); VESSEL handles stay untagged |
-| S2 real Pylon open | MEASURED | host write-op MFDMODEOPENSPEC{464,272,spec} + reverse `PylonMFD::MsgProc(4,7,openspec,1)` (msgproc @spec+12 from the live spec dump, layout include2024/OrbiterAPI.h:1600-1606): the REAL `??0MFD@@` ctor RPC arrives (`BROKER_CALL 65571 len=20`) — first divergence moved from `+0x7027` (old bogus action-4 call, before ANY ctor RPC) to fastfail `0xc0000409` at `pylonmfd+0x5a1a` AFTER the ctor RPC; the ctor frame carried `w=0 h=0 vessel=0` and `this`=stack addr, i.e. the version-gated PylonMFD2010 branch (oapiGetOrbiterVersion 20168 < 160828, pylonmfd.cpp:46) hands the stub a frame our `[this,retn,w,h,pv]` reading does not match. `clbkDraw`/`Update` NOT reached. |
-| S3 draw capture | not attempted | gated on a live Pylon MFD object (S2 divergence above) |
+| S2 real Pylon open | GREEN (slice-B) | ctor-frame plumbing fixed (see pitfall below): `MFD-ctor this=0x14c11f0 w=464 h=272 vessel=1`, fastfail GONE; the real PylonMFD2010 body then RPCs `oapiGetFocusObject`/`oapiGetVesselInterface` (nested, from inside the answered OPENEDEX) and `MsgProc` RETURNS the live object (`BROKER_REV <- eax=0x14c11f0`); read-op confirms obj+0 vtable = `pylonmfd+0x6708` (PylonMFD2010 vftable, 8 slots read back). |
+| S3 draw capture | GREEN (fixture painter) | fixture makes a 464x272 32bpp top-down DIB (dims = broker MFD_DEFAULT_W/H; headers carry no literal — MFD2 ctor takes w,h verbatim, include/Orbitersdk.h:550-559, include2024/MFDAPI.h:296); host REVERSE-thiscalls the draw callback (ECX=this, arg=hdc) via `rev_dispatch`, client uploads the surface in 1KB chunks (sid 'DATA'), host writes a top-down BMP to `ORBITER_BROKER_OUT`: `DRAWPROBE painted nonblack=79152 upload=ok`, BMP magic `BM`, host-side recount 79152 > 500. Mechanism proof with the OWN fixture painter; the live Pylon object from S2 sits on the identical channel (Update(HDC) slot dispatch = next step). |
 
 New measured pitfalls (each cost a cycle):
 * a gas `jmp "<ctor mangled name>"` fixture thunk reaches the
@@ -209,6 +209,20 @@ New measured pitfalls (each cost a cycle):
 * fixture `WriteFile` + thiscall gcc: use `__attribute__((thiscall))` typedefs;
   `testb $1b` is NOT immediate 1 in gas ($1b = address of local label 1).
 
-Open question left measured-but-unsolved: why the 2010-branch ctor site
-pushes args (or not) differently — the stub log shows zeros; next step is
-disassembling `??0PylonMFD2010@@QAE@KKPAVVESSEL@@@Z` inside the binary.
+Slice-B disasm findings (do not re-derive):
+* the `??0MFD@@` class-thunk passed its C args SWAPPED (`push eax; push esp`
+  for C `(obj, frame)`): obj=stack addr -> the base-field writes smashed
+  PylonMFD2010's SEH/GS frame -> `__report_gsfailure` fastfail 0xc0000409 at
+  `+0x5a1a`, and frame=this made the ctor RPC log `w=0 h=0 vessel=0`. Real
+  call-site shape (0x10004a79/0x10004b79): push 3 dwords, ECX=this, callee
+  `ret $0xc` — the wrapper frame is esp@entry `[retn, w, h, openspec]`.
+* `bk_call` framed request lengths as ONE byte (`hdr[4]=(unsigned char)
+  (nslots*4)`): any request >255 bytes desynced the stream (observed as the
+  first 1KB upload chunk arriving as `len=8`). Full LE u32 now.
+* PylonMFD2010's PylonMFD ctor body thiscalls `AttachmentCount(bool)`/
+  `GetAttachmentHandle(bool,uint)` when `oapiGetVesselInterface(handle)`
+  answers non-NULL; the generic defer stub's plain `ret` would leak 4/8
+  caller bytes — both are tier-D class members now (`ret $4`/`ret $8`).
+* mfd_entry's manual action-4 poke is vestigial under BROKER_MFDOPEN (it
+  picks the spec+0 NAME STRING as "clbk" -> the legacy +0x7027 fault); the
+  reverse-open flow owns object creation.

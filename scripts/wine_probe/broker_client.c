@@ -230,8 +230,10 @@ unsigned int bk_call(unsigned int ordinal, unsigned int nslots,
     hdr[1] = (unsigned char)(ordinal >> 8);
     hdr[2] = (unsigned char)(ordinal >> 16);
     hdr[3] = (unsigned char)(ordinal >> 24);
-    hdr[4] = (unsigned char)(nslots * 4);
-    hdr[5] = hdr[6] = hdr[7] = 0;
+    hdr[4] = (unsigned char)(nslots * 4);         /* slice-B: full LE u32 */
+    hdr[5] = (unsigned char)(nslots * 4 >> 8);
+    hdr[6] = (unsigned char)(nslots * 4 >> 16);
+    hdr[7] = (unsigned char)(nslots * 4 >> 24);
     if (!wr_exact(hdr, 8)) { drop(); return BROKER_DEFER_MAGIC; }
     for (i = 0; i < nslots; i++) {
         unsigned char w[4];
@@ -385,4 +387,23 @@ unsigned int bk_spec_call(unsigned int sid, unsigned int spec,
         mode = g_reply[0] | (g_reply[1] << 8) | (g_reply[2] << 16) |
                ((unsigned)g_reply[3] << 24);
     return mode;
+}
+
+/* ---- tier-E S3 (issue #34 slice B): draw-capture bulk byte upload.
+ * Chunked through bk_call: sid | payload [offset, len, bytes...]. */
+unsigned int bk_draw_upload(unsigned int sid, unsigned int offset,
+                            const unsigned char *data, unsigned int len)
+{
+    static unsigned char chunk[1024 + 8];
+    unsigned int i, n;
+    for (i = 0; i < len; i += 1024) {
+        n = len - i < 1024 ? len - i : 1024;
+        ((unsigned int *)chunk)[0] = offset + i;
+        ((unsigned int *)chunk)[1] = n;
+        memcpy(chunk + 8, data + i, n);
+        if (bk_call(sid, (n + 8) / 4 + ((n % 4) ? 1 : 0),
+                    (unsigned int *)chunk) == 0xDEFE17u)
+            return 0;
+    }
+    return 1;
 }

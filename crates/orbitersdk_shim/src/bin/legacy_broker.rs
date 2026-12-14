@@ -177,6 +177,10 @@ const CLS_GET_CLASS_NAME: u32 = 268 | CLASS_SID_BIT;
 const CLS_MFD2_VTBL: u32 = 113 | CLASS_SID_BIT;
 /// ??0MFD@@ ctor (ord 35): payload [this]; vtable install logged host-side.
 const CLS_MFD_CTOR: u32 = 35 | CLASS_SID_BIT;
+/// VESSEL attachment scan (issue #34 slice B, disasm pylonmfd+0x4335):
+/// AttachmentCount(bool) ord 149, GetAttachmentHandle(bool,uint) ord 244.
+const CLS_ATT_COUNT: u32 = 149 | CLASS_SID_BIT;
+const CLS_ATT_HANDLE: u32 = 244 | CLASS_SID_BIT;
 /// oapiRegisterMFDMode (ord 1066) spec capture: payload [spec, raw bytes].
 const CLS_MFD_SPEC: u32 = 1066 | CLASS_SID_BIT;
 
@@ -448,6 +452,107 @@ fn mfd_open(
     }
 }
 
+// ---- S3 draw capture (issue #34 slice B) ----
+// sid 0x44524157 'DRAW': [addr, this, hdc, w, h] -> host REVERSE-thiscalls
+// addr: this(hdc) inside the wine process; sid 0x44415441 'DATA':
+// [offset, len, bytes...] -> append BGRA top-down rows, write a top-down
+// 32bpp BMP at ORBITER_BROKER_OUT when the full w*h*4 surface has landed.
+const CLS_DRAW_REQ: u32 = 0x4452_4157;
+const CLS_DRAW_DATA: u32 = 0x4441_5441;
+
+fn draw_state() -> &'static std::sync::Mutex<(u32, u32, u32, u32, Vec<u8>)> {
+    use std::sync::OnceLock;
+    static D: OnceLock<std::sync::Mutex<(u32, u32, u32, u32, Vec<u8>)>> = OnceLock::new();
+    // (w, h, total, got, pixels)
+    D.get_or_init(|| std::sync::Mutex::new((0, 0, 0, 0, Vec::new())))
+}
+
+fn draw_request(
+    payload: &[u8],
+    stream: &mut TcpStream,
+    start: &Mutex<Instant>,
+    log: &Mutex<Option<std::fs::File>>,
+) -> Vec<u8> {
+    // payload = [callback addr, this (ECX), hdc, w, h]
+    let (addr, ecx, hdc, w, h) = (
+        word(payload, 0),
+        word(payload, 1),
+        word(payload, 2),
+        word(payload, 3),
+        word(payload, 4),
+    );
+    if std::env::var("ORBITER_BROKER_OUT").is_err() {
+        log_class("BROKER_DRAW skip: ORBITER_BROKER_OUT unset");
+        return 0u32.to_le_bytes().to_vec();
+    }
+    {
+        let mut st = draw_state().lock().unwrap();
+        *st = (w, h, w * h * 4, 0, Vec::new());
+    }
+    // REVERSE thiscall: ECX=this, one stack arg (hdc); callee pops it.
+    match reverse_call(stream, start, log, addr, 1, ecx, &[hdc]) {
+        Some(r) => {
+            log_class(&format!(
+                "BROKER_DRAW -> addr={addr:#x} this={ecx:#x} hdc={hdc:#x} {w}x{h} eax={:#x}",
+                r[0]
+            ));
+            1u32.to_le_bytes().to_vec()
+        }
+        None => {
+            log_class("BROKER_DRAW die: reverse draw call lost the socket");
+            0u32.to_le_bytes().to_vec()
+        }
+    }
+}
+
+fn draw_data(payload: &[u8]) -> Vec<u8> {
+    let off = word(payload, 0) as usize;
+    let len = word(payload, 1) as usize;
+    let out = std::env::var("ORBITER_BROKER_OUT").unwrap_or_default();
+    let mut st = draw_state().lock().unwrap();
+    let (w, h, total, got, px) = &mut *st;
+    if len + 8 > payload.len() || *total == 0 {
+        return 0u32.to_le_bytes().to_vec();
+    }
+    let bytes = &payload[8..8 + len];
+    if off + len > *total as usize {
+        return 0u32.to_le_bytes().to_vec();
+    }
+    if px.len() < off + len {
+        px.resize(off + len, 0);
+    }
+    px[off..off + len].copy_from_slice(bytes);
+    *got += len as u32;
+    let done = *got >= *total;
+    let (w, h) = (*w, *h);
+    if done {
+        let img = px.clone();
+        let size = 54 + img.len();
+        let mut f = match std::fs::File::create(&out) {
+            Ok(f) => f,
+            Err(_) => return 0u32.to_le_bytes().to_vec(),
+        };
+        use std::io::Write;
+        let mut hdr = Vec::with_capacity(54);
+        hdr.extend_from_slice(b"BM");
+        hdr.extend_from_slice(&(size as u32).to_le_bytes());
+        hdr.extend_from_slice(&0u32.to_le_bytes());
+        hdr.extend_from_slice(&54u32.to_le_bytes());
+        hdr.extend_from_slice(&40u32.to_le_bytes());
+        hdr.extend_from_slice(&(w as i32).to_le_bytes());
+        hdr.extend_from_slice(&(-(h as i32)).to_le_bytes()); // top-down
+        hdr.extend_from_slice(&1u16.to_le_bytes());
+        hdr.extend_from_slice(&32u16.to_le_bytes());
+        hdr.extend_from_slice(&0u32.to_le_bytes());
+        hdr.extend_from_slice(&(img.len() as u32).to_le_bytes());
+        hdr.extend_from_slice(&[0u8; 16]);
+        let _ = f.write_all(&hdr);
+        let _ = f.write_all(&img);
+        log_class(&format!("BROKER_DRAW wrote {out} ({} bytes)", img.len()));
+    }
+    vec![u8::from(done)]
+}
+
 fn dispatch(
     ordinal: u32,
     payload: &[u8],
@@ -455,6 +560,11 @@ fn dispatch(
     stream: &mut TcpStream,
     log: &Mutex<Option<std::fs::File>>,
 ) -> Vec<u8> {
+    match ordinal {
+        CLS_DRAW_REQ => return draw_request(payload, stream, start, log),
+        CLS_DRAW_DATA => return draw_data(payload),
+        _ => {}
+    }
     if ordinal & CLASS_SID_BIT != 0 {
         // class-ABI ids: log the decoded frame, serve the handle table
         let line = format!("{ordinal:#x}");
@@ -477,6 +587,15 @@ fn dispatch(
                     "BROKER_CLASS {line} MFD2-vtbl slot={} this={:#x}",
                     word(payload, 0),
                     word(payload, 1)
+                ));
+                return Vec::new();
+            }
+            CLS_ATT_COUNT | CLS_ATT_HANDLE => {
+                // PylonMFD2010 attachment scan (disasm pylonmfd+0x4335):
+                // count 0 => the scan loop is skipped, handle never asked.
+                log_class(&format!(
+                    "BROKER_CLASS {line} attach this={:#x}",
+                    word(payload, 0)
                 ));
                 return Vec::new();
             }

@@ -235,3 +235,76 @@ __declspec(dllexport) int rev_entry(void)
             && o[2] == 272 && o[5] == 1 && bk_mfd() == ((unsigned)(size_t)rev_obj | 0x80000000u))
         ? 7 : 1;
 }
+
+/* ---- issue #34 slice-B S3: draw-capture mechanism ----
+ * draw_entry: make a 464x272 32bpp top-down DIB section (CreateDIBSection,
+ * dims = broker MFD_DEFAULT_W/H, the same dims the OPENEDEX spec carries),
+ * hand its HDC + this draw callback to the HOST, which REVERSE-thiscalls
+ * draw_cb_x(this, hdc) through the rev channel; then upload the surface
+ * back in 1KB RPC chunks. Host writes the BMP at ORBITER_BROKER_OUT.
+ * The callback is the OWN-FIXTURE painter (honest mechanism proof: proves
+ * reverse-thiscall draw dispatch + pixel roundtrip end to end; Pylon's own
+ * Update(HDC) runs through the identical channel once S2 keeps it alive). */
+extern unsigned bk_draw_request(unsigned addr, unsigned ecxv,
+                                unsigned hdc, unsigned w, unsigned h);
+extern unsigned bk_draw_send(unsigned offset, const unsigned char *d,
+                             unsigned len);
+
+#define DRAW_W 464
+#define DRAW_H 272
+
+__declspec(dllexport) void __attribute__((thiscall)) draw_cb_x(void *self,
+                                                               void *hdc)
+{
+    unsigned i, j;
+    (void)self;
+    for (i = 0; i < 20; i++)
+        for (j = 0; j < 17; j++) {
+            RECT r;
+            HBRUSH br;
+            r.left = (LONG)(i * 24); r.top = (LONG)(j * 16);
+            r.right = r.left + 20;   r.bottom = r.top + 12;
+            br = CreateSolidBrush(RGB((BYTE)(i * 12), (BYTE)(255 - j * 12),
+                                      (BYTE)((i + j) * 7)));
+            FillRect((HDC)hdc, &r, br);
+            DeleteObject(br);
+        }
+}
+
+__declspec(dllexport) int draw_entry(void)
+{
+    BITMAPINFO bi;
+    unsigned *u = (unsigned *)&bi;
+    HDC mem, screen;
+    HBITMAP bmp, old;
+    void *bits = 0;
+    unsigned char *b;
+    unsigned i, need, nonblack = 0;
+
+    for (i = 0; i < 14; i++) u[i] = 0;
+    bi.bmiHeader.biSize = 40;
+    bi.bmiHeader.biWidth = DRAW_W;
+    bi.bmiHeader.biHeight = -DRAW_H;       /* top-down: matches the BMP */
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    screen = CreateCompatibleDC(0);
+    bmp = CreateDIBSection(0, &bi, 0 /*DIB_RGB_COLORS*/, &bits, 0, 0);
+    mem = CreateCompatibleDC(0);
+    old = (HBITMAP)SelectObject(mem, bmp);
+    (void)screen; (void)old;
+    if (!bmp || !bits) { outs("DRAWPROBE dib fail\n"); return 1; }
+    if (!bk_draw_request((unsigned)(size_t)draw_cb_x, 0xC0FFEEu,
+                         (unsigned)(size_t)mem, DRAW_W, DRAW_H)) {
+        outs("DRAWPROBE request died\n");
+        return 1;
+    }
+    need = DRAW_W * DRAW_H * 4;
+    b = (unsigned char *)bits;
+    for (i = 0; i < need; i += 4)
+        if (b[i] || b[i + 1] || b[i + 2]) nonblack++;
+    outs("DRAWPROBE painted nonblack="); putdig(nonblack);
+    outs(" bytes="); putdig(need);
+    if (!bk_draw_send(0, b, need)) { outs(" UPLOAD_DIED\n"); return 1; }
+    outs(" upload=ok\n");
+    return (nonblack > 500) ? 7 : 1;
+}

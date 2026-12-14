@@ -190,6 +190,14 @@ CLASS_MEMBERS = {
     "?GetClassNameA@VESSEL@@QBEPADXZ": ("s", 0, 0),
     "?SetEmptyMass@VESSEL@@QBEXN@Z":   ("v", 2, 8),   # double only; this=ECX
 }
+# issue #34 slice B (disasm-verified): PylonMFD2010's PylonMFD ctor body
+# (pylonmfd+0x42f6..0x4345) thiscalls these two VESSEL members through the
+# IAT. MSVC thiscall callees pop their DECLARED args; the generic defer
+# stub's plain `ret` leaks 4/8 bytes of caller stack (next fastfail once
+# the base-ctor frame is fixed). Model them: AttachmentCount answers 0 so
+# the attachment-scan loop is skipped cleanly, GetAttachmentHandle 0.
+CLASS_MEMBERS["?AttachmentCount@VESSEL@@QBEK_N@Z"]     = ("v", 1, 4)
+CLASS_MEMBERS["?GetAttachmentHandle@VESSEL@@QBEPAX_NK@Z"] = ("v", 2, 8)
 # Imported vtables (??_7..@@6B@) bind by NAME to the vtable ADDRESS: the
 # addon copies the imported value straight into object[0] (measured:
 # PylonMFD 0x10002f59 and 0x10004b7f `mov IAT,%eax; mov %eax,(%esi)`), so
@@ -320,7 +328,14 @@ def main():
             # binary sees). Handle convention: MFD2* = this | 0x80000000
             # tag (VESSEL handles stay untagged); g_last_mfd exposes it.
             emit(name,
-                 "mov %%ecx, %%eax\npush %%eax\npush %%esp\n"
+                 # slice-B fix (disasm-verified, call-site pylonmfd+0x4a79/0x4b79):
+                 # wrapper C signature is (obj, frame) cdecl, so `frame`
+                 # must be the LAST push. The old `push eax; push esp`
+                 # swapped them: obj=stack addr -> the field writes
+                 # smashed PylonMFD2010 SEH frame -> __report_gsfailure
+                 # 0xc0000409 at pylonmfd+0x5a1a, and frame=this made
+                 # w/h/vessel read fresh-heap zeros (the #34 trace).
+                 "mov %%ecx, %%eax\npush %%esp\npush %%eax\n"
                  "call _bk_ctor_%d\nadd $8, %%esp\nret $%d\n" % (ordn, ct["pop"]),
                  (
                  "extern const unsigned {lbl}[];\n"
@@ -329,17 +344,18 @@ def main():
                  "void *bk_ctor_{ordn}(unsigned int obj, unsigned int *frame) {{\n"
                  "    unsigned int *o = (unsigned int *)obj; unsigned h;\n"
                  "    unsigned int p[5];\n"
-                 "    /* frame -> [this, retn, w, h, vessel]: the thunk\n"
-                 "     * pushed [this][esp@entry] before CALL (tier-D rule) */\n"
+                 "    /* frame -> esp@entry = [retn, w, h, vessel]: the\n"
+                 "     * disasm call-site pushes 3 dwords then call *IAT\n"
+                 "     * (callee pops all three -> ret $12 in the thunk) */\n"
                  "    *(const unsigned **)obj = {lbl};\n"
-                 "    o[1] = frame[2]; o[2] = frame[3];   /* mx my = (w, h) */\n"
-                 "    o[3] = frame[2]; o[4] = frame[3];   /* W H aliases    */\n"
-                 "    o[5] = frame[4];                    /* vessel         */\n"
-                 "    o[6] = frame[4];                    /* pV             */\n"
+                 "    o[1] = frame[1]; o[2] = frame[2];   /* mx my = (w, h) */\n"
+                 "    o[3] = frame[1]; o[4] = frame[2];   /* W H aliases    */\n"
+                 "    o[5] = frame[3];                    /* vessel         */\n"
+                 "    o[6] = frame[3];                    /* pV             */\n"
                  "    h = obj | 0x80000000u;              /* MFD2 handle tag */\n"
                  "    g_last_mfd = h;\n"
-                 "    p[0] = obj; p[1] = frame[2]; p[2] = frame[3];\n"
-                 "    p[3] = frame[4]; p[4] = h;\n"
+                 "    p[0] = obj; p[1] = frame[1]; p[2] = frame[2];\n"
+                 "    p[3] = frame[3]; p[4] = h;\n"
                  "    (void)bk_class_call({ordn} | 0x10000, p, 5);\n"
                  "    return (void *)(size_t)obj;\n}}\n"
                  ).format(lbl=ct["label"], ordn=ordn))
@@ -433,11 +449,26 @@ def main():
         "}\n"
         % (343 | 0x10000))
     exports_c.append(
+        "unsigned int bk_draw_request(unsigned int addr, unsigned int ecxv,\n"
+        "                             unsigned int hdc, unsigned int w,\n"
+        "                             unsigned int h) {\n"
+        "    unsigned int p[5];\n"
+        "    p[0] = addr; p[1] = ecxv; p[2] = hdc; p[3] = w; p[4] = h;\n"
+        "    return bk_class_call(0x44524157u, p, 5);  /* 'DRAW' */\n"
+        "}\n")
+    exports_c.append(
+        "unsigned int bk_draw_upload(unsigned int sid, unsigned int offset,\n"
+        "                     const unsigned char *data, unsigned int len);\n"
+        "unsigned int bk_draw_send(unsigned int offset, const unsigned char *d,\n"
+        "                          unsigned int len) {\n"
+        "    return bk_draw_upload(0x44415441u, offset, d, len);  /* 'DATA' */\n"
+        "}\n")
+    exports_c.append(
         "unsigned int bk_ctor_probe(unsigned int obj, unsigned int w,\n"
         "                         unsigned int h, unsigned int pv) {\n"
         "    unsigned int frame[5];\n"
-        "    frame[0] = obj; frame[1] = 0;   /* [this, retn, w, h, pv] */\n"
-        "    frame[2] = w; frame[3] = h; frame[4] = pv;\n"
+        "    frame[0] = 0;  /* esp@entry: [retn, w, h, pv] slice-B */\n"
+        "    frame[1] = w; frame[2] = h; frame[3] = pv; frame[4] = 0;\n"
         "    return (unsigned int)(size_t)bk_ctor_35(obj, frame);\n"
         "}\n")
     with open(os.path.join(out, "broker_exports.c"), "w") as f:
@@ -458,6 +489,8 @@ def main():
     # thunk bound through the implib reaches the thunk but its __imp__ slot
     # is NULL at runtime — only C externs bind reliably, README rule).
     rsp.append('/EXPORT:bk_ctor_probe')
+    rsp.append('/EXPORT:bk_draw_request')
+    rsp.append('/EXPORT:bk_draw_send')
     with open(os.path.join(out, "broker_export.rsp"), "w") as f:
         f.write("\n".join(rsp) + "\n")
     print("BROKERGEN total=%d real=%d name=%d class=%d defer=%d"
