@@ -46,10 +46,12 @@ fn main() {
     // file-gated, so dev checkouts and headless tests keep old behavior.
     #[cfg(windows)]
     let args = match argv.is_empty() {
-        true => match app::paths::exe_dir()
-            .and_then(|b| app::paths::packaged_default_scenario(&b))
+        true => match app::paths::exe_dir().and_then(|b| app::paths::packaged_default_scenario(&b))
         {
-            Some(scn) => app::app::Args { scenario: Some(scn), ..args },
+            Some(scn) => app::app::Args {
+                scenario: Some(scn),
+                ..args
+            },
             None => args,
         },
         false => args,

@@ -13,6 +13,9 @@ fn main() {
     if target == "x86_64-pc-windows-msvc" {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app.manifest");
         println!("cargo:rustc-link-arg-bin=orbiter-app=/MANIFEST:EMBED");
-        println!("cargo:rustc-link-arg-bin=orbiter-app=/MANIFESTINPUT:{}", manifest.display());
+        println!(
+            "cargo:rustc-link-arg-bin=orbiter-app=/MANIFESTINPUT:{}",
+            manifest.display()
+        );
     }
 }

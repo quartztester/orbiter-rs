@@ -23,7 +23,10 @@ pub fn resolve(base: &Path, env_var: &str, fallbacks: &[&str]) -> Option<PathBuf
 
 /// Directory containing the running executable (None if unavailable).
 pub fn exe_dir() -> Option<PathBuf> {
-    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(Path::to_path_buf)
 }
 
 /// Set `ORBITER_ASSETS` / `ORBITER_MESH_ROOT` / `ORBITER_ADDON_DIR` from the
@@ -105,7 +108,10 @@ mod tests {
     #[test]
     fn no_env_and_no_dir_is_none() {
         let base = tmp_base("none");
-        assert_eq!(resolve(&base, "ORBITER_PATHS_TEST_MISSING", &["assets"]), None);
+        assert_eq!(
+            resolve(&base, "ORBITER_PATHS_TEST_MISSING", &["assets"]),
+            None
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

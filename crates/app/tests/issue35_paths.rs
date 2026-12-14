@@ -38,12 +38,24 @@ fn full_zip_layout_resolves_from_base_dir() {
     fs::create_dir_all(base.join("Meshes")).unwrap();
     let checks: [(&str, &Path, &[&str]); 4] = [
         ("ORBITER_ASSETS", &base.join("assets"), &["assets"]),
-        ("ORBITER_MESH_ROOT", &base.join("SSV/Meshes"), &["SSV/Meshes", "Meshes"]),
+        (
+            "ORBITER_MESH_ROOT",
+            &base.join("SSV/Meshes"),
+            &["SSV/Meshes", "Meshes"],
+        ),
         ("ORBITER_ADDON_DIR", &base.join("Addon"), &["Addon"]),
-        ("ORBITER_SCENARIO_DIR", &base.join("Scenarios"), &["Scenarios"]),
+        (
+            "ORBITER_SCENARIO_DIR",
+            &base.join("Scenarios"),
+            &["Scenarios"],
+        ),
     ];
     for (var, want, fallbacks) in checks {
-        assert_eq!(app::paths::resolve(&base, var, fallbacks), Some(want.to_path_buf()), "{var}");
+        assert_eq!(
+            app::paths::resolve(&base, var, fallbacks),
+            Some(want.to_path_buf()),
+            "{var}"
+        );
     }
     let _ = fs::remove_dir_all(&base);
 }
