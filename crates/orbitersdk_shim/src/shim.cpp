@@ -340,20 +340,20 @@ static const DeclMESH *shim_mesh_lookup(const char *fname)
 #endif
 
 #ifdef _WIN32
-/* mingw CRT has no realpath; canonical-path + existence check via Win32. */
-#include <windows.h>
+/* mingw CRT has no realpath; _fullpath + _access cover our use
+   (canonicalize + existence; caller stats for the dir check). */
+#include <stdlib.h>
+#include <io.h>
 static char *realpath(const char *p, char *buf)
 {
     char full[4096];
-    DWORD n = GetFullPathNameA(p, sizeof full, full, NULL);
-    if (!n || n >= sizeof full) return NULL;
-    if (GetFileAttributesA(full) == INVALID_FILE_ATTRIBUTES) return NULL;
-    DWORD len = n;
-    if (len > 3 && full[len - 1] == '\\') len--; /* trim trailing sep */
+    if (!_fullpath(full, p, sizeof full)) return NULL;
+    if (_access(full, 0) != 0) return NULL;
+    size_t len = strlen(full);
+    while (len > 3 && full[len - 1] == '\\') full[--len] = 0;
     char *out = buf ? buf : (char *)malloc(len + 1);
     if (!out) return NULL;
-    memcpy(out, full, len);
-    out[len] = 0;
+    memcpy(out, full, len + 1);
     return out;
 }
 #endif

@@ -173,6 +173,12 @@ python3 - "$ssv" "$root/build/compat-inc" <<'PYEOF'
 import re, sys, os
 ssv, aliasdir = sys.argv[1:3]
 made = 0
+win = os.sep == "\\"
+def alias_path(base, inc):
+    # POSIX: literal 'lua\lua.h' filename (GCC keeps the backslash).
+    # Windows: backslash IS a separator -> real subdir; and GCC's include
+    # lookup resolves "lua\lua.h" through the same split path.
+    return os.path.join(base, *(inc.split("\\"))) if win else os.path.join(base, inc)
 for dirpath, dirs, files in os.walk(ssv):
     rel = os.path.relpath(dirpath, ssv)
     for fn in files:
@@ -181,7 +187,7 @@ for dirpath, dirs, files in os.walk(ssv):
         try: txt = open(p, encoding='utf-8', errors='ignore').read()
         except OSError: continue
         for inc in re.findall(r'#\s*include\s+"([^"\\]*\\[^"]*)"', txt):
-            lit = os.path.join(aliasdir, inc)            # literal 'vc\vc_defs.h' filename
+            lit = alias_path(aliasdir, inc)               # 'vc\vc_defs.h' alias (OS-aware)
             fwd = inc.replace('\\', '/')                   # real relative path
             # target must exist somewhere reachable from an -I root we use:
             # SSV module root or the includer's own module dir
@@ -192,16 +198,19 @@ for dirpath, dirs, files in os.walk(ssv):
             os.makedirs(os.path.dirname(lit), exist_ok=True)
             open(lit, 'w').write(
                 '// generated alias: MSVC backslash include for g++ (scripts/ssv_gen_meshres.sh)\n'
+                '#pragma once\n'
                 f'#include "{fwd}"\n')
             made += 1
 # T73: VAB/VAB_lua.cpp includes "lua\\lua.h" style; the tree bundles no Lua
 # (SSV linked the SDK's 5.4, code is 5.1-API). Forward to our own re-declared
 # shim headers in crates/orbitersdk_shim/include/lua/ (compile-only).
 for name in ("lua.h", "lualib.h", "lauxlib.h"):
-    lit = os.path.join(aliasdir, "lua\\" + name)
+    lit = alias_path(aliasdir, "lua\\" + name)
     if not os.path.exists(lit):
+        os.makedirs(os.path.dirname(lit), exist_ok=True)
         open(lit, "w").write(
             "// generated alias: VAB lua\\ backslash include -> shim lua re-decl\n"
+            "#pragma once\n"
             f'#include "lua/{name}"\n')
         made += 1
 print(f'compat-inc: {made} backslash aliases')
