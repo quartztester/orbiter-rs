@@ -35,7 +35,7 @@ jobs:
     # label so required-check names stay stable. Unpin when 26.04 settles.
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # Toolchain comes from rust-toolchain.toml (pinned channel + rustfmt);
       # runner rustup auto-installs it, no setup action needed.
       - name: Install Mesa lavapipe (CPU Vulkan ICD, ubuntu test leg)
