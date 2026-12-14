@@ -17,15 +17,17 @@ cp "$root/Addon/ext/SSV_Atlantis.dll" "$dist/Addon/ext/SSV_Atlantis.dll"
 # Engine base assets (planet textures the renderer loads via ORBITER_ASSETS).
 cp -r "$root/assets" "$dist/assets"
 
-# SSV runtime data, keeping the upstream sibling layout (Meshes next to Textures).
+# SSV runtime data, keeping the upstream sibling layout (Meshes next to
+# Textures). Upstream ships these at the checkout root, not under Orbitersdk/.
 mkdir -p "$dist/SSV"
-cp -r "$ssv/Meshes"  "$dist/SSV/Meshes"
-cp -r "$ssv/Textures" "$dist/SSV/Textures"
-cp -r "$ssv/Config" "$dist/Config"
-cp -r "$ssv/Scenarios" "$dist/Scenarios"
+cp -r "$ssvup/Meshes"    "$dist/SSV/Meshes"
+cp -r "$ssvup/Textures"  "$dist/SSV/Textures"
+cp -r "$ssvup/Config"    "$dist/Config"
+cp -r "$ssvup/Sound"     "$dist/Sound" 2>/dev/null || true
+cp -r "$ssvup/Scenarios" "$dist/Scenarios"
 # engine's own scenarios ride alongside (merged namespace)
 cp -r "$root/scenarios/." "$dist/Scenarios/" 2>/dev/null || true
-cp -r "$ssv/Missions" "$dist/Missions"
+cp -r "$ssvup/Missions" "$dist/Missions"
 
 # Licenses: SSV is GPL-2; our side AGPL-3. Source-complete = upstream pin +
 # our patches (patches/ssv-*.patch), both referenced in THIRD_PARTY.md.
