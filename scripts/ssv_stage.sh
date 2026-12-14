@@ -24,7 +24,7 @@ flock 9
 # Concurrent callers (cargo test threads) serialize on the flock and then all
 # skip; the tree is only ever wiped here, so sweeps reading it stay consistent.
 marker="$stage/.staged_from"
-want="$ssv|$(sha256sum "$root/patches/ssv-msvc-isms.patch" | cut -d' ' -f1)"
+want="$ssv|$(tr -d '\r' < "$root/patches/ssv-msvc-isms.patch" | sha256sum | cut -d' ' -f1)"
 if [ "$(cat "$marker" 2>/dev/null || true)" = "$want" ] && [ "${SSV_STAGE_FORCE:-0}" != 1 ]; then
     echo "ssv_stage.sh: staged tree fresh ($stage) — skipping restage"
     exit 0
@@ -43,7 +43,15 @@ done
 find "$ssv" -maxdepth 1 \( -name '*.cpp' -o -name '*.h' \) -print0 | \
     xargs -0 -r cp -t "$stage/"
 
-patch -p1 -d "$stage" --fuzz=0 -i "$root/patches/ssv-msvc-isms.patch"
+# Line-ending determinism: upstream commits some targets CRLF, the patch was
+# generated from them, and checkouts smudge differently per platform. LF the
+# patch-target files AND the patch itself, then apply. Raw checkout untouched.
+awk '/^--- |^\+\+\+ /{print $2}' "$root/patches/ssv-msvc-isms.patch" \
+    | cut -d'/' -f2- | sort -u | while read -r f; do
+    [ -n "$f" ] && [ -f "$stage/$f" ] && sed -i 's/\r$//' "$stage/$f"
+done
+tr -d '\r' < "$root/patches/ssv-msvc-isms.patch" > "$stage/.ssv-msvc-isms.lf.patch"
+patch -p1 -d "$stage" --fuzz=0 -i "$stage/.ssv-msvc-isms.lf.patch"
 
 # Probe: patched header must actually win. Decisive because every -I the
 # staged sweep passes lives under $root (this check) — no raw-SSV path can be
