@@ -47,7 +47,11 @@ jobs:
         env:
           SSV_SRC_ROOT: ${{ github.workspace }}/_ssv_up
           SSV_ROOT: ${{ github.workspace }}/_ssv_up/Orbitersdk/Space Shuttle Vessel
-        run: bash scripts/build_ssv_addon.sh
+        run: |
+          # Windows git checks SSV out with CRLF; our staging patch is LF.
+          find "$SSV_SRC_ROOT" \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.c' \) \
+              -print0 | xargs -0 sed -i 's/\r$//'
+          bash scripts/build_ssv_addon.sh
 
       - name: Assemble dist
         shell: bash
