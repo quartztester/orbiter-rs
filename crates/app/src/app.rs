@@ -278,6 +278,85 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Painter uniform "screen size" in **egui points**: physical pixels /
+/// pixels_per_point — exactly egui-wgpu's `ScreenDescriptor::screen_size_in_points`.
+/// egui tessellates vertices in logical points and egui-winit maps the
+/// pointer physical -> points by dividing by pixels_per_point, so the
+/// shader's `2.0 * a_pos / screen_size - 1.0` must run against the POINTS
+/// size. Feeding physical pixels here offset every widget relative to the
+/// cursor by a factor of the display scale (issue #35 click-offset bug).
+/// Single source of truth: the passed pixels_per_point is
+/// `out.pixels_per_point` == `window.scale_factor() * ctx.zoom_factor()`.
+pub fn egui_screen_size_points(size_px: [u32; 2], pixels_per_point: f32) -> [f32; 2] {
+    let s = pixels_per_point.max(0.1);
+    [size_px[0] as f32 / s, size_px[1] as f32 / s]
+}
+
+/// Apply egui's ctrl+wheel / pinch `zoom_delta()` to the global UI zoom.
+/// egui 0.38 computes the delta but never applies it to `zoom_factor`
+/// (only `egui::Scene` consumes it), so the app owns this step. Clamp
+/// mirrors `Config::ui_zoom` validation so a persisted value never loads
+/// as corrupt.
+pub fn apply_zoom_delta(ctx: &egui::Context) {
+    let delta = ctx.input(|i| i.zoom_delta());
+    if delta != 1.0 {
+        let z = (ctx.zoom_factor() * delta).clamp(0.25, 4.0);
+        ctx.set_zoom_factor(z);
+    }
+}
+
+/// Theme accent colour: active/hovered strokes, selection, headers.
+pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(90, 160, 220);
+
+/// One-pass restrained dark theme (no assets). ALL egui style knobs live
+/// here so later slices can tune the look centrally (issue #35 slice 2).
+pub fn apply_theme(ctx: &egui::Context) {
+    let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
+    {
+        let style = &mut style;
+        let v = &mut style.visuals;
+        *v = egui::Visuals::dark();
+        v.panel_fill = egui::Color32::from_rgb(17, 19, 23);
+        v.window_fill = egui::Color32::from_rgb(26, 29, 35);
+        v.faint_bg_color = egui::Color32::from_rgb(31, 34, 41);
+        v.extreme_bg_color = egui::Color32::from_rgb(12, 13, 16);
+        v.hyperlink_color = ACCENT;
+        v.window_corner_radius = egui::CornerRadius::same(6);
+        v.menu_corner_radius = egui::CornerRadius::same(6);
+        v.selection.bg_fill = ACCENT.linear_multiply(0.30);
+        v.widgets.noninteractive.fg_stroke.color = egui::Color32::from_rgb(216, 222, 230);
+        for w in [
+            &mut v.widgets.noninteractive,
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.corner_radius = egui::CornerRadius::same(6);
+        }
+        v.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(38, 42, 50);
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(60, 66, 76));
+        v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(47, 53, 64);
+        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+        v.widgets.active.weak_bg_fill = egui::Color32::from_rgb(56, 92, 128);
+        v.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+        // Roomier hit targets/rows, slightly larger default body text.
+        style.spacing.item_spacing.y = 5.0;
+        style.spacing.button_padding = egui::vec2(7.0, 5.0);
+        style.spacing.window_margin = egui::Margin::same(10);
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+    }
+    // Windows hands egui a system_theme (often Light); ship the same look
+    // for both so the pass always wins.
+    ctx.set_style_of(egui::Theme::Dark, style.clone());
+    ctx.set_style_of(egui::Theme::Light, style);
+}
+
 struct EguiTexture {
     /// Kept so the atlas texture outlives `bind` (the bind group holds raw
     /// resource references, not wgpu-rs strong handles).
@@ -580,7 +659,8 @@ impl EguiPainter {
         if primitives.is_empty() || size_px[0] == 0 || size_px[1] == 0 {
             return stats;
         }
-        let u: [f32; 4] = [size_px[0] as f32, size_px[1] as f32, 0.0, 0.0];
+        let pts = egui_screen_size_points(size_px, pixels_per_point);
+        let u: [f32; 4] = [pts[0], pts[1], 0.0, 0.0];
         let bytes: Vec<u8> = u.iter().flat_map(|v| v.to_le_bytes()).collect();
         queue.write_buffer(&self.uniform, 0, &bytes);
         pass.set_pipeline(&self.pipeline);
@@ -1288,6 +1368,10 @@ pub struct App {
     /// T45: signed throttle ramp rate from stick-Y/triggers, folded into
     /// `controls.throttle` per frame at `PAD_THROTTLE_RATE`.
     pad_throttle: f64,
+    /// Issue #35 slice 2: last `ModifiersChanged` state — winit's
+    /// `MouseWheel` carries no modifiers, and Ctrl+wheel must reach the
+    /// UI zoom (apply_zoom_delta) instead of the camera zoom.
+    mods: winit::event::Modifiers,
 }
 
 impl App {
@@ -1296,9 +1380,15 @@ impl App {
         // is a later milestone; addon_modules() is the accessor it (and
         // tests) read. Empty /Addon -> empty list, no behavior change.
         let addons = orbitersdk_shim::registry::startup_scan();
+        // Issue #35 slice 2: theme + persisted UI zoom applied before the
+        // first frame so no default-style frame ever reaches the painter.
+        let config = Config::load();
+        let egui_ctx = egui::Context::default();
+        apply_theme(&egui_ctx);
+        egui_ctx.set_zoom_factor(config.ui_zoom as f32);
         App {
             args,
-            config: Config::load(),
+            config,
             ui: UiState::Menu,
             settings_from: UiState::Menu,
             entries: Vec::new(),
@@ -1310,7 +1400,7 @@ impl App {
             scene: None,
             window: None,
             egui_state: None,
-            egui_ctx: egui::Context::default(),
+            egui_ctx,
             painter: None,
             capture_painter: None,
             frame_no: 0,
@@ -1320,6 +1410,7 @@ impl App {
             pads: pad_registry::PadRegistry::new(),
             pad_rcs: [0.0; 3],
             pad_throttle: 0.0,
+            mods: Default::default(),
             addons,
         }
     }
@@ -1593,6 +1684,9 @@ impl App {
         if let Some(st) = self.egui_state.as_mut() {
             let _ = st.on_window_event(&window, event);
         }
+        if let WindowEvent::ModifiersChanged(m) = event {
+            self.mods = *m;
+        }
         // T36 keyboard routing per UiState, BEFORE flight controls.
         if let Some((code, repeat)) = Self::pressed_key(event) {
             // Escape is the menu key everywhere (press_escape table).
@@ -1698,7 +1792,9 @@ impl App {
             return;
         };
         let event = match event {
-            WindowEvent::MouseWheel { delta, .. } => {
+            // Ctrl+wheel is the UI zoom gesture (draw_frame ->
+            // apply_zoom_delta); keep it out of the camera.
+            WindowEvent::MouseWheel { delta, .. } if !self.mods.state().control_key() => {
                 let d = match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y as f64,
                     MouseScrollDelta::PixelDelta(p) => p.y / 50.0,
@@ -2195,7 +2291,15 @@ impl App {
                             .anchor(egui::Align2::LEFT_TOP, egui::vec2(40.0, 30.0))
                             .show(root, |ui| {
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    ui.heading(ui_text::LAUNCHPAD_HEADER);
+                                    // Slice 2 header row: accent title over
+                                    // a rule (theme pass; see apply_theme).
+                                    ui.label(
+                                        egui::RichText::new(ui_text::LAUNCHPAD_HEADER)
+                                            .strong()
+                                            .size(22.0)
+                                            .color(ACCENT),
+                                    );
+                                    ui.separator();
                                     ui.horizontal(|ui| {
                                         ui.label(ui_text::FILTER_LABEL);
                                         ui.add_sized(
@@ -2479,6 +2583,15 @@ impl App {
                     UiState::Sim => (),
                 }
             });
+            // Issue #35 slice 2: Ctrl+wheel / pinch zoom (egui computes the
+            // delta; apply_zoom_delta turns it into zoom_factor), mirrored
+            // into the persisted config; the >1e-3 gate keeps us from
+            // saving every frame.
+            apply_zoom_delta(&egui_ctx);
+            let z = egui_ctx.zoom_factor() as f64;
+            if (z - config.ui_zoom).abs() > 1e-3 {
+                config.ui_zoom = z;
+            }
             // T36: settings edits persist immediately (file is tiny).
             if *config != config_before {
                 if let Err(e) = config.save() {

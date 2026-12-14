@@ -44,6 +44,11 @@ pub struct Config {
     /// T45: response-curve exponent, 1.0 = linear, >1 sharper near centre
     /// (validated > 0; see `pad_registry::axis_level`).
     pub gamepad_sensitivity: f64,
+    /// Issue #35 slice 2: egui UI zoom multiplier on top of the OS scale
+    /// factor (Ctrl+MouseWheel adjusts live, persisted). Validated to
+    /// egui's own clamp range 0.25..=4.0 so a wheel-set value never
+    /// round-trips as corrupt.
+    pub ui_zoom: f64,
 }
 
 impl Default for Config {
@@ -57,6 +62,7 @@ impl Default for Config {
             present: PresentChoice::default(),
             gamepad_deadzone: 0.12,
             gamepad_sensitivity: 1.0,
+            ui_zoom: 1.0,
         }
     }
 }
@@ -150,6 +156,14 @@ impl Config {
                     }
                     c.gamepad_sensitivity = f;
                 }
+                "ui_zoom" => {
+                    let f: f64 = v.trim().parse().map_err(|_| corrupt("bad ui_zoom"))?;
+                    // Range mirrors egui::context MIN/MAX_ZOOM_FACTOR.
+                    if !(f.is_finite() && (0.25..=4.0).contains(&f)) {
+                        return Err(corrupt("ui_zoom must be in 0.25..=4"));
+                    }
+                    c.ui_zoom = f;
+                }
                 _ => (), // unknown key: ignored on purpose
             }
         }
@@ -181,6 +195,7 @@ impl Config {
             "gamepad_sensitivity={}\n",
             self.gamepad_sensitivity
         ));
+        s.push_str(&format!("ui_zoom={:.3}\n", self.ui_zoom));
         s
     }
 

@@ -25,6 +25,7 @@ fn roundtrip_preserves_every_field() {
         present: app::config::PresentChoice::Mailbox,
         gamepad_deadzone: 0.2,
         gamepad_sensitivity: 1.75,
+        ui_zoom: 1.25,
     };
     let back = Config::parse(&c.to_text()).expect("own output parses");
     assert_eq!(back, c);
@@ -84,6 +85,23 @@ fn save_to_creates_parents_and_reloads() {
     c.save_to(&p).expect("save ok");
     assert_eq!(Config::load_from(&p), c);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ui_zoom_key_round_trips_and_validates() {
+    let c = Config::parse("ui_zoom=1.250\n").expect("ui_zoom parses");
+    assert_eq!(c.ui_zoom, 1.25);
+    assert_eq!(Config::parse(&c.to_text()).unwrap(), c);
+    for bad in [
+        "ui_zoom=0",
+        "ui_zoom=4.5",
+        "ui_zoom=abc",
+        "ui_zoom=nan",
+        "ui_zoom=-1",
+    ] {
+        assert!(Config::parse(bad).is_err(), "must reject {bad:?}");
+    }
+    assert_eq!(Config::default().ui_zoom, 1.0);
 }
 
 #[test]
