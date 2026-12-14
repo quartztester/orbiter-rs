@@ -1345,9 +1345,13 @@ impl App {
     }
 
     /// Scenario search path: `--scenario-dir` dirs first (they shadow),
-    /// then the repo `scenarios/` dir.
+    /// then `Scenarios/` next to the exe (issue #35 packaged layout), then
+    /// the repo `scenarios/` dir.
     fn scenario_dirs(&self) -> Vec<std::path::PathBuf> {
         let mut v = self.args.scenario_dirs.clone();
+        if let Some(d) = crate::paths::exe_dir().map(|b| b.join("Scenarios")).filter(|p| p.is_dir()) {
+            v.push(d);
+        }
         v.push(repo_scenarios_dir());
         v
     }

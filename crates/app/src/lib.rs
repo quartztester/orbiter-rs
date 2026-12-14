@@ -23,4 +23,5 @@ pub mod controls;
 pub mod hud;
 pub mod menu;
 pub mod pad_registry;
+pub mod paths;
 pub mod ui_text;
