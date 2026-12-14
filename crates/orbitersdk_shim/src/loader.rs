@@ -82,6 +82,11 @@ pub struct HostState {
     pub navmode: i32,
     /// Last throttle the addon commanded (SetThrusterLevel).
     pub throttle_out: f64,
+    /// Issue #31: frames pumped through addon `opcPostStep` by
+    /// [`crate::registry::AddonRegistry::host_advance`] + last pumped clock.
+    pub post_steps: u64,
+    pub post_step_last_time: f64,
+    pub post_step_last_mjd: f64,
     /// Every log/warn line the addon produced, in order.
     pub log: Vec<String>,
 }
@@ -92,6 +97,9 @@ static HOST: Mutex<HostState> = Mutex::new(HostState {
     fgrav_mag: 0.0,
     navmode: 0,
     throttle_out: 0.0,
+    post_steps: 0,
+    post_step_last_time: 0.0,
+    post_step_last_mjd: 0.0,
     log: Vec::new(),
 });
 
@@ -262,6 +270,9 @@ pub struct MfdExports {
     /// OPTIONAL (#30): run `MFD::ReadStatus` over a scenario file
     /// (`orbitersdk_addon_mfd_read_status`).
     pub read_status: Option<extern "C" fn(u32, *const c_char) -> i32>,
+    /// OPTIONAL (#31): probe the propagated body world
+    /// (`orbitersdk_addon_body_relpos`): relative position a-b.
+    pub body_relpos: Option<extern "C" fn(*const c_char, *const c_char, *mut f64) -> i32>,
 }
 
 /// A loaded shim addon library: mapping + resolved entry points.
@@ -286,6 +297,11 @@ pub struct AddonLib {
     /// clbkPostCreation; runs after the scenario Read like classic
     /// Vessel::ModulePostCreation).
     pub post_creation: Option<extern "C" fn(*mut std::os::raw::c_void)>,
+    /// Issue #31 OPTIONAL plugin DLLCLBK `opcPostStep(simt, simdt, mjd)`:
+    /// present on 2024 MFD bundles (TransX) — pumped by
+    /// [`crate::registry::AddonRegistry::host_advance`] like the real host
+    /// pumps it every frame. `None` = bundle exports no opcPostStep.
+    pub opc_post_step: Option<extern "C" fn(f64, f64, f64)>,
     pub caps: extern "C" fn(*mut std::os::raw::c_void, *mut ShimVesselCaps),
     pub destroy: extern "C" fn(*mut std::os::raw::c_void),
     /// T66 OPTIONAL mesh readback (see abi header): `None` on an older
@@ -475,6 +491,19 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
                     >(p)
                 })
         },
+        // OPTIONAL (#31): plugin DLLCLBK opcPostStep (2024 bundles export it
+        // as a plain C symbol; classic bundles do not).
+        opc_post_step: {
+            let name = CString::new("opcPostStep").unwrap();
+            let p = sym_raw(handle, name.as_ptr());
+            (!p.is_null())
+                // SAFETY group 4 repeat: DLLCLBK signature (simt, simdt, mjd).
+                .then(|| unsafe {
+                    std::mem::transmute::<*mut std::os::raw::c_void, extern "C" fn(f64, f64, f64)>(
+                        p,
+                    )
+                })
+        },
         caps: entry!(
             "orbitersdk_addon_caps",
             extern "C" fn(*mut std::os::raw::c_void, *mut ShimVesselCaps)
@@ -576,6 +605,13 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
                         xf!(
                             opt("orbitersdk_addon_mfd_read_status"),
                             extern "C" fn(u32, *const c_char) -> i32
+                        )
+                    }),
+                    body_relpos: (!opt("orbitersdk_addon_body_relpos").is_null()).then(|| {
+                        // SAFETY group 4 (#31): abi signature frozen in shim2024.cpp.
+                        xf!(
+                            opt("orbitersdk_addon_body_relpos"),
+                            extern "C" fn(*const c_char, *const c_char, *mut f64) -> i32
                         )
                     }),
                 }

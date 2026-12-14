@@ -272,6 +272,36 @@ impl AddonRegistry {
             .and_then(|(_, lib)| lib.mfd.as_ref())
     }
 
+    /// Issue #31: advance the host clock by `dt` seconds and pump every
+    /// loaded addon's plugin-DLLCLBK `opcPostStep(simt, simdt, mjd)` (where
+    /// exported), exactly like the real host pumps it at each frame end.
+    /// Built-in body positions propagate off the same clock (shim2024
+    /// Kepler solve), so long-horizon consumers see the moved geometry.
+    /// Returns how many addons were pumped; the count + last pumped clock
+    /// land in `HostState` (post_steps / post_step_last_time / _mjd).
+    pub fn host_advance(&self, dt: f64) -> u32 {
+        let (t, mjd) = loader::with_host(|h| {
+            h.sim_time += dt;
+            h.sim_mjd += dt / 86400.0;
+            (h.sim_time, h.sim_mjd)
+        });
+        let mut pumped = 0u32;
+        for (_, lib) in &self.libs {
+            if let Some(f) = lib.opc_post_step {
+                // extern "C" fn item: callable in safe code (DLLCLBK
+                // opcPostStep, frozen 2024 signature, host clock args).
+                f(t, dt, mjd);
+                pumped += 1;
+            }
+        }
+        loader::with_host(|h| {
+            h.post_steps += u64::from(pumped);
+            h.post_step_last_time = t;
+            h.post_step_last_mjd = mjd;
+        });
+        pumped
+    }
+
     /// Call the named module's `ExitModule` (#28 clean-exit proof).
     pub fn lib_exit_module(&self, file: &str) -> bool {
         self.libs

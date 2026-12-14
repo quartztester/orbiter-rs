@@ -356,11 +356,39 @@ void oapiReleaseFont(oapi::Font *font)
 void dummy() {}
 
 // ============================================================================
-// 2024 scenario world for TransX (issue #28): Earth/Moon/Sun static bodies
-// with REAL gravitational params + a driveable focus vessel in LEO. Real
-// numbers feed TransX's own orbital math; nothing here fakes an ephemeris —
-// shortcut: bodies are fixed-position (no orbital propagation), upgrade when
-// in-game bodies arrive.
+// 2024 scenario world for TransX (issue #28; Keplerian propagation issue
+// #31): Earth/Moon/Sun with REAL gravitational params + a driveable focus
+// vessel in LEO. Body positions PROPAGATE: each built-in carries a
+// classical Keplerian state (elements epoch MJD 51544.5 = J2000.0) solved
+// from the live host sim MJD with the standard Kepler equation — a 1:1
+// C++ port of crates/obcore/src/kepler.rs to_state_vector (same Newton
+// iteration on M = E - e sin E, same perifocal state, same
+// Rz(node)Rx(inc)Rz(argp) Vallado chain), so this host and the house
+// propagator agree.
+// Frame (documented shortcut): the served world is Earth-anchored —
+// VESSEL::GetStatus hands rpos/rvel relative to Earth and the focus vessel
+// lives in LEO around the origin — so Earth stays at the origin, the Sun
+// propagates as its apparent geocentric orbit (the exact two-body mirror of
+// Earth's heliocentric state: same a/e/i/node, argp+180deg), and the Moon
+// as a geocentric Keplerian. Every consumer (TransX included) reads
+// position DIFFERENCES (oapiGetRelativePos / oapiGetGlobalPos differences),
+// which are translation-invariant, so long-horizon targeting sees the true
+// ephemeris geometry. Upgrade when the host grows a full inertial frame:
+// let Earth orbit the barycentre and anchor the vessel to it.
+//
+// Element sources (published values, NOT invented):
+//   Earth/Sun pair: JPL (Standish) "Keplerian Elements for Approximate
+//     Positions of the Major Planets", J2000.0 column: a=1.00000261 AU,
+//     e=0.01671123, mean long. L=100.46457166deg, long. peri=
+//     102.93768193deg, long. node=0deg (i~0 in the ecliptic frame);
+//     M0 = L - long.peri.
+//   Moon: mean elements at J2000 as published in the Explanatory
+//     Supplement to the Astronomical Almanac (a=384400 km, e=0.0549,
+//     i=5.145deg to the ecliptic, mean node 125.0446deg, mean longitude
+//     of periapsis 83.3532deg, mean anomaly 134.963deg). Mean motion is
+//     NOT tabulated here: n = sqrt(mu/a^3) via Kepler III inside the
+//     two-body solve (13.186deg/day, ~0.07% from the published sidereal
+//     13.176396deg/day — the two-body reading of the mean a).
 // ============================================================================
 struct ShimBody {
     const char *name;
@@ -373,6 +401,104 @@ static ShimBody g_bodies[] = {
     {"Sun", {1.496e11, 0.0, 0.0}, 1.32712440018e20, 1.9885e30, 6.957e8, 3.1558e7},
 };
 #define SHIM_NGBODIES ((int)(sizeof(g_bodies) / sizeof(g_bodies[0])))
+
+// ---- Keplerian states (issue #31) ------------------------------------------
+struct KeplerState {
+    double a, e, inc, node, argp, m0; // angles rad, a m, m0 = mean anomaly at epoch
+    double mu;                        // parent GM [m^3/s^2]
+    int parent;                       // g_bodies index, -1 = fixed at origin
+};
+static const double MJD_J2000 = 51544.5;
+static const double SHIM_AU_M = 1.495978707e11;
+#define SHIM_DEG (3.14159265358979323846 / 180.0)
+static const KeplerState g_kep[SHIM_NGBODIES] = {
+    // Earth: origin of the Earth-anchored world (see frame note above).
+    {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1},
+    // Moon about Earth: argp = long.peri - node.
+    {3.844e8,
+     0.0549,
+     5.145 * SHIM_DEG,
+     125.0446 * SHIM_DEG,
+     (83.3532 - 125.0446) * SHIM_DEG,
+     134.963 * SHIM_DEG,
+     3.986004418e14,
+     0},
+    // Sun: geocentric apparent orbit = mirror of Earth's J2000 heliocentric
+    // state (argp+180deg keeps i, node, a, e and the M(t) phase).
+    {1.00000261 * SHIM_AU_M,
+     0.01671123,
+     0.0,
+     0.0,
+     (102.93768193 + 180.0) * SHIM_DEG,
+     (100.46457166 - 102.93768193) * SHIM_DEG,
+     1.32712440018e20,
+     0},
+};
+static double g_body_vel[SHIM_NGBODIES][3];
+
+// Standard Kepler solve, port of obcore KeplerElements::to_state_vector
+// (Vallado "Fundamental Elements" Eqs. 1-5/1-11): out = [x y z vx vy vz] of
+// the state RELATIVE TO THE PARENT at dt seconds past the element epoch.
+static void kepler_posvel(const KeplerState &k, double dt, double out[6])
+{
+    const double n = sqrt(k.mu / (k.a * k.a * k.a));
+    const double m = k.m0 + n * dt;
+    double ea = m; // Newton on f(E) = E - e sin E - M (same 50x/1e-14 loop)
+    for (int i = 0; i < 50; ++i) {
+        const double dx = (ea - k.e * sin(ea) - m) / (1.0 - k.e * cos(ea));
+        ea -= dx;
+        if (fabs(dx) < 1e-14)
+            break;
+    }
+    const double b = k.a * sqrt(1.0 - k.e * k.e);
+    const double r = k.a * (1.0 - k.e * cos(ea));
+    const double edot = n * k.a / r;
+    const double px = k.a * (cos(ea) - k.e), py = b * sin(ea);
+    const double vx = -edot * k.a * sin(ea), vy = edot * b * cos(ea);
+    // perifocal -> frame: Rz(node) Rx(inc) Rz(argp)
+    const double cn = cos(k.node), sn = sin(k.node);
+    const double ci = cos(k.inc), si = sin(k.inc);
+    const double ca = cos(k.argp), sa = sin(k.argp);
+    const double a11 = cn * ca - sn * sa * ci, a12 = -cn * sa - sn * ca * ci;
+    const double a21 = sn * ca + cn * sa * ci, a22 = -sn * sa + cn * ca * ci;
+    const double a31 = sa * si, a32 = ca * si;
+    out[0] = a11 * px + a12 * py;
+    out[1] = a21 * px + a22 * py;
+    out[2] = a31 * px + a32 * py;
+    out[3] = a11 * vx + a12 * vy;
+    out[4] = a21 * vx + a22 * vy;
+    out[5] = a31 * vx + a32 * vy;
+}
+
+// Refresh g_bodies[].pos / g_body_vel[] from the live host sim MJD (cheap
+// recompute guard: bodies only move when the clock moves).
+static void propagate_bodies()
+{
+    static double last_mjd = 1e308;
+    const double mjd = g_hf.sim_mjd ? g_hf.sim_mjd(g_hf.ctx) : MJD_J2000;
+    if (mjd == last_mjd)
+        return;
+    last_mjd = mjd;
+    const double dt = (mjd - MJD_J2000) * 86400.0;
+    for (int i = 0; i < SHIM_NGBODIES; ++i) {
+        const KeplerState &k = g_kep[i];
+        if (k.parent < 0) {
+            g_bodies[i].pos.x = g_bodies[i].pos.y = g_bodies[i].pos.z = 0.0;
+            g_body_vel[i][0] = g_body_vel[i][1] = g_body_vel[i][2] = 0.0;
+            continue;
+        }
+        // parents (Earth, index 0) precede children in g_bodies by table order
+        double s[6];
+        kepler_posvel(k, dt, s);
+        const ShimBody &par = g_bodies[k.parent];
+        g_bodies[i].pos.x = par.pos.x + s[0];
+        g_bodies[i].pos.y = par.pos.y + s[1];
+        g_bodies[i].pos.z = par.pos.z + s[2];
+        g_body_vel[i][0] = g_body_vel[k.parent][0] + s[3];
+        g_body_vel[i][1] = g_body_vel[k.parent][1] + s[4];
+        g_body_vel[i][2] = g_body_vel[k.parent][2] + s[5];
+    }
+}
 
 struct FocusState {
     VECTOR3 pos{{6.671e6, 0.0, 0.0}};                 // ~300 km circular LEO
@@ -393,11 +519,25 @@ static ShimBody *as_body(OBJHANDLE h)
 }
 static void obj_pos(OBJHANDLE h, VECTOR3 &p)
 {
+    propagate_bodies(); // issue #31: built-in bodies follow Kepler from sim MJD
     p = is_focus(h) ? g_focus.pos : (as_body(h) ? as_body(h)->pos : VECTOR3{{0, 0, 0}});
 }
 static void obj_vel(OBJHANDLE h, VECTOR3 &v)
 {
-    v = is_focus(h) ? g_focus.vel : VECTOR3{{0, 0, 0}}; // shortcut: static bodies
+    propagate_bodies();
+    if (is_focus(h)) {
+        v = g_focus.vel;
+        return;
+    }
+    ShimBody *b = as_body(h);
+    if (!b) {
+        v.x = v.y = v.z = 0.0;
+        return;
+    }
+    const int i = (int)(b - g_bodies);
+    v.x = g_body_vel[i][0];
+    v.y = g_body_vel[i][1];
+    v.z = g_body_vel[i][2];
 }
 
 OBJHANDLE oapiGetFocusObject() { return (OBJHANDLE)&g_focus_marker; }
@@ -761,6 +901,23 @@ void orbitersdk_addon_mfd_set_focus(const double pos[3], const double vel[3], do
     g_focus.vel.x = vel[0]; g_focus.vel.y = vel[1]; g_focus.vel.z = vel[2];
     if (mass_kg > 0.0)
         g_focus.mass = mass_kg;
+}
+
+// Body position probe (issue #31): relative position a-b in the propagated
+// host world (same name resolution as oapiGetObjectByName). Returns 1 on
+// hit, 0 on unknown name. Lets hosts/tests observe the ephemeris directly.
+int orbitersdk_addon_body_relpos(const char *a, const char *b, double out[3])
+{
+    OBJHANDLE ha = oapiGetObjectByName((char *)a);
+    OBJHANDLE hb = oapiGetObjectByName((char *)b);
+    if (!ha || !hb)
+        return 0;
+    VECTOR3 p;
+    oapiGetRelativePos(ha, hb, &p);
+    out[0] = p.x;
+    out[1] = p.y;
+    out[2] = p.z;
+    return 1;
 }
 
 int orbitersdk_addon_mfd_close(unsigned idx)
