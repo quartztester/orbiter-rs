@@ -157,3 +157,81 @@ __declspec(dllexport) int mfd_slot_entry(void)
     }
     return 7;
 }
+
+/* ---- issue #34 tier E: REVERSE-call fixtures ----
+ * rev_entry registers a fake MFDMODESPECEX (vendored layout, vendored
+ * include2024/OrbiterAPI.h:1600: {char *name; DWORD key; void *context;
+ * {name,key,context,msgproc}) whose msgproc is rev_msgproc IN THIS DLL. The host then
+ * REVERSE-calls rev_msgproc with OAPI_MSG_MFD_OPENEDEX: the msgproc
+ * derefs the MFDMODEOPENSPEC the host heap-allocated (write op) and runs
+ * the BROKERED ??0MFD@@ ctor on a static object -> exercises S1
+ * (roundtrip) + S2 (base fields + tagged handle) in one flow. spec+4
+ * doubles as a thiscall-target hook: the host reverse-calls the pointer
+ * there with ECX set (real specs hold a key code and skip). */
+extern unsigned bk_mfd(void);                    /* Orbiter.exe (ctor tag) */
+extern unsigned bk_ctor_probe(unsigned obj, unsigned w, unsigned h, unsigned pv);
+extern int bk_spec_1066(unsigned spec);
+
+static unsigned openshim[3] __attribute__((section(".data")));
+static unsigned char rev_obj[64];
+static unsigned msgproc_calls, last_action, last_mfdnum;
+
+static int rev_msgproc(unsigned msg, unsigned mfd, void *wparam, void *lparam)
+{
+    unsigned *os = wparam ? (unsigned *)wparam : openshim;
+    msgproc_calls++;
+    last_action = msg;
+    last_mfdnum = mfd;
+    if (msg == 4 /* OAPI_MSG_MFD_OPENEDEX */) {
+        /* ecx=this discipline (tier-D): thiscall-typed pointer to the
+         * brokered ??0MFD@@ thunk — gcc loads ECX, pushes (w,h,vessel),
+         * callee pops 12, exactly like the MSVC ctor call sites        */
+        bk_ctor_probe((unsigned)(size_t)rev_obj, os[0], os[1],
+                      (unsigned)(size_t)lparam);
+        return (int)(size_t)rev_obj;
+    }
+    return 0;
+}
+
+/* thiscall reverse target: this in ECX, stack arg, callee pops 4 */
+static unsigned __attribute__((thiscall)) rev_cb2(void *self, unsigned a)
+{
+    return (unsigned)(size_t)self + a;
+}
+
+/* host reverse targets must be DLL exports: expose both */
+__declspec(dllexport) int rev_msgproc_x(unsigned m, unsigned f, void *w, void *l)
+{ return rev_msgproc(m, f, w, l); }
+__declspec(dllexport) unsigned __attribute__((thiscall)) rev_cb2_x(void *s, unsigned a)
+{ return rev_cb2(s, a); }
+
+__declspec(dllexport) int rev_entry(void)
+{
+    unsigned spec[12];
+    int i;
+    unsigned h;
+    unsigned *o = (unsigned *)rev_obj;
+    for (i = 0; i < 12; i++) spec[i] = 0;
+    /* pre-seed the MFDMODEOPENSPEC the host will point wparam at:
+       {w, h, spec} at a fixed address in THIS dll's .data */
+    openshim[0] = 464; openshim[1] = 272; openshim[2] = 0;
+    spec[0] = (unsigned)(size_t)"REVTEST";  /* name   +0  */
+    spec[1] = (unsigned)(size_t)rev_cb2_x;  /* key +4 = thiscall test target */
+    spec[2] = 0;                            /* ctx    +8  */
+    spec[3] = (unsigned)(size_t)rev_msgproc_x;      /* msgproc +12 */
+    h = (unsigned)bk_spec_1066((unsigned)(size_t)spec);
+    outs("REVPROBE mode="); putdig(h);
+    outs(" calls="); putdig(msgproc_calls);
+    outs(" msg="); putdig(last_action);
+    outs(" handle="); putdig(bk_mfd());
+    outs(" w="); putdig(o[1]);
+    outs(" h="); putdig(o[2]);
+    outs(" W="); putdig(o[3]);
+    outs(" H="); putdig(o[4]);
+    outs(" pv="); putdig(o[5]);
+    outs(" cb2="); putdig(rev_cb2((void *)0xC0FFEEu, 7));
+    outs("\n");
+    return (msgproc_calls == 1 && last_action == 4 && o[1] == 464
+            && o[2] == 272 && o[5] == 1 && bk_mfd() == ((unsigned)(size_t)rev_obj | 0x80000000u))
+        ? 7 : 1;
+}

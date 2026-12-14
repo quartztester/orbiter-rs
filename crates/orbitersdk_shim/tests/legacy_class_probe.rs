@@ -66,10 +66,11 @@ fn pylon_fixtures() -> Option<PathBuf> {
     Some(dir)
 }
 
-fn spawn_broker(log_path: &Path) -> (Child, u16) {
+fn spawn_broker(log_path: &Path, envs: &[(&str, &str)]) -> (Child, u16) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_legacy_broker"))
         .arg("0")
         .env("ORBITER_BROKER_LOG", log_path)
+        .envs(envs.iter().map(|(k, v)| (*k, *v)))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -134,7 +135,7 @@ const BUILD_BROKER_AND_CLASS: &str = "set -e; cd /w; \
      lld-link /MACHINE:X86 /DLL /NOENTRY /SAFESEH:NO broker_stubs.o \
          broker_exports.o broker_client.o @broker.rsp \
          /IMPLIB:Orbiter.exe.lib /OUT:Orbiter.exe \
-         /LIBPATH:/usr/i686-w64-mingw32/lib libws2_32.a libmsvcrt.a; \
+         /LIBPATH:/usr/i686-w64-mingw32/lib libws2_32.a libkernel32.a libmsvcrt.a; \
      i686-w64-mingw32-gcc -static -o loadprobe32.exe /s/loadprobe.c; \
      i686-w64-mingw32-gcc -c /s/class_probe.c -o cp_raw.o; \
      i686-w64-mingw32-objcopy --remove-section .drectve cp_raw.o cp.o; \
@@ -143,7 +144,8 @@ const BUILD_BROKER_AND_CLASS: &str = "set -e; cd /w; \
      i686-w64-mingw32-objcopy --remove-section .drectve cpc_raw.o cpc.o; \
      lld-link /MACHINE:X86 /DLL /NOENTRY /SAFESEH:NO cp.o cpt.o cpc.o \
          /EXPORT:class_entry /EXPORT:vessel_entry /EXPORT:mfd_slot_entry \
-         /EXPORT:mfd_entry /OUT:class_probe.dll Orbiter.exe.lib \
+         /EXPORT:mfd_entry /EXPORT:rev_entry /EXPORT:rev_msgproc_x \
+         /EXPORT:rev_cb2_x /OUT:class_probe.dll Orbiter.exe.lib \
          /LIBPATH:/usr/i686-w64-mingw32/lib libkernel32.a libuser32.a \
          libgdi32.a libmsvcrt.a; \
      wineboot --init >/dev/null 2>&1 || true";
@@ -169,7 +171,7 @@ fn thiscall_fixture_local_vtable_pattern() {
     let work = std::env::temp_dir().join(format!("orbiter_class_local_{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let log = work.join("broker_calls.log");
-    let (mut broker, port) = spawn_broker(&log); // no RPC, but keep the exe honest
+    let (mut broker, port) = spawn_broker(&log, &[]); // no RPC, but keep the exe honest
     let out = wine_call(&work, port, None, "class_entry");
     let _ = broker.kill();
     eprintln!("CLASS_LOCAL_OUT:\n{out}");
@@ -192,7 +194,7 @@ fn getmass_rpc_roundtrip_host_handle_table() {
     let work = std::env::temp_dir().join(format!("orbiter_class_rpc_{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let log = work.join("broker_calls.log");
-    let (mut broker, port) = spawn_broker(&log);
+    let (mut broker, port) = spawn_broker(&log, &[]);
     let out = wine_call(&work, port, None, "vessel_entry");
     let _ = broker.kill();
     eprintln!("CLASS_RPC_OUT:\n{out}");
@@ -242,7 +244,7 @@ fn fake_mfd2_vtable_slot_sweep() {
     let work = std::env::temp_dir().join(format!("orbiter_class_vtbl_{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let log = work.join("broker_calls.log");
-    let (mut broker, port) = spawn_broker(&log);
+    let (mut broker, port) = spawn_broker(&log, &[]);
     let out = wine_call(&work, port, None, "mfd_slot_entry");
     let _ = broker.kill();
     eprintln!("VTBL_SWEEP_OUT:\n{out}");
@@ -276,7 +278,7 @@ fn pylonmfd_deeper_call_slot_survival() {
     let work = std::env::temp_dir().join(format!("orbiter_class_pylon_{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let log = work.join("broker_calls.log");
-    let (mut broker, port) = spawn_broker(&log);
+    let (mut broker, port) = spawn_broker(&log, &[]);
     let out = probe_run(
         &work,
         port,
@@ -301,6 +303,127 @@ fn pylonmfd_deeper_call_slot_survival() {
     assert!(
         trace.contains("BROKER_CALL 66602 "),
         "registerMFDMode spec capture missing (ord 1066 | 0x10000):\n{trace}"
+    );
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+// ---- issue #34 tier E: REVERSE-call dispatch + MFD2 base semantics ----
+
+#[test]
+fn reverse_call_msgproc_open_roundtrip() {
+    let Some(()) = docker_probe_ready() else {
+        return;
+    };
+    let work = std::env::temp_dir().join(format!("orbiter_rev_{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let log = work.join("broker_calls.log");
+    let (mut broker, port) = spawn_broker(&log, &[("BROKER_MFDOPEN", "1")]);
+    let out = wine_call(&work, port, None, "rev_entry");
+    let _ = broker.kill();
+    let trace = std::fs::read_to_string(&log).unwrap_or_default();
+    eprintln!("REV_OUT:\n{out}");
+    eprintln!("REV_TRACE:\n{trace}");
+    assert!(
+        out.contains("CALL_OK rev_entry ret=7"),
+        "reverse-call fixture died or its self-checks failed:\n{out}\ntrace:\n{trace}"
+    );
+    // fixture-side observations of the host-fired reverse call: msgproc
+    // executed once with OPENEDEX, base ctor filled 464x272 + vessel=1
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("REVPROBE "))
+        .unwrap_or("");
+    assert!(
+        line.contains("mode=7"),
+        "registerMFDMode answer wrong:\n{line}"
+    );
+    assert!(
+        line.contains("calls=1"),
+        "msgproc not executed once:\n{line}"
+    );
+    assert!(line.contains("msg=4"), "OPENEDEX message wrong:\n{line}");
+    assert!(
+        line.contains("w=464 h=272 W=464 H=272"),
+        "MFD2 base fields (S2) not filled:\n{line}"
+    );
+    assert!(line.contains("pv=1"), "vessel handle not stored:\n{line}");
+    // 0xC0FFEE+7 = 12648437: thiscall reverse variant (ecx set, callee pops)
+    assert!(
+        line.contains("cb2=12648437"),
+        "thiscall reverse wrong:\n{line}"
+    );
+    assert!(line.contains("handle="), "tagged handle missing:\n{line}");
+    // host-side trace: reverse frames + the ctor RPC the msgproc fired
+    assert!(
+        trace.contains("BROKER_REV -> addr="),
+        "no reverse request in trace:\n{trace}"
+    );
+    assert!(
+        trace.contains("BROKER_REV <-"),
+        "no reverse reply in trace:\n{trace}"
+    );
+    assert!(
+        trace.contains("MFD-ctor this="),
+        "ctor RPC missing:\n{trace}"
+    );
+    assert!(trace.contains("w=464 h=272"), "ctor dims missing:\n{trace}");
+    assert!(
+        trace.contains("MFD2 created obj="),
+        "created object missing:\n{trace}"
+    );
+    assert!(
+        trace.contains("vtable="),
+        "reverse memory-read op missing:\n{trace}"
+    );
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn pylonmfd_reverse_open_measurement() {
+    let Some(()) = docker_probe_ready() else {
+        return;
+    };
+    let Some(fx) = pylon_fixtures() else { return };
+    let work = std::env::temp_dir().join(format!("orbiter_rev_pylon_{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let log = work.join("broker_calls.log");
+    let (mut broker, port) = spawn_broker(&log, &[("BROKER_MFDOPEN", "1")]);
+    let out = probe_run(
+        &work,
+        port,
+        Some(&fx),
+        &format!(
+            "{BUILD_BROKER_AND_CLASS}; cp /f/pylonmfd/Release/PylonMFD.dll /w/; \
+             WINEDEBUG=-all timeout 60 wine /w/loadprobe32.exe /w/class_probe.dll \
+                 call mfd_entry 2>/dev/null"
+        ),
+    );
+    let _ = broker.kill();
+    let trace = std::fs::read_to_string(&log).unwrap_or_default();
+    // MEASUREMENT test: how far the real PylonMFD gets when the host
+    // REVERSE-calls its registered msgproc with OAPI_MSG_MFD_OPENEDEX.
+    eprintln!("REV_PYLON_OUT:\n{out}");
+    eprintln!("REV_PYLON_TRACE:\n{trace}");
+    // With BROKER_MFDOPEN the open sequence fires DURING InitModule's
+    // registerMFDMode, and real PylonMFD fastfails after the base-ctor RPC
+    // (#34 S2 measured divergence, pylonmfd+0x5a1a), so the no-env test
+    // owns the "survived InitModule" floor. This test pins the REVERSE
+    // depth: openspec write-op + msgproc call + real ??0MFD@@ ctor RPC.
+    assert!(
+        trace.contains("BROKER_CALL 66602 "),
+        "registerMFDMode spec capture missing:\n{trace}"
+    );
+    assert!(
+        trace.contains("BROKER_REV -> addr="),
+        "host never fired the reverse OPENEDEX:\n{trace}"
+    );
+    assert!(
+        trace.contains("BROKER_REV <-") && trace.contains("args=[464, 272, "),
+        "openspec write-op roundtrip missing:\n{trace}"
+    );
+    assert!(
+        trace.contains("BROKER_CALL 65571 "),
+        "real Pylon ??0MFD@@ ctor RPC never reached the host (S2 depth):\n{trace}"
     );
     let _ = std::fs::remove_dir_all(&work);
 }

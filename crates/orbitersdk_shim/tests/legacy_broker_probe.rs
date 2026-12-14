@@ -127,7 +127,7 @@ const BUILD_BROKER_AND_PROBE: &str = "set -e; cd /w; \
      lld-link /MACHINE:X86 /DLL /NOENTRY /SAFESEH:NO broker_stubs.o \
          broker_exports.o broker_client.o @broker.rsp \
          /IMPLIB:Orbiter.exe.lib /OUT:Orbiter.exe \
-         /LIBPATH:/usr/i686-w64-mingw32/lib libws2_32.a libmsvcrt.a; \
+         /LIBPATH:/usr/i686-w64-mingw32/lib libws2_32.a libkernel32.a libmsvcrt.a; \
      i686-w64-mingw32-gcc -static -o loadprobe32.exe /s/loadprobe.c; \
      i686-w64-mingw32-gcc -c /s/broker_probe.c -o bp.o; \
      i686-w64-mingw32-gcc -c /s/broker_probe_thunks.s -o bpt.o; \

@@ -312,17 +312,38 @@ def main():
         ct = CTOR_EXPORTS.get(name)
         if ct is not None:
             n_class += 1
+            # issue #34 S2: pass the caller frame so the base ctor fills
+            # the MFD2 fields the vendored headers declare (include/
+            # Orbitersdk.h:550-559 mx/my/W/H/vessel/pV -> +4..+24; the
+            # real MFD2 base body is inline in the addon, only ??0MFD@@
+            # is imported, so THESE writes are the base subobject a real
+            # binary sees). Handle convention: MFD2* = this | 0x80000000
+            # tag (VESSEL handles stay untagged); g_last_mfd exposes it.
             emit(name,
-                 "mov %%ecx, %%eax\npush %%eax\ncall _bk_ctor_%d\n"
-                 "add $4, %%esp\nret $%d\n" % (ordn, ct["pop"]),
+                 "mov %%ecx, %%eax\npush %%eax\npush %%esp\n"
+                 "call _bk_ctor_%d\nadd $8, %%esp\nret $%d\n" % (ordn, ct["pop"]),
                  (
                  "extern const unsigned {lbl}[];\n"
-                 "void *bk_ctor_{ordn}(void *obj) {{\n"
-                 "    unsigned int h = (unsigned int)(size_t)obj;\n"
+                 "unsigned g_last_mfd;\n"
+                 "unsigned int bk_mfd(void) {{ return g_last_mfd; }}\n"
+                 "void *bk_ctor_{ordn}(unsigned int obj, unsigned int *frame) {{\n"
+                 "    unsigned int *o = (unsigned int *)obj; unsigned h;\n"
+                 "    unsigned int p[5];\n"
+                 "    /* frame -> [this, retn, w, h, vessel]: the thunk\n"
+                 "     * pushed [this][esp@entry] before CALL (tier-D rule) */\n"
                  "    *(const unsigned **)obj = {lbl};\n"
-                 "    (void)bk_class_call({ordn}, &h, 1);\n"
-                 "    return obj;\n}}\n"
+                 "    o[1] = frame[2]; o[2] = frame[3];   /* mx my = (w, h) */\n"
+                 "    o[3] = frame[2]; o[4] = frame[3];   /* W H aliases    */\n"
+                 "    o[5] = frame[4];                    /* vessel         */\n"
+                 "    o[6] = frame[4];                    /* pV             */\n"
+                 "    h = obj | 0x80000000u;              /* MFD2 handle tag */\n"
+                 "    g_last_mfd = h;\n"
+                 "    p[0] = obj; p[1] = frame[2]; p[2] = frame[3];\n"
+                 "    p[3] = frame[4]; p[4] = h;\n"
+                 "    (void)bk_class_call({ordn} | 0x10000, p, 5);\n"
+                 "    return (void *)(size_t)obj;\n}}\n"
                  ).format(lbl=ct["label"], ordn=ordn))
+            rsp.append('/EXPORT:bk_mfd')
             continue
         nbytes = SPEC_CAPTURE.get(name)
         if nbytes is not None:
@@ -331,6 +352,7 @@ def main():
                  "unsigned int bk_spec_%d(void *spec) {\n"
                  "    return bk_spec_call(%d, (unsigned)(size_t)spec, %d);\n}\n"
                  % (ordn, ordn | CLASS_SID_BIT, nbytes))
+            rsp.append('/EXPORT:bk_spec_%d' % ordn)  # tier-E fixture driver
             continue
         cm = CLASS_MEMBERS.get(name)
         if cm is not None:
@@ -410,6 +432,14 @@ def main():
         "    return (unsigned int)bk_reply_d();\n"
         "}\n"
         % (343 | 0x10000))
+    exports_c.append(
+        "unsigned int bk_ctor_probe(unsigned int obj, unsigned int w,\n"
+        "                         unsigned int h, unsigned int pv) {\n"
+        "    unsigned int frame[5];\n"
+        "    frame[0] = obj; frame[1] = 0;   /* [this, retn, w, h, pv] */\n"
+        "    frame[2] = w; frame[3] = h; frame[4] = pv;\n"
+        "    return (unsigned int)(size_t)bk_ctor_35(obj, frame);\n"
+        "}\n")
     with open(os.path.join(out, "broker_exports.c"), "w") as f:
         f.write('#include <stddef.h>\n#include "broker_client.h"\n\n'
                 + "\n".join(exports_c))
@@ -423,6 +453,11 @@ def main():
     # tier-2 debug hook: direct class-RPC driver, lets fixtures bisect
     # "is it the thiscall stub ABI or the RPC path" without a stub layer.
     rsp.append('/EXPORT:bk_cls_test')
+    # tier-E fixture driver: call the brokered ??0MFD@@ ctor stub WITHOUT a
+    # per-fixture import thunk (measured #34: a gas `jmp "??0MFD@@..."`
+    # thunk bound through the implib reaches the thunk but its __imp__ slot
+    # is NULL at runtime — only C externs bind reliably, README rule).
+    rsp.append('/EXPORT:bk_ctor_probe')
     with open(os.path.join(out, "broker_export.rsp"), "w") as f:
         f.write("\n".join(rsp) + "\n")
     print("BROKERGEN total=%d real=%d name=%d class=%d defer=%d"

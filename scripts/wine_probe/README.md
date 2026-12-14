@@ -170,3 +170,45 @@ layer, which is now proven end-to-end.
 Fixture recipe + gates: `crates/orbitersdk_shim/tests/legacy_class_probe.rs`
 (ORBITER_LEGACY_PROBE=1 + wine32mgw:probe + /f Pylon fixtures); per-member
 bisection lives in `iso3.c` (r_focus/r_mass/r_name/r_set/r_setget).
+
+## Tier-3 (issue #34) — REVERSE dispatch + real MFD2 open semantics — measured verdict
+
+Mechanism: the broker socket is bidirectional. `broker_client.c` recognises
+server->client frames with reply-len sentinel `0xFFFFFFFF` (reverse request
+`[addr, flags, ecx, nargs, args...]`) and answers `0xFFFFFFFE` + words; the
+reply reader (`rd_reply_len`) services reverse frames INLINE, so addon code
+running inside a reverse call can make nested broker RPCs (measured: the
+`??0MFD@@` ctor RPC fires from inside the answered OPENEDEX). `rev_dispatch`
+is pinned-register asm (EAX=target ECX=this EDX=count EDI=argv, ESI=entry-ESP
+restored at the epilogue — one epilogue serves cdecl and thiscall cleanup
+identically; fstpt/finit/fldt/fstpl captures ST(0) doubles). Ops: plain call
+(flags bit0 = thiscall tag, ECX set), 2 = memory READ (args[0]=dword count,
+reply tagged 0xC0DE), 4 = memory WRITE (HeapAlloc, EAX=new wine pointer).
+
+| stage | verdict | proof |
+|---|---|---|
+| S1 reverse roundtrip cdecl | GREEN | `rev_entry`: host fires msgproc w/ OPENEDEX, fixture counts calls + args, `CALL_OK rev_entry ret=7` |
+| S1 thiscall variant | GREEN | host calls `rev_cb2_x` with ECX=0xC0FFEE: `BROKER_REV <- eax=0xc0fff5` |
+| S1 read/write ops | GREEN | openspec HeapAlloc'd wine-side (reply ptr), obj vtable + 8 slots read back |
+| S2 MFD2 base ctor (fixture) | GREEN | ctor filled +4 mx/+8 my/+C W/+10 H/+14 vessel/+18 pV per include/Orbitersdk.h:550-559 with w=464 h=272 pv=1 (`REVPROBE ... w=464 h=272 W=464 H=272 pv=1`) |
+| S2 tagged handles | GREEN | MFD2* = this \| 0x80000000 (`BROKER_REV MFD2 created obj=0x10003020 handle=0x90003020`); VESSEL handles stay untagged |
+| S2 real Pylon open | MEASURED | host write-op MFDMODEOPENSPEC{464,272,spec} + reverse `PylonMFD::MsgProc(4,7,openspec,1)` (msgproc @spec+12 from the live spec dump, layout include2024/OrbiterAPI.h:1600-1606): the REAL `??0MFD@@` ctor RPC arrives (`BROKER_CALL 65571 len=20`) — first divergence moved from `+0x7027` (old bogus action-4 call, before ANY ctor RPC) to fastfail `0xc0000409` at `pylonmfd+0x5a1a` AFTER the ctor RPC; the ctor frame carried `w=0 h=0 vessel=0` and `this`=stack addr, i.e. the version-gated PylonMFD2010 branch (oapiGetOrbiterVersion 20168 < 160828, pylonmfd.cpp:46) hands the stub a frame our `[this,retn,w,h,pv]` reading does not match. `clbkDraw`/`Update` NOT reached. |
+| S3 draw capture | not attempted | gated on a live Pylon MFD object (S2 divergence above) |
+
+New measured pitfalls (each cost a cycle):
+* a gas `jmp "<ctor mangled name>"` fixture thunk reaches the
+  lld implib thunk but its `__imp__` slot is NULL at runtime (page fault on
+  execute to 0). Decorated C++ name imports do NOT bind for fixtures — use C
+  extern accessors exported from the exe (`bk_ctor_probe`, `bk_spec_1066`).
+* `MFDMODESPECEX.msgproc` is at spec+12 ({name,key,context,msgproc}), not +16;
+  host spec payload word 0 is the spec ADDRESS (word k+1 = spec+4k).
+* the ctor class-RPC sid needs `| CLASS_SID_BIT` — a raw ordinal silently
+  took the generic dispatch path (returned empty) for a whole release.
+* `___chkstk_ms` gets referenced by >4KB stack buffers in the client and the
+  exe link has no libgcc — keep client buffers static/small.
+* fixture `WriteFile` + thiscall gcc: use `__attribute__((thiscall))` typedefs;
+  `testb $1b` is NOT immediate 1 in gas ($1b = address of local label 1).
+
+Open question left measured-but-unsolved: why the 2010-branch ctor site
+pushes args (or not) differently — the stub log shows zeros; next step is
+disassembling `??0PylonMFD2010@@QAE@KKPAVVESSEL@@@Z` inside the binary.

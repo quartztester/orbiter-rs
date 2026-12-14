@@ -85,6 +85,139 @@ static void drop(void)
     }
 }
 
+/* ---- tier E (issue #34 S1): REVERSE calls — host executes addon-code
+ * pointers inside this wine process (MFDMODESPECEX.msgproc et al.).
+ * Same socket, frames distinguished by sentinel reply/request lengths:
+ *   server->client reverse request: u32 0xFFFFFFFF | u32 plen | LE u32
+ *       words [addr, flags, ecx, nargs, args...]
+ *       flags bit0 = thiscall (callee pops args), bit1 = memory-read op
+ *   client->server reverse reply:   u32 0xFFFFFFFE | u32 plen | words
+ *       call: [eax, double(st0) lo, hi]; read: [dwords...]
+ * While any request is in flight the reply reader transparently services
+ * reverse requests (addon code may itself make broker RPCs — nested). */
+#define BK_REV_REQ   0xFFFFFFFFu
+#define BK_REV_REPLY 0xFFFFFFFEu
+
+static unsigned rev_dispatch(unsigned addr, unsigned ecxv,
+                             unsigned nargs, const unsigned *argv, double *std0)
+{
+    register unsigned rtar asm("eax") = addr;
+    /* pinned locals (NO %ebx: PIC register under mingw -fPIC DLL):
+     * EAX=target, ECX=this, EDX=count, EDI=argv, ESI=entry-ESP carried
+     * across the call. The asm pushes the args (shifting every
+     * esp-relative address, ours included); the epilogue restores esp
+     * from esi — that cleans the arg area identically for cdecl (we pop)
+     * and thiscall (callee popped), so the thiscall variant is exactly
+     * "ECX = this". No %ebp use: the memory outputs stay addressable. */
+    register unsigned rcx asm("ecx") = ecxv;
+    register unsigned rdx asm("edx") = nargs;
+    register unsigned rdi asm("edi") = (unsigned)(size_t)argv;
+    register unsigned restk asm("esi");
+    __asm__ volatile(
+        "movl  %%esp, %%esi\n\t"
+        "testl %%edx, %%edx\n\t"
+        "jz 2f\n"
+        "1:\n\t"
+        "decl %%edx\n\t"
+        "pushl (%%edi,%%edx,4)\n\t"
+        "jnz 1b\n"
+        "2:\n\t"
+        "call  *%%eax\n\t"
+        /* x87 return register: spill ST(0), reset the FPU (a cdecl callee
+         * may never have used it), reload; the fstpl lands post-restore */
+        "subl  $12, %%esp\n\t"
+        "fstpt (%%esp)\n\t"
+        "finit\n\t"
+        "fldt  (%%esp)\n\t"
+        "movl  %%esi, %%esp\n\t"
+        "fstpl %[std]\n\t"
+        : "+a"(rtar), [std] "=m"(*std0), "=&S"(restk)
+        : "c"(rcx), "d"(rdx), "D"(rdi)
+        : "memory", "cc");
+    return rtar;
+}
+
+/* execute one reverse frame; reply is framed back on g_sock.
+ * flags: bit0 thiscall (ecx=this; logged + ECX-set above),
+ *        bit1 memory-read op  (ecxv=source addr, nargs dwords),
+ *        bit2 memory-write op (heap-alloc, args = data, eax = new ptr) */
+static void rev_run(const unsigned *p, unsigned nwords)
+{
+    unsigned addr, flags, ecxv, nargs, eax, i, nout;
+    unsigned rp[3 + 64];
+    double std0 = 0.0;
+    unsigned rlen;
+    if (nwords < 4)
+        return;
+    addr = p[0]; flags = p[1]; ecxv = p[2]; nargs = p[3];
+    if (nargs > 64)
+        nargs = 64;
+    if (4 + nargs > nwords)
+        nargs = nwords > 4 ? nwords - 4 : 0;
+    if (flags & 2u) {               /* read op: ecxv=src, args[0]=count */
+        const unsigned *src = (unsigned *)(size_t)ecxv;
+        unsigned cnt = nwords > 4 ? p[4] : nargs;
+        if (cnt > 63)
+            cnt = 63;
+        rp[0] = 0xC0DEu;            /* provenance tag */
+        for (i = 0; i < cnt; i++)
+            rp[1 + i] = src[i];
+        nout = 1 + cnt;
+    } else if (flags & 4u) {        /* write op */
+        unsigned *dst = (unsigned *)HeapAlloc(GetProcessHeap(), 0, nargs * 4);
+        for (i = 0; i < nargs; i++)
+            dst[i] = p[4 + i];
+        rp[0] = (unsigned)(size_t)dst;
+        nout = 1;
+    } else {
+        eax = rev_dispatch(addr, ecxv, nargs, p + 4, &std0);
+        rp[0] = eax;
+        rp[1] = (unsigned)((*(unsigned long long *)&std0) & 0xffffffffu);
+        rp[2] = (unsigned)(*(unsigned long long *)&std0 >> 32);
+        nout = 3;
+    }
+    rlen = 4 * nout;
+    {
+        unsigned hdr[2] = { BK_REV_REPLY, rlen };
+        if (!wr_exact((unsigned char *)hdr, 8)) { drop(); return; }
+        for (i = 0; i < rlen; i += 4) {
+            unsigned char w[4];
+            unsigned j, word = rp[i / 4];
+            for (j = 0; j < 4; j++)
+                w[j] = (unsigned char)(word >> (8 * j));
+            if (!wr_exact(w, 4)) { drop(); return; }
+        }
+    }
+}
+
+/* Read one reply header; reverse requests are serviced inline, so the
+ * value returned is always the actual RPC reply length. */
+static int rd_reply_len(unsigned *len)
+{
+    unsigned char hdr[4];
+    for (;;) {
+        unsigned plen;
+        if (!rd_exact(hdr, 4))
+            return 0;
+        *len = hdr[0] | (hdr[1] << 8) | (hdr[2] << 16) | ((unsigned)hdr[3] << 24);
+        if (*len != BK_REV_REQ)
+            return 1;
+        if (!rd_exact(hdr, 4))
+            return 0;
+        plen = hdr[0] | (hdr[1] << 8) | (hdr[2] << 16) | ((unsigned)hdr[3] << 24);
+        if (plen > 4096)
+            return 0;
+        {   /* payload: static scratch (single-threaded client; a 4K
+             * stack buffer would drag ___chkstk_ms into the link) */
+            static unsigned char buf[4096];
+            unsigned n = plen / 4;
+            if (!rd_exact(buf, plen))
+                return 0;
+            rev_run((unsigned *)buf, n);
+        }
+    }
+}
+
 unsigned int bk_call(unsigned int ordinal, unsigned int nslots,
                      const unsigned int *slots)
 {
@@ -108,8 +241,7 @@ unsigned int bk_call(unsigned int ordinal, unsigned int nslots,
         w[3] = (unsigned char)(slots[i] >> 24);
         if (!wr_exact(w, 4)) { drop(); return BROKER_DEFER_MAGIC; }
     }
-    if (!rd_exact(hdr, 4)) { drop(); return BROKER_DEFER_MAGIC; }
-    g_reply_len = hdr[0] | (hdr[1] << 8) | (hdr[2] << 16) | (hdr[3] << 24);
+    if (!rd_reply_len(&g_reply_len)) { drop(); return BROKER_DEFER_MAGIC; }
     if (g_reply_len > sizeof(g_reply)) { drop(); return BROKER_DEFER_MAGIC; }
     if (g_reply_len && !rd_exact(g_reply, g_reply_len)) {
         drop();
@@ -246,8 +378,7 @@ unsigned int bk_spec_call(unsigned int sid, unsigned int spec,
             if (!wr_exact(w, 4)) { drop(); return BROKER_DEFER_MAGIC; }
         }
     }
-    if (!rd_exact(hdr, 4)) { drop(); return BROKER_DEFER_MAGIC; }
-    g_reply_len = hdr[0] | (hdr[1] << 8) | (hdr[2] << 16) | ((unsigned)hdr[3] << 24);
+    if (!rd_reply_len(&g_reply_len)) { drop(); return BROKER_DEFER_MAGIC; }
     if (g_reply_len > sizeof(g_reply)) { drop(); return BROKER_DEFER_MAGIC; }
     if (g_reply_len && !rd_exact(g_reply, g_reply_len)) { drop(); return BROKER_DEFER_MAGIC; }
     if (g_reply_len >= 4)
