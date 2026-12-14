@@ -76,7 +76,7 @@ build() { # <name> <addon-src...> -> $out/<name>.so
     done
     local host="$objdir/_shim2024.o"
     { [ -e "$host" ] && [ "$host" -nt "$root/crates/orbitersdk_shim/src/shim2024.cpp" ] && [ "$host" -nt "$inc/orbitersdk2024_compat.h" ] && [ "$host" -nt "$stage/.staged" ]; } || \
-        "$cxx" "${CXXFLAGS[@]}" -I "$inc2024" -c "$root/crates/orbitersdk_shim/src/shim2024.cpp" -o "$host" || { echo "build_sdk2024_addon.sh: shim2024.cpp FAILED" >&2; return 1; }
+        "$cxx" "${CXXFLAGS[@]}" -D_GNU_SOURCE -I "$inc2024" -c "$root/crates/orbitersdk_shim/src/shim2024.cpp" -o "$host" || { echo "build_sdk2024_addon.sh: shim2024.cpp FAILED" >&2; return 1; }
     if ! "$cxx" -shared -Wl,--no-undefined "${objs[@]}" "$host" -lm -o "$out/$name.so"; then
         echo "build_sdk2024_addon.sh: $name --no-undefined link FAILED; remaining undefineds:" >&2
         "$cxx" -shared "${objs[@]}" "$host" -lm -o "$out/$name.so" 2>/dev/null

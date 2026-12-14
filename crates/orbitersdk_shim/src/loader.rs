@@ -253,6 +253,15 @@ pub struct MfdExports {
     /// (`orbitersdk_addon_mfd_set_focus`) so addons like TransX run their
     /// real orbital math against a known vessel state.
     pub set_focus: Option<extern "C" fn(*const f64, *const f64, f64)>,
+    /// OPTIONAL (#30): buffered MFD key (`orbitersdk_addon_mfd_key` ->
+    /// `MFD::ConsumeKeyBuffered`); `None` on an older host object.
+    pub key: Option<extern "C" fn(u32, u32) -> i32>,
+    /// OPTIONAL (#30): run `MFD::WriteStatus` over a scenario file
+    /// (`orbitersdk_addon_mfd_write_status`).
+    pub write_status: Option<extern "C" fn(u32, *const c_char) -> i32>,
+    /// OPTIONAL (#30): run `MFD::ReadStatus` over a scenario file
+    /// (`orbitersdk_addon_mfd_read_status`).
+    pub read_status: Option<extern "C" fn(u32, *const c_char) -> i32>,
 }
 
 /// A loaded shim addon library: mapping + resolved entry points.
@@ -544,6 +553,29 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
                         xf!(
                             opt("orbitersdk_addon_mfd_set_focus"),
                             extern "C" fn(*const f64, *const f64, f64)
+                        )
+                    }),
+                    key: (!opt("orbitersdk_addon_mfd_key").is_null()).then(|| {
+                        // SAFETY group 4 (#30): abi signature frozen in shim2024.cpp.
+                        xf!(
+                            opt("orbitersdk_addon_mfd_key"),
+                            extern "C" fn(u32, u32) -> i32
+                        )
+                    }),
+                    write_status: (!opt("orbitersdk_addon_mfd_write_status").is_null()).then(
+                        || {
+                            // SAFETY group 4 (#30): abi signature frozen in shim2024.cpp.
+                            xf!(
+                                opt("orbitersdk_addon_mfd_write_status"),
+                                extern "C" fn(u32, *const c_char) -> i32
+                            )
+                        },
+                    ),
+                    read_status: (!opt("orbitersdk_addon_mfd_read_status").is_null()).then(|| {
+                        // SAFETY group 4 (#30): abi signature frozen in shim2024.cpp.
+                        xf!(
+                            opt("orbitersdk_addon_mfd_read_status"),
+                            extern "C" fn(u32, *const c_char) -> i32
                         )
                     }),
                 }

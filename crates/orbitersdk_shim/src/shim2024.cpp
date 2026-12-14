@@ -30,9 +30,14 @@
 #include <cstdio>
 #include <cstdarg>
 #include <cstring>
+#include <deque>
 #include <set>
 #include <string>
 #include <vector>
+
+#ifdef __linux__
+#include <dlfcn.h> // dladdr (input-host fallback; _GNU_SOURCE comes from the host compile line)
+#endif
 
 #include "orbitersdk_shim_abi.h"
 
@@ -521,20 +526,151 @@ THRUSTER_HANDLE VESSEL::GetGroupThruster(THGROUP_TYPE, DWORD idx) const { return
 double VESSEL::GetThrusterMax0(THRUSTER_HANDLE) const { return 3.0e5; }  // shuttle OMS-scale
 double VESSEL::GetThrusterIsp0(THRUSTER_HANDLE) const { return 316.0; }  // OMS Isp
 
-// Host-side dialogs/persistence the in-game host does not provide yet:
-void oapiOpenInputBox(char *, bool (*)(void *, char *, void *), char *, int, void *)
+// ============================================================================
+// Input-box host (issue #30): scripted input injection — a headless app has
+// no interactive dialog, so answers come from a FIFO queue file:
+//   1. $ORBITER2024_INPUT_FILE when set, else
+//   2. <bundle dir>/../state/ext2024/<bundle>.input  (dladdr self-locates
+//      this .so, e.g. Addon/ext2024/TransX.so -> Addon/state/ext2024/TransX.input)
+// Format: one line per input-box request, consumed FIFO. Per the 2024
+// header contract the callback runs ONLY on "Enter"; when the queue is
+// exhausted that models ESC -> callback is NOT called (addons survive:
+// enter_variable() simply changes nothing). A rejected answer (callback
+// returns false = box stays open in the real host) consumes the next
+// queued line, modelling the user retyping.
+// ============================================================================
+static std::deque<std::string> g_input_queue;
+static bool g_input_loaded = false;
+
+static void load_input_queue()
 {
-    warn_once("oapiOpenInputBox"); // TODO(issue #28): input-box host surface
+    g_input_loaded = true;
+    std::string path;
+    if (const char *e = getenv("ORBITER2024_INPUT_FILE"))
+        path = e;
+#ifdef __linux__
+    else {
+        // per-bundle fallback: <dir of this .so>/../state/ext2024/<stem>.input
+        Dl_info info{};
+        if (dladdr((const void *)&load_input_queue, &info) && info.dli_fname) {
+            std::string so = info.dli_fname;
+            size_t slash = so.find_last_of('/');
+            std::string dir = slash == std::string::npos ? std::string(".") : so.substr(0, slash);
+            std::string stem = slash == std::string::npos ? so : so.substr(slash + 1);
+            size_t dot = stem.find_last_of('.');
+            if (dot != std::string::npos)
+                stem = stem.substr(0, dot);
+            path = dir + "/../state/ext2024/" + stem + ".input";
+        }
+    }
+#endif
+    if (path.empty())
+        return;
+    FILE *f = fopen(path.c_str(), "r");
+    char hdr[600];
+    if (!f) {
+        snprintf(hdr, sizeof(hdr), "(shim2024) input queue: none at %s", path.c_str());
+        host_log(hdr);
+        return;
+    }
+    char buf[1024];
+    while (fgets(buf, sizeof(buf), f)) {
+        size_t n = strlen(buf);
+        while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
+            buf[--n] = '\0';
+        g_input_queue.emplace_back(buf, n);
+    }
+    fclose(f);
+    snprintf(hdr, sizeof(hdr), "(shim2024) input queue: %zu line(s) from %s",
+             g_input_queue.size(), path.c_str());
+    host_log(hdr);
 }
-bool oapiReadScenario_nextline(FILEHANDLE, char *&line)
+
+void oapiOpenInputBox(char *title, bool (*Clbk)(void *, char *, void *), char *buf, int /*vislen*/, void *usrdata)
+{
+    if (!g_input_loaded)
+        load_input_queue();
+    char hdr[512];
+    snprintf(hdr, sizeof(hdr), "(shim2024) oapiOpenInputBox title=\"%.60s\" initial=\"%s\"",
+             title ? title : "", buf ? buf : "");
+    host_log(hdr);
+    while (!g_input_queue.empty()) {
+        std::string ans = g_input_queue.front();
+        g_input_queue.pop_front();
+        snprintf(hdr, sizeof(hdr), "(shim2024) oapiOpenInputBox: inject answer \"%s\"", ans.c_str());
+        host_log(hdr);
+        // id = box identity (TransX ignores it; usrdata carries the target).
+        if (!Clbk || Clbk(nullptr, const_cast<char *>(ans.c_str()), usrdata))
+            return; // Enter accepted (or no callback to reject it)
+        snprintf(hdr, sizeof(hdr),
+                 "(shim2024) oapiOpenInputBox: callback rejected \"%s\" — box stays open", ans.c_str());
+        host_log(hdr);
+    }
+    host_log("(shim2024) oapiOpenInputBox: queue exhausted -> ESC (callback not called, 2024 header contract)");
+}
+
+// ============================================================================
+// Scenario stream host (issue #30): file-backed, no fakes. The host opens
+// the scenario file (via the orbitersdk_addon_mfd_write_status /
+// _read_status drive exports) and hands the addon a ScnStream* as the
+// opaque FILEHANDLE; every oapiWrite*/oapiReadScenario_nextline call
+// operates on that FILE* directly. nextline strips CR/LF and returns a
+// pointer into the stream's line buffer, valid until the next call — the
+// same contract the real host gives (TransX relies on it in
+// MFDvarhandler::loadallvariables, which strcmp's raw lines).
+// ============================================================================
+struct ScnStream {
+    FILE *f = nullptr;
+    std::string line; // nextline payload; stable until next nextline
+};
+
+bool oapiReadScenario_nextline(FILEHANDLE scn, char *&line)
 {
     line = nullptr;
-    warn_once("oapiReadScenario_nextline"); // TODO(issue #28): scenario file host
-    return false;
+    ScnStream *s = (ScnStream *)scn;
+    if (!s || !s->f)
+        return false;
+    char buf[1024];
+    if (!fgets(buf, sizeof(buf), s->f))
+        return false;
+    size_t n = strlen(buf);
+    while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
+        buf[--n] = '\0';
+    s->line.assign(buf, n);
+    line = &s->line[0];
+    return true;
 }
-void oapiWriteLine(FILEHANDLE, char *line) { host_log(line); } // honest: log the line
-void oapiWriteScenario_string(FILEHANDLE, char *item, char *s) { warn_once("oapiWriteScenario_string"); (void)item; (void)s; } // TODO(issue #28)
-void oapiWriteScenario_int(FILEHANDLE, char *item, int i) { warn_once("oapiWriteScenario_int"); (void)item; (void)i; }         // TODO(issue #28)
+void oapiWriteLine(FILEHANDLE scn, char *line)
+{
+    if (ScnStream *s = (ScnStream *)scn) {
+        if (s->f) {
+            fprintf(s->f, "%s\n", line ? line : "");
+            fflush(s->f);
+        }
+        return;
+    }
+    host_log(line); // honest: no scenario stream -> log the line
+}
+void oapiWriteScenario_string(FILEHANDLE scn, char *item, char *s)
+{
+    ScnStream *st = (ScnStream *)scn;
+    if (!st || !st->f) {
+        warn_once("oapiWriteScenario_string(no scenario stream)");
+        return;
+    }
+    fprintf(st->f, "%s %s\n", item ? item : "", s ? s : "");
+    fflush(st->f);
+}
+void oapiWriteScenario_int(FILEHANDLE scn, char *item, int i)
+{
+    ScnStream *st = (ScnStream *)scn;
+    if (!st || !st->f) {
+        warn_once("oapiWriteScenario_int(no scenario stream)");
+        return;
+    }
+    fprintf(st->f, "%s %i\n", item ? item : "", i);
+    fflush(st->f);
+}
 void oapiWriteLog(char *line) { host_log(line); } // non-const overload the 2024 header declares
 
 // ---- MFD drive exports (registry-side: presence = this is an MFD addon) ----
@@ -633,6 +769,64 @@ int orbitersdk_addon_mfd_close(unsigned idx)
         return 0;
     delete g_mfd_modes[idx].instance;
     g_mfd_modes[idx].instance = nullptr;
+    return 1;
+}
+
+// ---- issue #30 drives: buffered key + scenario save/load -------------------
+// Key injection: the real host routes MFD hotkeys through
+// MFD::ConsumeKeyBuffered (no clbkEvent needed — TransX consumes keys, not
+// raw events). Returns 1 when the MFD consumed the key.
+int orbitersdk_addon_mfd_key(unsigned idx, unsigned key)
+{
+    if (idx >= g_mfd_modes.size())
+        return 0;
+    MFD *m = g_mfd_modes[idx].instance;
+    return m && m->ConsumeKeyBuffered((DWORD)key) ? 1 : 0;
+}
+
+// Scenario save: open `path` (truncate) as a ScnStream, run the MFD's
+// WriteStatus against it (TransX -> shipptrs::saveallships -> the real
+// oapiWriteScenario_* host). Returns 1 on success.
+int orbitersdk_addon_mfd_write_status(unsigned idx, const char *path)
+{
+    if (idx >= g_mfd_modes.size() || !path)
+        return 0;
+    MFD *m = g_mfd_modes[idx].instance;
+    if (!m)
+        return 0;
+    ScnStream s;
+    s.f = fopen(path, "w");
+    if (!s.f) {
+        char hdr[600];
+        snprintf(hdr, sizeof(hdr), "(shim2024) write_status: cannot open %s", path);
+        host_log(hdr);
+        return 0;
+    }
+    m->WriteStatus((FILEHANDLE)&s);
+    fclose(s.f);
+    return 1;
+}
+
+// Scenario load: the reopen half — run ReadStatus over the file written by
+// write_status (TransX -> shipptrs::restoreallships -> oapiReadScenario_
+// nextline host, per-stream sequential cursor). Returns 1 on success.
+int orbitersdk_addon_mfd_read_status(unsigned idx, const char *path)
+{
+    if (idx >= g_mfd_modes.size() || !path)
+        return 0;
+    MFD *m = g_mfd_modes[idx].instance;
+    if (!m)
+        return 0;
+    ScnStream s;
+    s.f = fopen(path, "r");
+    if (!s.f) {
+        char hdr[600];
+        snprintf(hdr, sizeof(hdr), "(shim2024) read_status: cannot open %s", path);
+        host_log(hdr);
+        return 0;
+    }
+    m->ReadStatus((FILEHANDLE)&s);
+    fclose(s.f);
     return 1;
 }
 } // extern "C"
