@@ -34,8 +34,10 @@ jobs:
       - name: Fetch SSV (pinned upstream commit)
         shell: bash
         run: |
-          git clone --quiet "$SSV_REPO" "$GITHUB_WORKSPACE/_ssv_up"
-          git -C "$GITHUB_WORKSPACE/_ssv_up" checkout --quiet "$SSV_COMMIT"
+          # core.autocrlf=false: Windows runners default to true; CRLF checkout
+          # breaks patches/ssv-msvc-isms.patch ("different line endings" rejects).
+          git -c core.autocrlf=false clone --quiet "$SSV_REPO" "$GITHUB_WORKSPACE/_ssv_up"
+          git -C "$GITHUB_WORKSPACE/_ssv_up" -c core.autocrlf=false checkout --quiet "$SSV_COMMIT"
 
       - name: Build engine (MSVC release)
         run: cargo build --release -p app --bin orbiter-app

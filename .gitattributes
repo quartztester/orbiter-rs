@@ -1,0 +1,4 @@
+# Patch files are applied with `patch -p1` against LF sources; CRLF conversion
+# on Windows checkouts makes every hunk fail ("different line endings").
+*.patch text eol=lf
+*.diff  text eol=lf
