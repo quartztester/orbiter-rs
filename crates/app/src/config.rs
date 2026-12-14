@@ -233,12 +233,25 @@ impl Config {
         s
     }
 
-    /// `<xdg config>/orbiter-rs/config.ini`, `None` when no config home.
+    /// `<config home>/orbiter-rs/config.ini`, `None` when no config home.
+    /// Order: `$XDG_CONFIG_HOME`, then Windows conventions (`%APPDATA%`,
+    /// else `%USERPROFILE%\AppData\Roaming`) — a double-clicked Windows exe
+    /// has NO `HOME` env, so the old HOME-only fallback made `path()` None:
+    /// settings silently never saved and always reloaded defaults (issue
+    /// #35 "settings don't persist").
     pub fn path() -> Option<PathBuf> {
         let root = match std::env::var_os("XDG_CONFIG_HOME") {
-            Some(v) if !v.is_empty() => PathBuf::from(v),
-            _ => std::env::var_os("HOME").map(|h| Path::new(&h).join(".config"))?,
-        };
+            Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
+            _ => std::env::var_os("APPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("USERPROFILE")
+                        .filter(|v| !v.is_empty())
+                        .map(|u| Path::new(&u).join("AppData").join("Roaming"))
+                })
+                .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config"))),
+        }?;
         Some(root.join("orbiter-rs").join("config.ini"))
     }
 

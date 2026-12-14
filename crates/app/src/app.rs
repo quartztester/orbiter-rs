@@ -357,6 +357,37 @@ pub fn apply_theme(ctx: &egui::Context) {
     ctx.set_style_of(egui::Theme::Light, style);
 }
 
+/// One atlas write planned from an egui `TexturesDelta` (issue #35 atlas
+/// fix). Pure decision output of [`atlas_uploads`]: egui 0.38 delivers font
+/// atlas growth and zoom/DPI re-rasterization as PARTIAL deltas
+/// (`pos = Some`); a painter that uploads only the whole-texture delta draws
+/// glyph UVs against a stale atlas -> random missing glyphs (user screenshot).
+#[derive(Debug, PartialEq, Eq)]
+pub struct AtlasUpload {
+    pub id: egui::TextureId,
+    /// `None` = whole-texture replacement; `Some(pos)` = patch at this px.
+    pub pos: Option<[usize; 2]>,
+    /// Patch/full size in px.
+    pub size: [usize; 2],
+}
+
+/// Plan the texture uploads this frame's delta requires (pure fn;
+/// tests/issue35_atlas.rs pins boot-full + zoom-partial both planning).
+pub fn atlas_uploads(delta: &egui::TexturesDelta) -> Vec<AtlasUpload> {
+    #[expect(clippy::iter_over_hash_type)] // epaint's own set is a HashMap
+    delta
+        .set
+        .iter()
+        .flat_map(|(id, ds)| {
+            ds.iter().map(move |d| AtlasUpload {
+                id: *id,
+                pos: d.pos,
+                size: d.image.resolution(),
+            })
+        })
+        .collect()
+}
+
 struct EguiTexture {
     /// Kept so the atlas texture outlives `bind` (the bind group holds raw
     /// resource references, not wgpu-rs strong handles).
@@ -365,6 +396,8 @@ struct EguiTexture {
     #[allow(dead_code)]
     view: wgpu::TextureView,
     bind: wgpu::BindGroup,
+    /// Texture extent in px (bounds-check for partial atlas updates).
+    size: [u32; 2],
 }
 
 /// Paints tessellated egui meshes over the scene (module docs).
@@ -547,6 +580,49 @@ impl EguiPainter {
         })
     }
 
+    /// Padding rows to COPY_ALIGN + one write_texture covering [w,h] px of
+    /// tightly-packed RGBA `rgba` into `tex` at `origin`.
+    fn write_rgba(
+        queue: &wgpu::Queue,
+        tex: &wgpu::Texture,
+        resolution: [u32; 2],
+        origin: [u32; 2],
+        rgba: &[u8],
+    ) {
+        let [w, h] = [resolution[0].max(1), resolution[1].max(1)];
+        // write_texture demands COPY_BYTES_PER_ROW_ALIGNMENT-padded rows.
+        let bpr = (w * 4).next_multiple_of(COPY_ALIGN) as usize;
+        let mut padded = vec![0u8; bpr * h as usize];
+        let src_row = (w * 4) as usize;
+        for y in 0..h as usize {
+            let from = &rgba[y * src_row..(y * src_row + src_row).min(rgba.len())];
+            padded[y * bpr..y * bpr + from.len()].copy_from_slice(from);
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: origin[0],
+                    y: origin[1],
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &padded,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bpr as u32),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     fn upload_rgba(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -571,77 +647,82 @@ impl EguiPainter {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        // write_texture demands COPY_BYTES_PER_ROW_ALIGNMENT-padded rows.
-        let bpr = (w * 4).next_multiple_of(COPY_ALIGN) as usize;
-        let mut padded = vec![0u8; bpr * h as usize];
-        let src_row = (w * 4) as usize;
-        for y in 0..h as usize {
-            let from = &rgba[y * src_row..(y * src_row + src_row).min(rgba.len())];
-            padded[y * bpr..y * bpr + from.len()].copy_from_slice(from);
-        }
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &padded,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bpr as u32),
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
+        Self::write_rgba(queue, &texture, [w, h], [0, 0], rgba);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind = Self::make_bind(device, bgl, &view, sampler);
         EguiTexture {
             texture,
             view,
             bind,
+            size: [w, h],
         }
     }
 
-    /// Apply egui's texture delta (whole-texture sets only for the HUD: the
-    /// font atlas arrives as one full ColorImage on the first frame).
-    /// Takes `&mut`: epaint 0.38 asserts on drop if deltas were never
-    /// removed from the delta map, so we drain as we apply (egui-wgpu does
-    /// the same).
+    /// Apply every delta by reference (capture painter: main painter still
+    /// drains afterwards). Same logic as [`Self::set_textures`].
+    fn set_textures_ref(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        delta: &egui::TexturesDelta,
+    ) {
+        for up in atlas_uploads(delta) {
+            let img = match delta.set.get(&up.id).and_then(|ds| {
+                ds.iter()
+                    .find(|d| d.pos == up.pos && d.image.resolution() == up.size)
+                    .map(|d| &d.image)
+            }) {
+                Some(img) => img,
+                None => continue,
+            };
+            // ImageData is Color-only in this build (Height sits behind
+            // egui's extra_renderer feature) — plain irrefutable let, as
+            // the original painter had it.
+            let egui::ImageData::Color(cimg) = img;
+            let rgba: Vec<u8> = cimg.pixels().iter().flat_map(|c| c.to_array()).collect();
+            let [w, h] = [up.size[0] as u32, up.size[1] as u32];
+            match up.pos {
+                None => {
+                    let tex = Self::upload_rgba(
+                        device,
+                        queue,
+                        &self.tex_bgl,
+                        &self.sampler,
+                        [w, h],
+                        &rgba,
+                    );
+                    self.textures.insert(up.id, tex);
+                }
+                Some(pos) => {
+                    let [px, py] = [pos[0] as u32, pos[1] as u32];
+                    if let Some(t) = self.textures.get(&up.id) {
+                        // epaint guarantees the patch fits the allocated
+                        // texture (textures.rs debug_assert); check for
+                        // release-mode safety.
+                        if px + w <= t.size[0] && py + h <= t.size[1] {
+                            Self::write_rgba(queue, &t.texture, [w, h], [px, py], &rgba);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Apply egui's texture delta every frame (boot font atlas + every
+    /// later partial re-rasterization). Takes `&mut`: epaint 0.38 asserts
+    /// on drop if deltas were never removed, so we clear once every
+    /// painter has applied (egui-wgpu does the same).
     fn set_textures(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         delta: &mut egui::TexturesDelta,
     ) {
-        for (id, deltas) in delta.set.drain() {
-            for d in deltas {
-                if d.pos.is_some() {
-                    continue; // shortcut: HUD never partial-updates; upgrade if it does
-                }
-                let egui::ImageData::Color(img) = &d.image;
-                let [w, h] = img.resolution();
-                let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
-                self.textures.insert(
-                    id,
-                    Self::upload_rgba(
-                        device,
-                        queue,
-                        &self.tex_bgl,
-                        &self.sampler,
-                        [w as u32, h as u32],
-                        &rgba,
-                    ),
-                );
-            }
+        self.set_textures_ref(device, queue, &*delta);
+        for id in &delta.free {
+            self.textures.remove(id);
         }
-        for id in delta.free.drain() {
-            self.textures.remove(&id);
-        }
+        delta.clear();
     }
 
     /// Paint the tessellated primitives; returns (draw calls, triangles)
@@ -736,7 +817,9 @@ pub struct Scene {
     mjd: obcore::Mjd,
     scenario: scn::Scenario,
     /// T27: where the scenario came from (save-dir default + file stem).
-    scenario_path: std::path::PathBuf,
+    /// pub: the mission-activation test asserts this actually changes on
+    /// menu Enter (issue #35 "items don't load").
+    pub scenario_path: std::path::PathBuf,
     scene: renderer::SolarSystemScene,
     models: renderer::VesselModels,
     /// T42: uploaded KSC scenery meshes (Earth-anchored static structures).
@@ -2543,11 +2626,10 @@ impl App {
             // file still exists), the drop-hint dir, the addon dir for
             // Modules rows, and the gamepad status line.
             let resume = config.last_scenario.clone().filter(|p| p.is_file());
-            let drop_dirs = crate::paths::exe_dir()
+            let scen_root = crate::paths::exe_dir()
                 .map(|b| b.join("Scenarios"))
-                .unwrap_or_else(repo_scenarios_dir)
-                .display()
-                .to_string();
+                .unwrap_or_else(repo_scenarios_dir);
+            let drop_dirs = scen_root.display().to_string();
             let addon_dir = orbitersdk_shim::registry::default_addon_dir();
             let pad_names: Vec<&str> = pads.pads().collect();
             let pads_txt = if pad_names.is_empty() {
@@ -2653,11 +2735,20 @@ impl App {
                                                                         p.clone(),
                                                                     ));
                                                                 }
+                                                                // Issue #35: the raw absolute
+                                                                // path was unreadable here —
+                                                                // show title + Scenarios-relative
+                                                                // dir, full path on hover only.
                                                                 ui.weak(
                                                                     egui::RichText::new(
-                                                                        p.display().to_string(),
+                                                                        menu::resume_display(
+                                                                            &scen_root, p,
+                                                                        ),
                                                                     )
                                                                     .small(),
+                                                                );
+                                                                resp.on_hover_text(
+                                                                    p.display().to_string(),
                                                                 );
                                                             }
                                                             menu::MissionRow::Dir {
@@ -3046,36 +3137,16 @@ impl App {
                     eprintln!("error: settings: {e}");
                 }
             }
-            // Font atlas arrives as a delta on the first frame only — both
-            // painters must receive every delta. The capture painter copy
-            // MUST run BEFORE set_textures: set_textures DRAINS the delta
-            // map (epaint 0.38 drop assert), so a post-drain copy loop sees
-            // an empty map and the --capture HUD paints white placeholder
-            // quads (T25 pixel gate; separate from the default_fonts tofu
-            // fix in the workspace Cargo.toml).
+            // Issue #35 atlas fix: egui keeps feeding font-atlas deltas
+            // after the first frame (lazy glyph raster + zoom/DPI
+            // re-raster, delivered as PARTIAL ImageDeltas) — both painters
+            // must apply EVERY delta, not just whole-texture sets. The
+            // capture painter copy MUST run before the map is cleared:
+            // a cleared map paints white placeholder quads (T25 pixel
+            // gate). Iterated by reference so both painters see every
+            // delta; clear() satisfies the epaint 0.38 drop assert.
             if let Some(cp) = capture_painter.as_mut() {
-                for (id, deltas) in out.textures_delta.set.iter() {
-                    for d in deltas {
-                        if d.pos.is_some() {
-                            continue;
-                        }
-                        let egui::ImageData::Color(img) = &d.image;
-                        let [tw, th] = img.resolution();
-                        let rgba: Vec<u8> =
-                            img.pixels().iter().flat_map(|c| c.to_array()).collect();
-                        cp.textures.insert(
-                            *id,
-                            EguiPainter::upload_rgba(
-                                renderer.device(),
-                                renderer.queue(),
-                                &cp.tex_bgl,
-                                &cp.sampler,
-                                [tw as u32, th as u32],
-                                &rgba,
-                            ),
-                        );
-                    }
-                }
+                cp.set_textures_ref(renderer.device(), renderer.queue(), &out.textures_delta);
             }
             painter.set_textures(renderer.device(), renderer.queue(), &mut out.textures_delta);
             let primitives = egui_ctx.tessellate(out.shapes, out.pixels_per_point);

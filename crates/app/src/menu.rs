@@ -358,6 +358,28 @@ pub fn mission_rows(
     out
 }
 
+/// "Resume last flight" row subtitle (issue #35): scenario TITLE plus its
+/// directory relative to the Scenarios root ("Atlantis in orbit  (Space
+/// Shuttle Vessel / Theoretical missions / STS-61G)"); paths outside the
+/// root degrade to the bare title (the full path lives in a tooltip).
+pub fn resume_display(root: &Path, path: &Path) -> String {
+    let title = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let rel_dir = path
+        .strip_prefix(root)
+        .ok()
+        .and_then(|rel| rel.parent())
+        .map(|d| d.display().to_string().replace(['/', '\\'], " / "))
+        .unwrap_or_default();
+    if rel_dir.trim().is_empty() {
+        title
+    } else {
+        format!("{title}  ({rel_dir})")
+    }
+}
+
 /// Which screen the app is painting / routing input to. `Menu` is the T36
 /// boot state when no scenario is given; `Sim` is the classic boot state;
 /// the `*Esc`/`*Settings` variants are overlays on top of their base.

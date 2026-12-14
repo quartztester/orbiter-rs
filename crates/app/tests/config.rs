@@ -118,7 +118,10 @@ fn graphics_keys_round_trip_and_parse() {
 
 #[test]
 fn xdg_path_prefers_env_var() {
-    // Config::path honours XDG_CONFIG_HOME when set non-empty.
+    // Config::path honours XDG_CONFIG_HOME when set non-empty. Shares the
+    // env_guard with the Windows-home tests (process-wide env, parallel
+    // threads).
+    let _g = env_guard::LOCK.lock().unwrap();
     std::env::set_var("XDG_CONFIG_HOME", "/xdg-probe-root");
     let p = Config::path().expect("path");
     assert_eq!(p, PathBuf::from("/xdg-probe-root/orbiter-rs/config.ini"));
@@ -179,4 +182,94 @@ fn reset_restores_defaults_but_keeps_seen_hint() {
     d.reset();
     assert!(d.first_run_help);
     assert_eq!(d, Config::default());
+}
+
+// ---- Issue #35: "settings don't persist" (Windows double-click) ----------
+
+/// Serialize the tests that mutate the process-wide config-home env vars
+/// (cargo runs tests in one process on many threads).
+#[cfg(test)]
+mod env_guard {
+    use std::sync::Mutex;
+    pub static LOCK: Mutex<()> = Mutex::new(());
+}
+
+#[test]
+fn windows_double_click_home_fallback() {
+    // Double-clicked orbiter-app.exe has NO XDG_CONFIG_HOME and NO HOME;
+    // old Config::path() then returned None and save() silently skipped
+    // writing -> every setting reloaded as default. %APPDATA% is the
+    // Windows convention and must be honoured (USERPROFILE as backstop).
+    let _g = env_guard::LOCK.lock().unwrap();
+    let dir = temp_scratch("win-home");
+    let old = [
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("APPDATA"),
+        std::env::var_os("USERPROFILE"),
+    ];
+    std::env::remove_var("XDG_CONFIG_HOME");
+    std::env::set_var("APPDATA", &dir);
+    std::env::remove_var("USERPROFILE");
+    let p = Config::path().expect("APPDATA-based path");
+    assert_eq!(p, dir.join("orbiter-rs").join("config.ini"));
+    std::env::remove_var("APPDATA");
+    std::env::set_var("USERPROFILE", &dir);
+    let p2 = Config::path().expect("USERPROFILE-based path");
+    assert_eq!(
+        p2,
+        dir.join("AppData")
+            .join("Roaming")
+            .join("orbiter-rs")
+            .join("config.ini")
+    );
+    for k in ["XDG_CONFIG_HOME", "APPDATA", "USERPROFILE"] {
+        std::env::remove_var(k);
+    }
+    for (k, v) in [
+        ("XDG_CONFIG_HOME", &old[0]),
+        ("APPDATA", &old[1]),
+        ("USERPROFILE", &old[2]),
+    ] {
+        if let Some(v) = v {
+            std::env::set_var(k, v);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ui_button_edits_persist_through_config_home_paths() {
+    // The exact persistence chain of the Settings-tab widgets and the
+    // +/- / Reset buttons: mutate the live Config -> dirty-mirror `save()`
+    // -> next boot `Config::load()` sees the values (issue #35 "settings
+    // don't save").
+    let _g = env_guard::LOCK.lock().unwrap();
+    let dir = temp_scratch("ui-path");
+    let old_xdg = std::env::var_os("XDG_CONFIG_HOME");
+    std::env::set_var("XDG_CONFIG_HOME", &dir);
+    // +/- button -> zoom mirror -> save
+    let mut c = Config::load();
+    c.ui_zoom = 1.35;
+    c.show_hud = false;
+    c.camera_speed = 2.25;
+    c.last_scenario = Some(dir.join("Scenarios/Missions/demo.scn"));
+    c.save().expect("save via Config::path");
+    let file = dir.join("orbiter-rs").join("config.ini");
+    assert!(file.is_file(), "config.ini must land in the config home");
+    let back = Config::load();
+    assert_eq!(back, c, "boot reload must see every button edit");
+    // Reset button: reset() + save() persists defaults.
+    let mut c = Config::load();
+    c.reset();
+    c.save().unwrap();
+    let back = Config::load();
+    assert_eq!(back.ui_zoom, 1.0);
+    assert!(back.last_scenario.is_none());
+    assert!(back.show_hud);
+    if let Some(v) = old_xdg {
+        std::env::set_var("XDG_CONFIG_HOME", v);
+    } else {
+        std::env::remove_var("XDG_CONFIG_HOME");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
