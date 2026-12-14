@@ -339,6 +339,25 @@ static const DeclMESH *shim_mesh_lookup(const char *fname)
 #define SSV_MESH_ROOT_DEFAULT ""
 #endif
 
+#ifdef _WIN32
+/* mingw CRT has no realpath; canonical-path + existence check via Win32. */
+#include <windows.h>
+static char *realpath(const char *p, char *buf)
+{
+    char full[4096];
+    DWORD n = GetFullPathNameA(p, sizeof full, full, NULL);
+    if (!n || n >= sizeof full) return NULL;
+    if (GetFileAttributesA(full) == INVALID_FILE_ATTRIBUTES) return NULL;
+    DWORD len = n;
+    if (len > 3 && full[len - 1] == '\\') len--; /* trim trailing sep */
+    char *out = buf ? buf : (char *)malloc(len + 1);
+    if (!out) return NULL;
+    memcpy(out, full, len);
+    out[len] = 0;
+    return out;
+}
+#endif
+
 static bool mesh_root_exists(const std::string &root)
 {
     if (root.empty())
