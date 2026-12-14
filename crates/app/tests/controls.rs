@@ -37,6 +37,13 @@ fn binding_table_maps_keys_to_effects_and_unknown_keys_noop() {
         (KeyCode::KeyS, KeyAction::PitchDown),
         (KeyCode::ArrowDown, KeyAction::PitchDown),
         (KeyCode::KeyE, KeyAction::ZoomOut),
+        // Q is zoom-IN now (it used to hard-quit mid-flight — retired by
+        // user directive; quit lives only in the Esc menu).
+        (KeyCode::KeyQ, KeyAction::ZoomIn),
+        // Pilot-mode keys (C toggle, Z/V roll).
+        (KeyCode::KeyC, KeyAction::PilotToggle),
+        (KeyCode::KeyZ, KeyAction::RollLeft),
+        (KeyCode::KeyV, KeyAction::RollRight),
         (KeyCode::KeyT, KeyAction::ThrottleUp),
         (KeyCode::KeyG, KeyAction::ThrottleDown),
         (KeyCode::KeyX, KeyAction::Cutoff),
@@ -50,7 +57,8 @@ fn binding_table_maps_keys_to_effects_and_unknown_keys_noop() {
         (KeyCode::KeyU, KeyAction::UndockFocus),
         (KeyCode::KeyK, KeyAction::DockDebugToggle),
         (KeyCode::F9, KeyAction::Save),
-        (KeyCode::KeyQ, KeyAction::Quit),
+        // KeyQ -> ZoomIn is asserted above; Q->Quit is DEAD (user directive,
+        // see no_physical_key_quits_the_game).
         // T36: Escape is no longer a Quit key — it opens/closes the overlay
         // menu (sim) or is a no-op (Launchpad), handled in app.rs directly.
     ];
@@ -61,14 +69,13 @@ fn binding_table_maps_keys_to_effects_and_unknown_keys_noop() {
     for key in [
         KeyCode::F1,
         KeyCode::Digit5,
-        KeyCode::KeyV,
         KeyCode::Space,
         KeyCode::Escape,
     ] {
         let action = key_action(&code(key));
         assert_eq!(action, None, "{key:?} must be unbound");
         let event = action.map(Event::Key);
-        assert!(event.and_then(|e| controls::classify(&e)).is_none());
+        assert!(event.and_then(|e| controls::classify_look(&e)).is_none());
     }
 }
 
@@ -98,14 +105,14 @@ fn classify_maps_events_to_effects() {
         (ZoomOut, Effect::Camera(InputEvent::KeyPress(Key::ZoomOut))),
     ];
     for (key, effect) in cases {
-        assert_eq!(controls::classify(&Event::Key(key)), Some(effect));
+        assert_eq!(controls::classify_look(&Event::Key(key)), Some(effect));
     }
     assert_eq!(
-        controls::classify(&Event::Scroll(1.5)),
+        controls::classify_look(&Event::Scroll(1.5)),
         Some(Effect::Camera(InputEvent::Scroll(1.5)))
     );
     assert_eq!(
-        controls::classify(&Event::MouseDelta { dx: 3.0, dy: -2.0 }),
+        controls::classify_look(&Event::MouseDelta { dx: 3.0, dy: -2.0 }),
         Some(Effect::Camera(InputEvent::MouseDelta { dx: 3.0, dy: -2.0 }))
     );
 }
@@ -118,52 +125,52 @@ fn throttle_warp_clamps_and_cutoff_zeroes() {
     assert_eq!((c.throttle, c.warp), (0.0, WARP_MIN));
     for _ in 0..5 {
         assert_eq!(
-            c.apply(controls::classify(&Event::Key(KeyAction::ThrottleUp))),
+            c.apply(controls::classify_look(&Event::Key(KeyAction::ThrottleUp))),
             Command::None
         );
     }
     assert_eq!(c.throttle, 1.0, "T clamps at full after 4 steps");
     for _ in 0..8 {
-        c.apply(controls::classify(&Event::Key(KeyAction::ThrottleDown)));
+        c.apply(controls::classify_look(&Event::Key(KeyAction::ThrottleDown)));
     }
     assert_eq!(c.throttle, 0.0, "G clamps at zero");
     for _ in 0..3 {
-        c.apply(controls::classify(&Event::Key(KeyAction::ThrottleUp)));
+        c.apply(controls::classify_look(&Event::Key(KeyAction::ThrottleUp)));
     }
     assert_eq!(c.throttle, 0.75);
-    c.apply(controls::classify(&Event::Key(KeyAction::Cutoff)));
+    c.apply(controls::classify_look(&Event::Key(KeyAction::Cutoff)));
     assert_eq!(c.throttle, 0.0, "X = cutoff zeroes throttle");
     // warp: 1x -> 512x -> clamps 1000x; back down halves; never below 1x
     for _ in 0..10 {
-        c.apply(controls::classify(&Event::Key(KeyAction::WarpFaster)));
+        c.apply(controls::classify_look(&Event::Key(KeyAction::WarpFaster)));
     }
     assert_eq!(c.warp, WARP_MAX, "warp clamps at 1000 (2^10 = 1024)");
     for _ in 0..15 {
-        c.apply(controls::classify(&Event::Key(KeyAction::WarpSlower)));
+        c.apply(controls::classify_look(&Event::Key(KeyAction::WarpSlower)));
     }
     assert_eq!(c.warp, WARP_MIN, "warp clamps at 1x");
     // non-flight effects come back as Commands
     let mut d = Controls::default();
     assert_eq!(
-        d.apply(controls::classify(&Event::Key(KeyAction::FocusNext))),
+        d.apply(controls::classify_look(&Event::Key(KeyAction::FocusNext))),
         Command::Focus
     );
     // T27: F9 press -> Save command (pure mapping, no window)
     assert_eq!(key_action(&code(KeyCode::F9)), Some(KeyAction::Save));
     assert_eq!(
-        d.apply(controls::classify(&Event::Key(KeyAction::Save))),
+        d.apply(controls::classify_look(&Event::Key(KeyAction::Save))),
         Command::Save
     );
     assert_eq!(
-        d.apply(controls::classify(&Event::Key(KeyAction::AttitudeHold))),
+        d.apply(controls::classify_look(&Event::Key(KeyAction::AttitudeHold))),
         Command::SetAttitude(Attitude::Hold)
     );
     assert_eq!(
-        d.apply(controls::classify(&Event::Key(KeyAction::Quit))),
+        d.apply(controls::classify_look(&Event::Key(KeyAction::Quit))),
         Command::Quit
     );
     assert_eq!(
-        d.apply(controls::classify(&Event::Scroll(-1.0))),
+        d.apply(controls::classify_look(&Event::Scroll(-1.0))),
         Command::Camera(InputEvent::Scroll(-1.0))
     );
     assert_eq!(d.apply(None), Command::None, "no effect = no command");
@@ -310,7 +317,7 @@ fn shot_bin_writes_nonblack_png_without_display() {
 /// their effects and reach the app loop as Commands.
 #[test]
 fn ap_and_brake_bindings_classify() {
-    let ev = |k| controls::classify(&Event::Key(k));
+    let ev = |k| controls::classify_look(&Event::Key(k));
     assert_eq!(ev(KeyAction::ApCycle), Some(Effect::ApCycle));
     assert_eq!(ev(KeyAction::BrakeToggle), Some(Effect::BrakeToggle));
     // physical keys (must mirror app::key_action / KEY_HELP, T36 rule)
@@ -323,6 +330,7 @@ fn ap_and_brake_bindings_classify() {
     let mut c = Controls {
         throttle: 0.4,
         warp: 8.0,
+        ..Default::default()
     };
     assert_eq!(c.apply(ev(KeyAction::ApCycle)), Command::ApCycle);
     assert_eq!(c.apply(ev(KeyAction::BrakeToggle)), Command::BrakeToggle);
@@ -335,7 +343,7 @@ fn ap_and_brake_bindings_classify() {
 /// 2024 Keymap.cpp has no light key; DG uses the VC panel switch).
 #[test]
 fn lights_toggle_classifies() {
-    let ev = |k| controls::classify(&Event::Key(k));
+    let ev = |k| controls::classify_look(&Event::Key(k));
     assert_eq!(ev(KeyAction::LightsToggle), Some(Effect::Lights));
     assert_eq!(
         key_action(&code(KeyCode::KeyL)),
@@ -344,6 +352,7 @@ fn lights_toggle_classifies() {
     let mut c = Controls {
         throttle: 0.4,
         warp: 8.0,
+        ..Default::default()
     };
     assert_eq!(c.apply(ev(KeyAction::LightsToggle)), Command::Lights);
     assert_eq!(c.throttle, 0.4);
@@ -358,7 +367,7 @@ fn lights_toggle_classifies() {
 fn f_focus_command_preserves_camera_orbit_state() {
     use app::camera::{CameraTarget, InputEvent, Key, OrbitCamera};
     let mut ctrl = Controls::default();
-    let cmd = ctrl.apply(controls::classify(&Event::Key(
+    let cmd = ctrl.apply(controls::classify_look(&Event::Key(
         key_action(&code(KeyCode::KeyF)).expect("F is bound"),
     )));
     assert_eq!(cmd, Command::Focus, "F key -> focus command");
@@ -385,4 +394,170 @@ fn f_focus_command_preserves_camera_orbit_state() {
         (yaw, pitch, dist, zoom, vel_yaw),
         "orbit state reset by focus transition"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Pilot mode (WASD flies the focus vessel; C toggles; no key quits)
+// ---------------------------------------------------------------------------
+
+use app::controls::Mode;
+use app::pad_registry::PadAxis;
+
+/// PILOT (default): WASD/arrows classify to RCS PadAxis effects — the SAME
+/// actuation events the gamepad emits — press = full level, release = 0,
+/// routed by `app::latch_rcs_axis` into the focus vessel's RCS bits via
+/// `RcsInput::from_levels` (asserted bit-for-bit here, no sim needed).
+#[test]
+fn pilot_wasd_produces_attitude_torque_routed_to_rcs_bits() {
+    // binding -> effect per key, press + release
+    let press = |k: KeyCode| {
+        let a = key_action(&code(k)).expect("bound");
+        controls::classify(&Event::Key(a), Mode::Pilot).expect("pilot effect")
+    };
+    let release = |k: KeyCode| {
+        let a = key_action(&code(k)).expect("bound");
+        controls::classify(&Event::KeyRelease(a), Mode::Pilot).expect("pilot release")
+    };
+    use Effect::PadAxis as PA;
+    assert_eq!(press(KeyCode::KeyW), PA { axis: PadAxis::Pitch, level: 1.0 });
+    assert_eq!(press(KeyCode::ArrowDown), PA { axis: PadAxis::Pitch, level: -1.0 });
+    assert_eq!(press(KeyCode::KeyA), PA { axis: PadAxis::Yaw, level: 1.0 });
+    assert_eq!(press(KeyCode::KeyD), PA { axis: PadAxis::Yaw, level: -1.0 });
+    assert_eq!(press(KeyCode::KeyZ), PA { axis: PadAxis::Roll, level: 1.0 });
+    assert_eq!(press(KeyCode::KeyV), PA { axis: PadAxis::Roll, level: -1.0 });
+    assert_eq!(release(KeyCode::KeyW), PA { axis: PadAxis::Pitch, level: 0.0 });
+
+    // Command routing + latch -> focus-vessel RCS bits (exact draw_frame
+    // fold: from_levels(Vec3(pitch, yaw, roll))).
+    let mut c = Controls::default();
+    let mut latch = [0.0f64; 3];
+    let cmd = c.apply(controls::classify(
+        &Event::Key(KeyAction::PitchUp),
+        Mode::Pilot,
+    ));
+    match cmd {
+        Command::PadAxis { axis, level } => {
+            assert_eq!(axis, PadAxis::Pitch);
+            app::app::latch_rcs_axis(&mut latch, axis, level);
+        }
+        other => panic!("expected PadAxis command, got {other:?}"),
+    }
+    let bits = physics::RcsInput::from_levels(obcore::Vec3::new(latch[1], latch[2], latch[0]));
+    assert_eq!(bits, physics::RcsInput(physics::RcsInput::FORWARD), "W press = pitch +X bit");
+    // release zeroes the latch bit again
+    let cmd = c.apply(controls::classify(
+        &Event::KeyRelease(KeyAction::PitchUp),
+        Mode::Pilot,
+    ));
+    if let Command::PadAxis { axis, level } = cmd {
+        app::app::latch_rcs_axis(&mut latch, axis, level);
+    }
+    let bits = physics::RcsInput::from_levels(obcore::Vec3::new(latch[1], latch[2], latch[0]));
+    assert_eq!(bits.0, 0, "release must silence the RCS bits");
+}
+
+/// Default mode is Pilot (scenario boot is flyable); C toggles both ways;
+/// in LOOK the same WASD keys produce Camera events (the classic mapping).
+#[test]
+fn c_toggles_pilot_look_and_wasd_follows_mode() {
+    let mut c = Controls::default();
+    assert_eq!(c.mode, Mode::Pilot);
+    let cmd = c.apply(controls::classify(
+        &Event::Key(KeyAction::PilotToggle),
+        Mode::Pilot,
+    ));
+    assert_eq!(cmd, Command::ModeChanged(Mode::Look));
+    assert_eq!(c.mode, Mode::Look);
+    assert_eq!(
+        controls::classify(&Event::Key(KeyAction::PitchUp), Mode::Look),
+        Some(Effect::Camera(app::camera::InputEvent::KeyPress(
+            app::camera::Key::PitchUp
+        )))
+    );
+    // roll keys are pilot-only no-ops in Look; releases too
+    assert_eq!(controls::classify(&Event::Key(KeyAction::RollLeft), Mode::Look), None);
+    assert_eq!(
+        controls::classify(&Event::KeyRelease(KeyAction::PitchUp), Mode::Look),
+        None
+    );
+    // toggle back
+    let cmd = c.apply(controls::classify(
+        &Event::Key(KeyAction::PilotToggle),
+        Mode::Look,
+    ));
+    assert_eq!(cmd, Command::ModeChanged(Mode::Pilot));
+    assert_eq!(c.mode, Mode::Pilot);
+}
+
+/// Q-QUIT MUST DIE (user directive): walking the physical-key map, NO key
+/// produces Quit in either mode, in either press phase; Q itself is ZoomIn.
+#[test]
+fn no_physical_key_quits_the_game() {
+    let letters = "abcdefghijklmnopqrstuvwxyz".chars();
+    let mut codes: Vec<KeyCode> = letters
+        .map(|c| match c {
+            'a' => KeyCode::KeyA, 'b' => KeyCode::KeyB, 'c' => KeyCode::KeyC,
+            'd' => KeyCode::KeyD, 'e' => KeyCode::KeyE, 'f' => KeyCode::KeyF,
+            'g' => KeyCode::KeyG, 'h' => KeyCode::KeyH, 'i' => KeyCode::KeyI,
+            'j' => KeyCode::KeyJ, 'k' => KeyCode::KeyK, 'l' => KeyCode::KeyL,
+            'm' => KeyCode::KeyM, 'n' => KeyCode::KeyN, 'o' => KeyCode::KeyO,
+            'p' => KeyCode::KeyP, 'q' => KeyCode::KeyQ, 'r' => KeyCode::KeyR,
+            's' => KeyCode::KeyS, 't' => KeyCode::KeyT, 'u' => KeyCode::KeyU,
+            'v' => KeyCode::KeyV, 'w' => KeyCode::KeyW, 'x' => KeyCode::KeyX,
+            'y' => KeyCode::KeyY, 'z' => KeyCode::KeyZ,
+            _ => unreachable!(),
+        })
+        .collect();
+    codes.extend([
+        KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight,
+        KeyCode::Space, KeyCode::Tab, KeyCode::Enter, KeyCode::Escape, KeyCode::Backspace,
+        KeyCode::BracketLeft, KeyCode::BracketRight, KeyCode::Comma, KeyCode::Period,
+        KeyCode::Slash, KeyCode::Semicolon, KeyCode::Minus, KeyCode::Equal, KeyCode::Quote,
+        KeyCode::Backslash, KeyCode::Backquote, KeyCode::Home, KeyCode::End, KeyCode::PageUp,
+        KeyCode::PageDown, KeyCode::Insert, KeyCode::Delete, KeyCode::F1, KeyCode::F2,
+        KeyCode::F3, KeyCode::F4, KeyCode::F5, KeyCode::F6, KeyCode::F7, KeyCode::F8,
+        KeyCode::F9, KeyCode::F10, KeyCode::F11, KeyCode::F12,
+        KeyCode::Digit0, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4,
+        KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9,
+    ]);
+    assert_eq!(key_action(&code(KeyCode::KeyQ)), Some(KeyAction::ZoomIn));
+    for kc in codes {
+        let Some(action) = key_action(&code(kc)) else {
+            continue;
+        };
+        assert_ne!(action, KeyAction::Quit, "{kc:?} must not map to Quit");
+        for mode in [Mode::Look, Mode::Pilot] {
+            for ev in [Event::Key(action), Event::KeyRelease(action)] {
+                let mut c = Controls::default();
+                let cmd = c.apply(controls::classify(&ev, mode));
+                assert_ne!(cmd, Command::Quit, "{kc:?} {ev:?} {mode:?} must not quit");
+            }
+        }
+    }
+}
+
+/// `--input-script` parsing: press/release, names, errors.
+#[test]
+fn input_script_parses_press_release_and_rejects_junk() {
+    use app::app::parse_script;
+    assert_eq!(
+        parse_script("30:W+300:^W").unwrap(),
+        vec![
+            (30, KeyAction::PitchUp, true),
+            (300, KeyAction::PitchUp, false),
+        ]
+    );
+    assert_eq!(
+        parse_script("20:T+21:T").unwrap(),
+        vec![(20, KeyAction::ThrottleUp, true), (21, KeyAction::ThrottleUp, true)]
+    );
+    assert_eq!(
+        parse_script("5:Up").unwrap(),
+        vec![(5, KeyAction::PitchUp, true)]
+    );
+    assert!(parse_script("20W").is_err()); // no colon
+    assert!(parse_script("x:W").is_err()); // bad frame
+    assert!(parse_script("1:§").is_err()); // unknown key
+    assert!(parse_script("1:F2").is_err()); // bound? F2 unbound -> error
+    assert_eq!(parse_script("").unwrap(), vec![]);
 }

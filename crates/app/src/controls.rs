@@ -21,16 +21,37 @@ pub const WARP_MAX: f64 = 1000.0;
 /// Per-press warp multiplier (`]`) and its inverse (`[`).
 pub const WARP_FACTOR: f64 = 2.0;
 
+/// Pilot/Look input mode (Pilot is the default: WASD/arrows fly the focus
+/// vessel through the SAME RCS torque latch as the gamepad; Look is the
+/// classic free orbit camera). C toggles (`KeyAction::PilotToggle`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Pilot,
+    Look,
+}
+
+impl Default for Mode {
+    fn default() -> Self {
+        Mode::Pilot
+    }
+}
+
 /// Logical key press (winit-free; `app.rs::key_action` maps physical keys).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAction {
-    // camera (arrows + WASD, Q/E zoom)
+    // camera (arrows + WASD, Q/E zoom) — in Pilot mode these same keys fly
+    // the vessel (attitude torque), see `classify`
     YawLeft,
     YawRight,
     PitchUp,
     PitchDown,
     ZoomIn,
     ZoomOut,
+    /// Pilot-mode roll on body +Z (RCS torque axis; Look mode: no-op).
+    RollLeft,
+    RollRight,
+    /// C: toggle Pilot/Look input mode.
+    PilotToggle,
     // flight
     ThrottleUp,
     ThrottleDown,
@@ -69,6 +90,8 @@ pub enum KeyAction {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     Key(KeyAction),
+    /// Key release (only the Pilot-mode attitude keys consume it).
+    KeyRelease(KeyAction),
     MouseDelta {
         dx: f64,
         dy: f64,
@@ -126,6 +149,8 @@ pub enum Effect {
     Undock,
     /// L: toggle exterior light emitters (T48, issue #8).
     Lights,
+    /// C: toggle Pilot/Look input mode (folded by [`Controls::apply`]).
+    ModeToggle,
     /// T45: gamepad analog axis, level already deadzone/sensitivity-curved.
     /// Roll/Pitch/Yaw feed the focus vessel's RCS torque bits; Throttle is
     /// a signed per-frame ramp rate the app folds with dt.
@@ -144,9 +169,40 @@ pub enum Effect {
 
 /// Map one input event to its effect (`None` = unhandled, e.g. an unknown
 /// key never produces an event — this arm is the no-op backstop).
-pub fn classify(ev: &Event) -> Option<Effect> {
+///
+/// `mode` selects the WASD/arrows semantics: `Mode::Look` keeps the classic
+/// camera mapping; `Mode::Pilot` (default) routes the four attitude keys plus
+/// Z/V roll to the SAME RCS torque latch as the gamepad, reusing
+/// [`Effect::PadAxis`] verbatim — keyboard becomes just another PadAxis
+/// source, one actuation path, no physics fork. Levels follow the
+/// [`physics::RcsInput`] torque-axis convention (pitch +X, yaw +Y, roll +Z):
+/// W/A/Z press = +1, S/D/V press = -1, release = 0. Zoom (wheel, Q/E) and
+/// mouse remain camera events in BOTH modes — `app.rs::run_command` keeps
+/// only the distance ones live during Pilot (they drive chase distance).
+pub fn classify(ev: &Event, mode: Mode) -> Option<Effect> {
+    // Pilot-mode attitude keys: the six flight axes, press = full level,
+    // release = zero (the app latches levels like the pad axes do).
+    let attitude = |k: KeyAction, pressed: bool| -> Option<Effect> {
+        use crate::pad_registry::PadAxis as A;
+        let (axis, sign) = match k {
+            KeyAction::PitchUp => (A::Pitch, 1.0),
+            KeyAction::PitchDown => (A::Pitch, -1.0),
+            KeyAction::YawLeft => (A::Yaw, 1.0),
+            KeyAction::YawRight => (A::Yaw, -1.0),
+            KeyAction::RollLeft => (A::Roll, 1.0),
+            KeyAction::RollRight => (A::Roll, -1.0),
+            _ => return None,
+        };
+        Some(Effect::PadAxis {
+            axis,
+            level: if pressed { sign } else { 0.0 },
+        })
+    };
     Some(match *ev {
         Event::Key(k) => match k {
+            k if mode == Mode::Pilot && attitude(k, true).is_some() => {
+                return attitude(k, true)
+            }
             KeyAction::YawLeft => {
                 Effect::Camera(camera::InputEvent::KeyPress(camera::Key::YawLeft))
             }
@@ -163,6 +219,10 @@ pub fn classify(ev: &Event) -> Option<Effect> {
             KeyAction::ZoomOut => {
                 Effect::Camera(camera::InputEvent::KeyPress(camera::Key::ZoomOut))
             }
+            // Pilot-only keys: Look mode has no roll binding and the mode
+            // toggle is the same event in both modes.
+            KeyAction::RollLeft | KeyAction::RollRight => return None,
+            KeyAction::PilotToggle => Effect::ModeToggle,
             KeyAction::ThrottleUp => Effect::Throttle(THROTTLE_STEP),
             KeyAction::ThrottleDown => Effect::Throttle(-THROTTLE_STEP),
             KeyAction::Cutoff => Effect::Cutoff,
@@ -182,6 +242,15 @@ pub fn classify(ev: &Event) -> Option<Effect> {
         },
         Event::MouseDelta { dx, dy } => Effect::Camera(camera::InputEvent::MouseDelta { dx, dy }),
         Event::Scroll(amount) => Effect::Camera(camera::InputEvent::Scroll(amount)),
+        // Releases only zero a latched Pilot attitude key; every other
+        // release is unhandled (press-time semantics elsewhere).
+        Event::KeyRelease(k) => {
+            return if mode == Mode::Pilot {
+                attitude(k, false)
+            } else {
+                None
+            }
+        }
         // T45: pad axes/buttons arrive pre-mapped and pre-curved (see
         // `crate::pad_registry`); button effects are the SAME Effect
         // values as their keyboard twins (parity asserted in
@@ -195,6 +264,12 @@ pub fn classify(ev: &Event) -> Option<Effect> {
         },
         Event::PadMenu => Effect::PadMenu,
     })
+}
+
+/// [`classify`] under the classic `Mode::Look` semantics (WASD = camera).
+/// Kept for tests and callers that predate Pilot mode.
+pub fn classify_look(ev: &Event) -> Option<Effect> {
+    classify(ev, Mode::Look)
 }
 
 /// What the app loop must do beyond flight-state bookkeeping.
@@ -228,17 +303,23 @@ pub enum Command {
     },
     /// T45: gamepad Start — toggle the Esc menu (app-side).
     PadMenu,
+    /// C: the Pilot/Look mode just toggled (app clears its attitude latch +
+    /// re-snaps the chase cam; the new mode is `scene.controls.mode`).
+    ModeChanged(Mode),
     /// Exit the event loop.
     Quit,
 }
 
-/// Flight-state controls: throttle (0..1) + time-warp factor (1..1000).
+/// Flight-state controls: throttle (0..1) + time-warp factor (1..1000) +
+/// Pilot/Look input mode (Pilot by default, so a scenario boot is flyable).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Controls {
     /// Main-engine throttle, 0..1.
     pub throttle: f64,
     /// Time-warp factor (sim seconds per real second).
     pub warp: f64,
+    /// Pilot/Look input mode (C toggles).
+    pub mode: Mode,
 }
 
 impl Default for Controls {
@@ -246,6 +327,7 @@ impl Default for Controls {
         Controls {
             throttle: 0.0,
             warp: WARP_MIN,
+            mode: Mode::default(),
         }
     }
 }
@@ -277,6 +359,13 @@ impl Controls {
             Some(Effect::DockDebug) => Command::DockDebug,
             Some(Effect::Undock) => Command::Undock,
             Some(Effect::Lights) => Command::Lights,
+            Some(Effect::ModeToggle) => {
+                self.mode = match self.mode {
+                    Mode::Pilot => Mode::Look,
+                    Mode::Look => Mode::Pilot,
+                };
+                Command::ModeChanged(self.mode)
+            }
             Some(Effect::PadAxis { axis, level }) => Command::PadAxis { axis, level },
             Some(Effect::PadMenu) => Command::PadMenu,
             Some(Effect::Quit) => Command::Quit,

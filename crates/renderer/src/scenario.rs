@@ -570,7 +570,8 @@ impl VesselModels {
                 None => buckets.push((tex, albedo, vec![i])),
             }
         }
-        buckets
+        let mut missed: Vec<String> = Vec::new();
+        let parts: Vec<VesselPart> = buckets
             .into_iter()
             .map(|(tex, albedo, idx)| {
                 let mut sub = msh::Mesh {
@@ -581,13 +582,18 @@ impl VesselModels {
                     ..Default::default()
                 };
                 sub.line_groups.clear(); // vessels draw triangle groups only
-                let textures = tex.and_then(|_| {
+                let textures = tex.and_then(|name| {
                     let set = renderer.bind_textures_with_night(
                         &sub,
                         |n| assets.resolve_texture(n),
                         |n| assets.resolve_night_for(n),
                     );
-                    (!set.textures.is_empty()).then_some(set)
+                    if set.textures.is_empty() {
+                        missed.push(name);
+                        None
+                    } else {
+                        Some(set)
+                    }
                 });
                 VesselPart {
                     mesh: renderer.upload_mesh(&sub),
@@ -595,7 +601,25 @@ impl VesselModels {
                     textures,
                 }
             })
-            .collect()
+            .collect();
+        // Never let "untextured" pass silently: name the misses (first 5)
+        // once per mesh load, with the roots that were consulted.
+        if !missed.is_empty() {
+            let roots = assets
+                .roots
+                .iter()
+                .map(|r| r.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let shown = missed.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+            eprintln!(
+                "warning: mesh '{}': {} unresolved texture name(s) [{shown}{}] under roots [{roots}]",
+                mesh.name,
+                missed.len(),
+                if missed.len() > 5 { ", ..." } else { "" }
+            );
+        }
+        parts
     }
 
     /// (parts, radius m) for a class; `None` = unresolved (caller draws the
@@ -683,7 +707,7 @@ impl VesselModels {
 /// angles, else legacy `AROT x y z` (degrees) from the unknown keys, else
 /// identity. shortcut: Euler order Z(aim)·Y(pbr)·X(panel), AROT on (z,y,x);
 /// exact upstream mesh-frame conventions upgrade when frame archaeology lands.
-fn vessel_attitude(v: &scn::Vessel) -> Mat3 {
+pub fn vessel_attitude(v: &scn::Vessel) -> Mat3 {
     if let Some(a) = &v.attitude {
         let deg = |x: Option<f64>| x.unwrap_or(0.0).to_radians();
         return Mat3::rotation_z(deg(a.aim))

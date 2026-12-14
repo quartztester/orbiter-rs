@@ -500,11 +500,14 @@ pub fn confirm_selection(entries: &[MenuEntry], sel: Option<usize>) -> Option<&P
 /// Keys stay here (ids); action prose is owned by [`crate::ui_text`]
 /// (issue #20 string table).
 pub const KEYMAP: &[(&str, &str)] = &[
-    ("W/S, Up/Down", crate::ui_text::CAM_PITCH_ACTION),
-    ("A/D, Left/Right", crate::ui_text::CAM_YAW_ACTION),
-    ("E", crate::ui_text::CAM_ZOOM_OUT_ACTION),
+    ("C", crate::ui_text::PILOT_TOGGLE_ACTION),
+    ("W/S, Up/Down", crate::ui_text::FLY_PITCH_ACTION),
+    ("A/D, Left/Right", crate::ui_text::FLY_YAW_ACTION),
+    ("Z / V", crate::ui_text::FLY_ROLL_ACTION),
+    ("W/S + A/D (look)", crate::ui_text::CAM_ORBIT_KEYS_ACTION),
+    ("Q / E", crate::ui_text::CAM_ZOOM_WHEEL_ACTION),
     ("mouse wheel", crate::ui_text::CAM_ZOOM_WHEEL_ACTION),
-    ("mouse drag", crate::ui_text::CAM_ORBIT_ACTION),
+    ("mouse drag (look)", crate::ui_text::CAM_ORBIT_ACTION),
     ("T / G", crate::ui_text::THROTTLE_UP_DOWN),
     ("X", crate::ui_text::ENGINE_CUTOFF_ACTION),
     ("P / R / H", crate::ui_text::PRO_RET_HOLD_ACTION),
@@ -513,7 +516,6 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("F9", crate::ui_text::SAVE_SCENARIO_ACTION),
     ("Esc", crate::ui_text::MENU_OVERLAY_ACTION),
     ("M", crate::ui_text::MODULES_ACTION),
-    ("Q", crate::ui_text::QUIT_ACTION),
 ];
 
 /// T45 (issue #1) default gamepad bindings, mirroring

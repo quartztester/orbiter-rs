@@ -70,6 +70,12 @@ pub const PADS_LINE: &str = "pads: {} (first = active)";
 // ---- Keybinding help table actions (menu::KEYMAP) ----------------------
 
 pub const CAM_PITCH_ACTION: &str = "camera pitch up/down";
+/// Pilot/Look mode toggle (C) — Pilot is the default at scenario load.
+pub const PILOT_TOGGLE_ACTION: &str = "pilot / look mode";
+pub const FLY_PITCH_ACTION: &str = "fly: pitch (pilot) / camera pitch (look)";
+pub const FLY_YAW_ACTION: &str = "fly: yaw (pilot) / camera yaw (look)";
+pub const FLY_ROLL_ACTION: &str = "fly: roll (pilot)";
+pub const CAM_ORBIT_KEYS_ACTION: &str = "orbit camera keys (look mode)";
 pub const CAM_YAW_ACTION: &str = "camera yaw left/right";
 pub const CAM_ZOOM_OUT_ACTION: &str = "camera zoom out";
 pub const CAM_ZOOM_WHEEL_ACTION: &str = "camera zoom in/out";
@@ -104,7 +110,7 @@ pub const ESC_MENU_HEADER: &str = "Menu";
 pub const RESUME_BUTTON: &str = "Resume";
 pub const SAVE_SCENARIO_BUTTON: &str = "Save scenario";
 pub const BACK_TO_MENU_BUTTON: &str = "Back to main menu";
-pub const ESC_KEY_HINTS: &str = "Esc = resume | Q = quit";
+pub const ESC_KEY_HINTS: &str = "Esc = resume | Quit = the button below";
 
 // ---- Settings page ------------------------------------------------------
 
@@ -138,8 +144,9 @@ pub const SAVED_ON_CHANGE: &str = "saved on change: {}";
 /// re-exported as `hud::KEY_HELP`).
 pub const KEY_HELP: &str = "T/G thr +/- | X cut | P/R/H pro/ret/hold | N ap cycle | B brake \
                             | U undock | K dock debug | L lights | [ ] warp | F focus | F9 save \
-                            | WASD/arrows cam | wheel zoom \
-                            | drag orbit | Esc menu | Q quit";
+                            | C pilot/look | WASD/arrows fly (pilot) cam (look) \
+                            | Z/V roll (pilot) | Q/E zoom | wheel zoom \
+                            | drag orbit (look) | Esc menu (quit here)";
 
 /// OS window title.
 pub const WINDOW_TITLE: &str = "orbiter-rs";
@@ -249,6 +256,8 @@ mod tests {
         assert_eq!(LAUNCHPAD_HEADER, "Launchpad");
         assert_eq!(RUN_BUTTON, "Run");
         assert_eq!(QUIT_BUTTON, "Quit");
-        assert_eq!(ESC_KEY_HINTS, "Esc = resume | Q = quit");
+        // Q-quit removed by user directive (Q is zoom now); the overlay's
+        // Quit button is the only keyboard-free path out — hint re-pinned.
+        assert_eq!(ESC_KEY_HINTS, "Esc = resume | Quit = the button below");
     }
 }

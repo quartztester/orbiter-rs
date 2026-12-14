@@ -76,6 +76,9 @@ pub struct Hud {
     /// `PAD <name>` line in the classic neutral vocabulary. `None` = no
     /// pad connected (line omitted, pinned lines[0..3] never shift).
     pub pad: Option<String>,
+    /// Pilot/Look input mode tag appended to the top status line (`[PILOT]`
+    /// / `[LOOK]`); mirrors `controls::Controls::mode` every frame.
+    pub pilot: bool,
 }
 
 /// Keybinding help line painted verbatim — must mirror `app::key_action`
@@ -117,6 +120,7 @@ impl Hud {
             orbit: None,
             notice: None,
             pad: None,
+            pilot: true,
         }
     }
 
@@ -132,10 +136,11 @@ impl Hud {
         let s = &self.summary;
         let mut v = vec![
             format!(
-                "{} | focus {} | fps {:.0}",
+                "{} | focus {} | fps {:.0} | [{}]",
                 s.name,
                 self.focused.as_deref().unwrap_or("-"),
-                self.fps
+                self.fps,
+                if self.pilot { "PILOT" } else { "LOOK" }
             ),
             format!(
                 "bodies {} | vessels [{}]",

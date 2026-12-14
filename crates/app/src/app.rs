@@ -36,7 +36,8 @@ use winit::window::{Window, WindowId};
 
 /// Parsed command line:
 /// `orbiter-app [scn] [--vessel NAME] [--width N] [--height N] [--shot OUT.png]
-/// [--frames N] [--capture OUT.png] [--save-dir DIR] [--scenario-dir DIR]`.
+/// [--frames N] [--capture OUT.png] [--input-script FRAME:KEY[+...]]
+/// [--save-dir DIR] [--scenario-dir DIR]`.
 /// T36: the scenario is OPTIONAL — without one the app boots to the main
 /// menu (scenario list from `scenarios/` + every `--scenario-dir`).
 #[derive(Clone, Debug)]
@@ -52,6 +53,8 @@ pub struct Args {
     /// T22: on the last frame, read back the surface frame incl. the egui
     /// HUD to this PNG (windowed path only; pairs with `--frames`).
     pub capture: Option<std::path::PathBuf>,
+    /// `--input-script FRAME:KEY[+...]` playtest feed (`^KEY` = release).
+    pub input_script: Option<String>,
     /// T27: F9 scenario saves land here (default: directory of the loaded
     /// scenario, filename `<stem>_saved_<unixts>.scn`). CLI wins over the
     /// persisted `save_dir` setting.
@@ -85,6 +88,7 @@ impl Default for Args {
             shot: None,
             frames: None,
             capture: None,
+            input_script: None,
             save_dir: None,
             scenario_dirs: Vec::new(),
             resolution_explicit: false,
@@ -107,6 +111,11 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--vessel" => a.vessel = Some(next("--vessel")?),
             "--shot" => a.shot = Some(std::path::PathBuf::from(next("--shot")?)),
             "--capture" => a.capture = Some(std::path::PathBuf::from(next("--capture")?)),
+            "--input-script" => {
+                let s = next("--input-script")?;
+                parse_script(&s)?; // validate now; stored raw for App::new
+                a.input_script = Some(s);
+            }
             "--save-dir" => a.save_dir = Some(std::path::PathBuf::from(next("--save-dir")?)),
             "--scenario-dir" => a
                 .scenario_dirs
@@ -150,16 +159,107 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
 }
 
 fn meshes_dir() -> Vec<std::path::PathBuf> {
-    if let Some(r) = std::env::var("ORBITER_REF").ok() {
-        return vec![std::path::PathBuf::from(r)];
+    let mut v: Vec<std::path::PathBuf> = if let Some(r) = std::env::var("ORBITER_REF").ok() {
+        vec![std::path::PathBuf::from(r)]
+    } else {
+        vec![repo_fixture("")]
+    };
+    // SSV host content joins the ClassAssets roots: `ClassAssets::scan`
+    // indexes every .dds/.jpg/.png base-name found under the roots, and SSV
+    // material tables name textures `SSV\OV\foo.dds` while the files live
+    // under SSV/Textures/SSV/OV/ — the base-name index bridges that.
+    // $ORBITER_MESH_ROOT (set to the exe-sibling SSV/Meshes by
+    // paths::apply_defaults) wins; the repo SSV/ checkout is the fallback.
+    if let Some(r) = std::env::var_os("ORBITER_MESH_ROOT") {
+        let p = std::path::PathBuf::from(r);
+        if p.is_dir() {
+            v.push(p.clone());
+            if let Some(sib) = p.parent().map(|d| d.join("Textures")) {
+                if sib.is_dir() {
+                    v.push(sib);
+                }
+            }
+        }
     }
-    vec![repo_fixture("")]
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for sub in ["SSV/Meshes", "SSV/Textures"] {
+        let p = base.join(sub);
+        if p.is_dir() && !v.iter().any(|e| e == &p) {
+            v.push(p);
+        }
+    }
+    v
 }
 
 fn assets_dir() -> std::path::PathBuf {
     std::env::var("ORBITER_ASSETS")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"))
+}
+
+/// Parse a `--input-script` feed: `FRAME:KEY[+FRAME:KEY...]`, where `KEY`
+/// is a bound key name (`W`, `T`, `C`, `Up`…) and `^KEY` denotes RELEASE.
+/// Events replay through `App::route_key` — the exact classify/route path
+/// of real keyboard input — when the drawn frame index reaches FRAME.
+/// (e) `--shot` CI tests unaffected: absent flag = empty queue.
+pub fn parse_script(text: &str) -> Result<Vec<(u64, KeyAction, bool)>, String> {
+    fn key_name_code(name: &str) -> Option<KeyCode> {
+        Some(match name {
+            "Up" => KeyCode::ArrowUp,
+            "Down" => KeyCode::ArrowDown,
+            "Left" => KeyCode::ArrowLeft,
+            "Right" => KeyCode::ArrowRight,
+            "Space" => KeyCode::Space,
+            "Tab" => KeyCode::Tab,
+            "Enter" => KeyCode::Enter,
+            "Escape" => KeyCode::Escape,
+            "F1" => KeyCode::F1,
+            "F9" => KeyCode::F9,
+            "[" => KeyCode::BracketLeft,
+            "]" => KeyCode::BracketRight,
+            s if s.chars().count() == 1 => {
+                match s.to_ascii_uppercase().as_str() {
+                    "A" => KeyCode::KeyA, "B" => KeyCode::KeyB, "C" => KeyCode::KeyC,
+                    "D" => KeyCode::KeyD, "E" => KeyCode::KeyE, "F" => KeyCode::KeyF,
+                    "G" => KeyCode::KeyG, "H" => KeyCode::KeyH, "I" => KeyCode::KeyI,
+                    "J" => KeyCode::KeyJ, "K" => KeyCode::KeyK, "L" => KeyCode::KeyL,
+                    "M" => KeyCode::KeyM, "N" => KeyCode::KeyN, "O" => KeyCode::KeyO,
+                    "P" => KeyCode::KeyP, "Q" => KeyCode::KeyQ, "R" => KeyCode::KeyR,
+                    "S" => KeyCode::KeyS, "T" => KeyCode::KeyT, "U" => KeyCode::KeyU,
+                    "V" => KeyCode::KeyV, "W" => KeyCode::KeyW, "X" => KeyCode::KeyX,
+                    "Y" => KeyCode::KeyY, "Z" => KeyCode::KeyZ,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+    let mut out = Vec::new();
+    if text.trim().is_empty() {
+        return Ok(out);
+    }
+    for item in text.split('+') {
+        let (f, k) = item
+            .split_once(':')
+            .ok_or_else(|| format!("--input-script item {item:?}: expected FRAME:KEY"))?;
+        let frame: u64 = f
+            .trim()
+            .parse()
+            .map_err(|_| format!("--input-script item {item:?}: bad frame"))?;
+        let k = k.trim();
+        let (pressed, k) = match k.strip_prefix('^') {
+            Some(rest) => (false, rest),
+            None => (true, k),
+        };
+        let code = key_name_code(k)
+            .ok_or_else(|| format!("--input-script item {item:?}: unknown key {k:?}"))?;
+        let action = key_action(&winit::keyboard::PhysicalKey::Code(code)).ok_or_else(|| {
+            format!("--input-script item {item:?}: key {k:?} is unbound")
+        })?;
+        out.push((frame, action, pressed));
+    }
+    out.sort_by_key(|e| e.0);
+    Ok(out)
 }
 
 /// Map a physical key to a logical action (T20b binding table; `None` =
@@ -170,12 +270,21 @@ pub fn key_action(key: &PhysicalKey) -> Option<KeyAction> {
         return None;
     };
     Some(match code {
-        // camera: WASD + arrows; wheel zooms (Q is quit, per T20b bindings)
+        // camera / pilot: WASD + arrows (Look mode camera, Pilot mode
+        // vessel attitude — see `controls::classify`); Q/E zoom in/out
         KeyCode::KeyA | KeyCode::ArrowLeft => KeyAction::YawLeft,
         KeyCode::KeyD | KeyCode::ArrowRight => KeyAction::YawRight,
         KeyCode::KeyW | KeyCode::ArrowUp => KeyAction::PitchUp,
         KeyCode::KeyS | KeyCode::ArrowDown => KeyAction::PitchDown,
         KeyCode::KeyE => KeyAction::ZoomOut,
+        // Q is zoom-in. It used to hard-quit mid-flight (the "Q/E crash");
+        // quit now lives ONLY in the Esc menu (Quit button).
+        KeyCode::KeyQ => KeyAction::ZoomIn,
+        // Pilot-mode extras on free keys: C toggles Pilot/Look, Z/V roll
+        // (Look mode: no-ops).
+        KeyCode::KeyC => KeyAction::PilotToggle,
+        KeyCode::KeyZ => KeyAction::RollLeft,
+        KeyCode::KeyV => KeyAction::RollRight,
         // flight
         KeyCode::KeyT => KeyAction::ThrottleUp,
         KeyCode::KeyG => KeyAction::ThrottleDown,
@@ -202,9 +311,6 @@ pub fn key_action(key: &PhysicalKey) -> Option<KeyAction> {
         KeyCode::KeyL => KeyAction::LightsToggle,
         // T27: F9 saves the live sim to a .scn (F1..F8/F10.. unbound)
         KeyCode::F9 => KeyAction::Save,
-        // quit: q (T36: Escape is the menu key, handled by the app state
-        // machine before controls routing — no longer a Quit binding)
-        KeyCode::KeyQ => KeyAction::Quit,
         _ => return None,
     })
 }
@@ -860,6 +966,12 @@ pub struct Scene {
     /// the addon's caps once usable — the throttle-sync baseline that
     /// native vessels take from `VesselConfig::default().thrust_n`.
     addon_nominal: Vec<(String, f64)>,
+    /// Pilot-mode chase settle state: (vessel name, eye, target) in metres,
+    /// render frame. None = snap on the next frame (scenario load, mode
+    /// toggle, focus change).
+    chase: Option<(String, obcore::Vec3, obcore::Vec3)>,
+    /// Chase distance (m); Pilot-mode wheel / Q-E drive it.
+    chase_dist: f64,
 }
 
 /// T44: GPU meshes for the docking debug draw (see [`Scene::debug_dock`]).
@@ -880,6 +992,41 @@ fn focus_sim_index(scene: &Scene) -> Option<usize> {
             .get(i)
             .and_then(|n| scene.sims.iter().position(|(s, _)| s == n))
     })
+}
+
+/// Latch one RCS axis level — the SINGLE latch array shared by the gamepad
+/// axes and the Pilot-mode keyboard (`controls::classify` emits keyboard
+/// attitude as `Command::PadAxis`, so both feed `RcsInput::from_levels`
+/// through this one path). Throttle is handled by the pad path itself.
+pub fn latch_rcs_axis(latch: &mut [f64; 3], axis: pad_registry::PadAxis, level: f64) {
+    match axis {
+        pad_registry::PadAxis::Roll => latch[0] = level,
+        pad_registry::PadAxis::Pitch => latch[1] = level,
+        pad_registry::PadAxis::Yaw => latch[2] = level,
+        pad_registry::PadAxis::Throttle => (),
+    }
+}
+
+/// `probe frame=N evt=... mode=... thr=... q=w x y z` on stdout: the
+/// machine-readable playtest channel (tests/playtest.rs asserts attitude /
+/// throttle deltas from these lines — sim state, never pixels).
+fn probe_line(scene: &Scene, frame: u64, tag: &str) {
+    let mode = if scene.controls.mode == controls::Mode::Pilot {
+        "PILOT"
+    } else {
+        "LOOK"
+    };
+    let thr = scene.controls.throttle;
+    match focus_sim_index(scene).and_then(|i| scene.sims.get(i)) {
+        Some((_, s)) => {
+            let q = s.att();
+            println!(
+                "probe frame={frame} {tag} mode={mode} thr={thr:.4} q={:.6} {:.6} {:.6} {:.6}",
+                q.s, q.v.x, q.v.y, q.v.z
+            );
+        }
+        None => println!("probe frame={frame} {tag} mode={mode} thr={thr:.4} q=none"),
+    }
 }
 
 /// Startup camera for `target`: the `render --cam earth` 800 km limb framing
@@ -1381,6 +1528,8 @@ pub fn build_scene(
         light_meshes: None,
         addon_vessels,
         addon_nominal: Vec::new(),
+        chase: None,
+        chase_dist: camera::CHASE_DIST0,
     })
 }
 
@@ -1608,6 +1757,8 @@ pub struct App {
     /// T45: signed throttle ramp rate from stick-Y/triggers, folded into
     /// `controls.throttle` per frame at `PAD_THROTTLE_RATE`.
     pad_throttle: f64,
+    /// `--input-script` playtest queue: (frame, action, pressed), sorted.
+    script: std::collections::VecDeque<(u64, controls::KeyAction, bool)>,
     /// Issue #35 slice 2: last `ModifiersChanged` state — winit's
     /// `MouseWheel` carries no modifiers, and Ctrl+wheel must reach the
     /// UI zoom (apply_zoom_delta) instead of the camera zoom.
@@ -1616,6 +1767,19 @@ pub struct App {
 
 impl App {
     pub fn new(args: Args) -> Self {
+        // Validate the playtest feed BEFORE `args` moves into the struct.
+        let script: std::collections::VecDeque<(u64, controls::KeyAction, bool)> = args
+            .input_script
+            .as_deref()
+            .map(|s| {
+                parse_script(s)
+                    .unwrap_or_else(|e| {
+                        eprintln!("error: {e}");
+                        Vec::new()
+                    })
+                    .into()
+            })
+            .unwrap_or_default();
         // T63 (issue #24): startup /Addon/*.so scan. The in-game enable UI
         // is a later milestone; addon_modules() is the accessor it (and
         // tests) read. Empty /Addon -> empty list, no behavior change.
@@ -1655,6 +1819,7 @@ impl App {
             pad_throttle: 0.0,
             mods: Default::default(),
             addons,
+            script,
         }
     }
 
@@ -1877,7 +2042,7 @@ impl App {
                         dx: delta.0,
                         dy: delta.1,
                     };
-                    let cmd = scene.controls.apply(controls::classify(&ev));
+                    let cmd = scene.controls.apply(controls::classify(&ev, scene.controls.mode));
                     Self::run_command(scene, cmd, dir.as_deref(), speed);
                 }
             }
@@ -1913,14 +2078,16 @@ impl App {
                         ..
                     } = self;
                     if let Some(scene) = scene.as_mut() {
-                        let cmd = scene.controls.apply(controls::classify(&ev));
+                        let cmd = scene.controls.apply(controls::classify(&ev, scene.controls.mode));
                         match cmd {
-                            controls::Command::PadAxis { axis, level } => match axis {
-                                pad_registry::PadAxis::Roll => pad_rcs[0] = level,
-                                pad_registry::PadAxis::Pitch => pad_rcs[1] = level,
-                                pad_registry::PadAxis::Yaw => pad_rcs[2] = level,
-                                pad_registry::PadAxis::Throttle => *pad_throttle = level,
-                            },
+                            controls::Command::PadAxis { axis, level } => {
+                                if axis == pad_registry::PadAxis::Throttle {
+                                    *pad_throttle = level
+                                } else {
+                                    latch_rcs_axis(pad_rcs, axis, level)
+                                }
+                            }
+                            controls::Command::ModeChanged(_) => *pad_rcs = [0.0; 3],
                             _ => Self::run_command(scene, cmd, dir.as_deref(), speed),
                         }
                     }
@@ -1946,7 +2113,8 @@ impl App {
                     let dir = self.effective_save_dir();
                     let speed = self.config.camera_speed;
                     if let Some(scene) = self.scene.as_mut() {
-                        let cmd = scene.controls.apply(controls::classify(&ev));
+                        let cmd =
+                            scene.controls.apply(controls::classify(&ev, scene.controls.mode));
                         Self::run_command(scene, cmd, dir.as_deref(), speed);
                     }
                 }
@@ -2002,10 +2170,9 @@ impl App {
                     }
                     match self.tab {
                         menu::Tab::Settings => {
-                            // egui owns the widgets; only Q still quits.
-                            if code == KeyCode::KeyQ && !text_focus {
-                                self.exit = true;
-                            }
+                            // egui owns the widgets (Q-quit removed — quit
+                            // is the Esc-menu Quit button only).
+                            let _ = text_focus;
                         }
                         // Modules tab: same arrow/Enter list navigation as
                         // the T64 dialog (Enter/Space toggles enable).
@@ -2028,7 +2195,6 @@ impl App {
                                         self.run_action(UiAction::ToggleModule(f));
                                     }
                                 }
-                                KeyCode::KeyQ => self.exit = true,
                                 _ => (),
                             }
                         }
@@ -2090,7 +2256,6 @@ impl App {
                                         None => (),
                                     }
                                 }
-                                KeyCode::KeyQ => self.exit = true,
                                 _ => (),
                             }
                         }
@@ -2125,17 +2290,14 @@ impl App {
                     }
                     return;
                 }
-                // Overlays: q still quits (unless a text field has keyboard
-                // focus); all other keys are swallowed until it closes.
+                // Overlays: all keys are swallowed until the overlay closes
+                // (Q-quit removed — the overlay's Quit button is the way out).
                 UiState::SimEsc | UiState::SimSettings | UiState::MenuSettings => {
                     let text_focus = self.egui_ctx.memory(|m| m.focused().is_some());
                     // T64: M opens Modules from the Esc overlay too.
                     if code == KeyCode::KeyM && self.ui == UiState::SimEsc && !text_focus {
                         self.run_action(UiAction::OpenModules);
                         return;
-                    }
-                    if code == KeyCode::KeyQ && !text_focus {
-                        self.exit = true;
                     }
                     return;
                 }
@@ -2146,10 +2308,7 @@ impl App {
                 }
             }
         }
-        let Some(scene) = self.scene.as_mut() else {
-            return;
-        };
-        let event = match event {
+        match event {
             // Ctrl+wheel is the UI zoom gesture (draw_frame ->
             // apply_zoom_delta); keep it out of the camera.
             WindowEvent::MouseWheel { delta, .. } if !self.mods.state().control_key() => {
@@ -2157,33 +2316,76 @@ impl App {
                     MouseScrollDelta::LineDelta(_, y) => *y as f64,
                     MouseScrollDelta::PixelDelta(p) => p.y / 50.0,
                 };
-                Some(CEvent::Scroll(d))
+                self.route_event(CEvent::Scroll(d));
             }
             WindowEvent::KeyboardInput {
                 event:
                     winit::event::KeyEvent {
                         physical_key,
-                        state: ElementState::Pressed,
+                        state,
                         ..
                     },
                 ..
-            } => key_action(physical_key).map(CEvent::Key),
-            _ => None,
-        };
-        if let Some(ev) = event {
-            // Field-precise borrows (self.args/self.config) so this coexists
-            // with the live `scene` borrow of self.scene.
-            let dir = self
-                .args
-                .save_dir
-                .clone()
-                .or_else(|| self.config.save_dir.clone());
-            let speed = self.config.camera_speed;
-            let cmd = scene.controls.apply(controls::classify(&ev));
-            Self::run_command(scene, cmd, dir.as_deref(), speed);
-            if cmd == controls::Command::Quit {
-                self.exit = true;
+            } => {
+                // Presses AND releases: releases zero the Pilot-mode
+                // attitude latch (see `controls::classify`).
+                if let Some(action) = key_action(physical_key) {
+                    let pressed = matches!(state, ElementState::Pressed);
+                    self.route_key(action, pressed);
+                }
             }
+            _ => (),
+        }
+    }
+
+    /// Route one logical control event through classify + command exec —
+    /// the SINGLE path shared by real keyboard input and the
+    /// `--input-script` playtest harness.
+    fn route_event(&mut self, ev: CEvent) {
+        let Self {
+            scene,
+            pad_rcs,
+            args,
+            config,
+            exit,
+            frame_no,
+            ..
+        } = self;
+        let Some(scene) = scene.as_mut() else {
+            return;
+        };
+        let dir = args.save_dir.clone().or_else(|| config.save_dir.clone());
+        let speed = config.camera_speed;
+        let cmd = scene.controls.apply(controls::classify(&ev, scene.controls.mode));
+        match cmd {
+            controls::Command::PadAxis { axis, level } => latch_rcs_axis(pad_rcs, axis, level),
+            // Mode switch: drop stale attitude levels (they are mode-local).
+            controls::Command::ModeChanged(_) => *pad_rcs = [0.0; 3],
+            c => Self::run_command(scene, c, dir.as_deref(), speed),
+        }
+        if cmd == controls::Command::Quit {
+            *exit = true;
+        }
+        // Machine-readable playtest probe (tests/playtest.rs): every routed
+        // event reports the focus vessel's attitude + throttle after routing.
+        probe_line(scene, *frame_no + 1, &format!("evt={ev:?}"));
+    }
+
+    fn route_key(&mut self, action: controls::KeyAction, pressed: bool) {
+        self.route_event(if pressed {
+            CEvent::Key(action)
+        } else {
+            CEvent::KeyRelease(action)
+        });
+    }
+
+    /// Feed every `--input-script` event whose frame has arrived (the frame
+    /// about to be drawn is `frame_no + 1`) through `route_key`.
+    fn pump_script(&mut self) {
+        let frame = self.frame_no + 1;
+        while self.script.front().is_some_and(|(f, _, _)| *f <= frame) {
+            let (_, action, pressed) = self.script.pop_front().expect("just checked");
+            self.route_key(action, pressed);
         }
     }
 
@@ -2196,12 +2398,32 @@ impl App {
         camera_speed: f64,
     ) {
         match cmd {
-            controls::Command::Camera(ev) => match &ev {
-                camera::InputEvent::KeyPress(_) => {
-                    camera::scale_key_impulse(&mut scene.camera, &ev, camera_speed)
+            controls::Command::Camera(ev) => {
+                if scene.controls.mode == controls::Mode::Pilot {
+                    // Pilot: only the distance ops survive (wheel + Q/E drive
+                    // the chase distance). Orbit keys and mouse drag belong
+                    // to Look mode — drag is DISABLED in Pilot (the simplest
+                    // choice that reads well: no fight with the fixed chase
+                    // offset, no re-settle logic).
+                    let steps = match &ev {
+                        camera::InputEvent::Scroll(a) => Some(*a * camera_speed),
+                        camera::InputEvent::KeyPress(camera::Key::ZoomIn) => Some(1.0),
+                        camera::InputEvent::KeyPress(camera::Key::ZoomOut) => Some(-1.0),
+                        _ => None,
+                    };
+                    if let Some(a) = steps {
+                        scene.chase_dist = (scene.chase_dist * (-a * camera::SCROLL_GAIN).exp())
+                            .clamp(camera::CHASE_MIN, camera::CHASE_MAX);
+                    }
+                } else {
+                    match &ev {
+                        camera::InputEvent::KeyPress(_) => {
+                            camera::scale_key_impulse(&mut scene.camera, &ev, camera_speed)
+                        }
+                        _ => scene.camera.apply(&camera::scale_event(&ev, camera_speed)),
+                    }
                 }
-                _ => scene.camera.apply(&camera::scale_event(&ev, camera_speed)),
-            },
+            }
             controls::Command::SetAttitude(m) => {
                 let idx = scene.focus_idx.and_then(|i| {
                     scene
@@ -2236,6 +2458,8 @@ impl App {
                     // Issue #18: swap only the target — orbit state (mode,
                     // yaw/pitch/zoom/velocity) must persist through the cycle.
                     scene.camera.retarget(CameraTarget::Vessel(name));
+                    // Chase cam re-snaps onto the new focus vessel.
+                    scene.chase = None;
                 }
             }
             controls::Command::ApCycle | controls::Command::BrakeToggle => {
@@ -2292,6 +2516,7 @@ impl App {
                     }
                 }
             }
+            controls::Command::ModeChanged(_) => scene.chase = None,
             controls::Command::Quit | controls::Command::None => (),
             // T45: pad axis levels and the Start-menu transition are owned
             // by `App::apply_pad_command` / `on_device_event` — they never
@@ -2302,6 +2527,8 @@ impl App {
 
     #[allow(deprecated)] // stable Area ids across frames: Id::unique would churn egui memory
     fn draw_frame(&mut self) {
+        // `--input-script` playtest events fire before this frame steps.
+        self.pump_script();
         // One destructuring let: disjoint &mut fields, so the renderer,
         // scene, egui state and painter can be used side by side.
         let Self {
@@ -2371,15 +2598,17 @@ impl App {
                     + scene.controls.throttle)
                     .clamp(0.0, 1.0);
             }
+            // Latch -> RCS bits every frame (pad sticks AND Pilot keyboard,
+            // both via `pad_rcs`). Unconditional: releasing a key/stick must
+            // zero the bits (the old !=0 guard latched the last deflection
+            // forever once thrusters engaged).
             let pad_levels = *pad_rcs;
-            if pad_levels != [0.0; 3] {
-                if let Some(i) = focus_sim_index(scene) {
-                    scene.sims[i].1.rcs_input = physics::RcsInput::from_levels(obcore::Vec3::new(
-                        pad_levels[1],
-                        pad_levels[2],
-                        pad_levels[0],
-                    ));
-                }
+            if let Some(i) = focus_sim_index(scene) {
+                scene.sims[i].1.rcs_input = physics::RcsInput::from_levels(obcore::Vec3::new(
+                    pad_levels[1],
+                    pad_levels[2],
+                    pad_levels[0],
+                ));
             }
             // T80: throttle sync + RK4 substeps + docked re-derivation
             // moved verbatim into `step_addon_sims`, which additionally
@@ -2447,6 +2676,7 @@ impl App {
             scene.hud.speed_km_s = sim.map(|s| s.state.speed() / 1.0e3);
             // T45: active-pad tag ("PAD 1"), omitted when no pad is up.
             scene.hud.pad = pads.active_label().map(str::to_string);
+            scene.hud.pilot = scene.controls.mode == controls::Mode::Pilot;
             // T43: AP readout (`None` = AP off -> line omitted).
             scene.hud.ap = sim.and_then(|s| s.ap.hud_label());
             // T25 orbit readout: mu/radius come off the sim's Primary (the
@@ -2469,7 +2699,13 @@ impl App {
             .unwrap_or(obcore::Vec3::ZERO);
             lines = scene.hud.lines();
             mfd = scene.hud.mfd_lines();
-            let view = scene.camera.render_view(target_pos);
+            let view = if scene.controls.mode == controls::Mode::Pilot {
+                pilot_view(scene, dt.min(0.25), target_pos)
+                    .unwrap_or_else(|| scene.camera.render_view(target_pos))
+            } else {
+                scene.chase = None;
+                scene.camera.render_view(target_pos)
+            };
             items = renderer::scenario_items(
                 &scene.scene,
                 &scene.models,
@@ -3374,6 +3610,58 @@ pub fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new(args);
     event_loop.run_app(&mut app)?;
     Ok(())
+}
+
+/// Pilot-mode chase view for the focused scenario vessel. Targets and rolls
+/// with the SAME bridge position + `vessel_attitude` rotation
+/// `renderer::scenario_items` draws the mesh with, so the hull is guaranteed
+/// framed from the first frame (the sim's live state does not drive the mesh
+/// yet — matching the sim here would frame empty space mid-flight).
+/// Exponentially settles toward the desired pose with time constant
+/// `camera::CHASE_TAU`. `None` when the camera targets something other than
+/// a scenario vessel (orbit camera takes over).
+fn pilot_view(
+    scene: &mut Scene,
+    dt: f64,
+    target_pos: obcore::Vec3,
+) -> Option<renderer::RenderView> {
+    let name = match &scene.camera.target {
+        CameraTarget::Vessel(n) => n.clone(),
+        _ => {
+            scene.chase = None;
+            return None;
+        }
+    };
+    let v = scene.scenario.vessels.iter().find(|x| x.name == name)?;
+    let fb = physics::bridge::focus_body(&scene.scenario);
+    let base = physics::bridge::primary_body(v, fb.as_deref());
+    let obliq = scene.eph.body(base).map(|b| b.obliquity).unwrap_or(0.0);
+    let rot = obcore::Mat3::rotation_x(obliq) * renderer::vessel_attitude(v);
+    let want = camera::chase_view(target_pos, &rot, scene.chase_dist);
+    let k = camera::settle_k(dt, camera::CHASE_TAU);
+    let (eye, target) = match &mut scene.chase {
+        Some((n, e, t)) if *n == name => {
+            *e = camera::lerp_pos(*e, want.eye, k);
+            *t = camera::lerp_pos(*t, want.target, k);
+            (*e, *t)
+        }
+        slot => {
+            *slot = Some((name, want.eye, want.target));
+            (want.eye, want.target)
+        }
+    };
+    let d = (eye - target).norm().max(1.0);
+    Some(renderer::RenderView {
+        eye,
+        target,
+        up: want.up,
+        scale: 1.0 / d,
+        near: want.near,
+        far: want.far,
+        fov_y: want.fov_y,
+        sky: want.sky,
+        min_dot_px: want.min_dot_px,
+    })
 }
 
 /// `--shot OUT.png`: render ONE frame through the same `scenario_items`

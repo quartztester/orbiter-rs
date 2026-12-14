@@ -93,7 +93,7 @@ fn raw_axis_maps_to_thruster_command_with_expected_level() {
     );
     // Now classified: left stick Y full up (raw -1, inverted) = pitch +1.
     let ev = reg.axis(&9, 1, -1.0, &tuning(0.12, 1.0)).unwrap();
-    let cmd = Controls::default().apply(controls::classify(&ev));
+    let cmd = Controls::default().apply(controls::classify_look(&ev));
     assert_eq!(
         cmd,
         Command::PadAxis {
@@ -107,7 +107,7 @@ fn raw_axis_maps_to_thruster_command_with_expected_level() {
         level: 0.5,
     };
     assert_eq!(
-        controls::classify(&direct),
+        controls::classify_look(&direct),
         Some(Effect::PadAxis {
             axis: PadAxis::Roll,
             level: 0.5
@@ -127,27 +127,27 @@ fn pad_buttons_classify_to_keyboard_parity_effects() {
         (PadButton::Brake, Effect::BrakeToggle),
     ];
     for (b, effect) in pairs {
-        assert_eq!(controls::classify(&Event::PadButton(b)), Some(effect));
+        assert_eq!(controls::classify_look(&Event::PadButton(b)), Some(effect));
     }
     // Parity with the key twins by NAME of the effect:
     assert_eq!(
-        controls::classify(&Event::PadButton(PadButton::ApCycle)),
-        controls::classify(&Event::Key(KeyAction::ApCycle))
+        controls::classify_look(&Event::PadButton(PadButton::ApCycle)),
+        controls::classify_look(&Event::Key(KeyAction::ApCycle))
     );
     assert_eq!(
-        controls::classify(&Event::PadButton(PadButton::Cutoff)),
-        controls::classify(&Event::Key(KeyAction::Cutoff))
+        controls::classify_look(&Event::PadButton(PadButton::Cutoff)),
+        controls::classify_look(&Event::Key(KeyAction::Cutoff))
     );
     assert_eq!(
-        controls::classify(&Event::PadButton(PadButton::Prograde)),
-        controls::classify(&Event::Key(KeyAction::AttitudePrograde))
+        controls::classify_look(&Event::PadButton(PadButton::Prograde)),
+        controls::classify_look(&Event::Key(KeyAction::AttitudePrograde))
     );
     assert_eq!(
-        controls::classify(&Event::PadButton(PadButton::Brake)),
-        controls::classify(&Event::Key(KeyAction::BrakeToggle))
+        controls::classify_look(&Event::PadButton(PadButton::Brake)),
+        controls::classify_look(&Event::Key(KeyAction::BrakeToggle))
     );
     // Start routes to the Esc-menu transition, never a flight effect.
-    assert_eq!(controls::classify(&Event::PadMenu), Some(Effect::PadMenu));
+    assert_eq!(controls::classify_look(&Event::PadMenu), Some(Effect::PadMenu));
     let mut c = Controls::default();
     assert_eq!(c.apply(Some(Effect::PadMenu)), Command::PadMenu);
 }

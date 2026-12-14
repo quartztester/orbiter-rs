@@ -259,6 +259,62 @@ impl OrbitCamera {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Pilot-mode chase camera (pure; the app lerps between successive calls)
+// ---------------------------------------------------------------------------
+
+/// Default chase distance (m) behind the focus vessel at scenario load.
+pub const CHASE_DIST0: f64 = 150.0;
+pub const CHASE_MIN: f64 = 20.0;
+pub const CHASE_MAX: f64 = 5000.0;
+/// Exponential-settle time constant (s) for the chase eye/target follow.
+pub const CHASE_TAU: f64 = 0.25;
+/// Chase eye height above the nose axis, as a fraction of the distance.
+pub const CHASE_UP: f64 = 0.25;
+/// Chase near/far in RENDER UNITS (scale = 1/dist): near ~0.7 m and far
+/// ~22 km at the 150 m default, keeping Earth's limb inside the frustum.
+pub const CHASE_NEAR: f32 = 0.005;
+pub const CHASE_FAR: f32 = 150.0;
+
+/// Linear blend factor for an exponential settle over `tau` seconds.
+pub fn settle_k(dt: f64, tau: f64) -> f64 {
+    if !(dt.is_finite() && dt > 0.0) {
+        return 1.0;
+    }
+    1.0 - (-dt / tau).exp()
+}
+
+/// Blend two positions (`k` in 0..=1).
+pub fn lerp_pos(a: Vec3, b: Vec3, k: f64) -> Vec3 {
+    a * (1.0 - k) + b * k
+}
+
+/// Desired chase view for a vessel at `pos` (metres, render frame) with
+/// world attitude `rot` (the SAME `Mat3` `scenario_items` draws the mesh
+/// with: Rx(obliq) * vessel_attitude). Orbiter nose axis is body +Z, up +Y,
+/// so the eye sits `-dist` along the nose, raised `CHASE_UP * dist` along
+/// the vessel up and looks back at the hull.
+pub fn chase_view(pos: Vec3, rot: &obcore::Mat3, dist: f64) -> RenderView {
+    let dist = dist.clamp(CHASE_MIN, CHASE_MAX);
+    let fwd = *rot * Vec3::Z;
+    let up = *rot * Vec3::Y;
+    let eye = pos - fwd * dist + up * dist * CHASE_UP;
+    RenderView {
+        eye,
+        target: pos,
+        up,
+        scale: 1.0 / dist,
+        near: CHASE_NEAR,
+        // Chase frustum in render units (world = units * dist): keep >= 600
+        // units of depth for hull/close scenery AND >= 2000 km of world
+        // depth so Earth's limb stays inside the frustum from LEO.
+        far: (600.0f64.max(2.0e6 / dist)) as f32,
+        fov_y: BASE_FOV as f32,
+        sky: true,
+        min_dot_px: None,
+    }
+}
+
 /// T36: scale one input event's magnitude by the user's `camera_speed`
 /// multiplier (mouse drag + wheel scale directly; key presses pass
 /// through and are handled by [`scale_key_impulse`]).

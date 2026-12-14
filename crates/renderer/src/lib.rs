@@ -33,7 +33,8 @@ pub use bodies::{
 };
 pub use rings::{ring_mesh, ring_texture, RING_TEX_WIDTH, SATURN_RING_MAX_R, SATURN_RING_MIN_R};
 pub use scenario::{
-    class_tint, earth_view, locator_scale, mesh_radius, scenario_items, vessel_ecliptic_pos,
+    class_tint, earth_view, locator_scale, mesh_radius, scenario_items, vessel_attitude,
+    vessel_ecliptic_pos,
     ClassAssets, VesselModels, VesselPart, FALLBACK_RADIUS_M, LOCATOR_SCALE_CAP,
 };
 pub use scenery::{

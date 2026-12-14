@@ -134,9 +134,30 @@ pub fn mesh_for_class(class: &str) -> Option<Mesh> {
         // AddMesh("<Class>") in the addon .so; vendored bytes + the
         // class->key rationale live in crate::addon_meshes.
         Some(m)
+    } else if let Some(rest) = ssv_host_mesh_name(class) {
+        // SSV classes load their hull at runtime through
+        // AddMesh("SSV\\<Class>")-style keys; the same names resolve through
+        // the classic host search path ($ORBITER_MESH_ROOT, else
+        // <repo>/SSV/Meshes) — strip the "SSV_" class prefix to get the
+        // mesh name (SSV_OV -> OV, SSV_CentaurGPrime -> CentaurGPrime).
+        // Without the SSV submodule this returns None (fallback sphere),
+        // so non-SSV checkouts stay byte-identical.
+        crate::host_meshes::resolve_mesh(rest)
     } else {
         None
     }
+}
+
+/// `SSV_OV` -> `Some("OV")` (classic SSV class-name -> mesh-name rule);
+/// anything else None.
+fn ssv_host_mesh_name(class: &str) -> Option<&str> {
+    if class.len() > 4 {
+        let (pre, rest) = class.split_at(4);
+        if pre.eq_ignore_ascii_case("SSV_") {
+            return Some(rest);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

@@ -291,3 +291,49 @@ fn retarget_preserves_orbit_state_across_focus_cycle() {
         );
     }
 }
+
+// --- pilot-mode chase view (camera::chase_view / settle) ------------------
+
+#[test]
+fn chase_view_sits_behind_the_nose_and_rolls_with_the_vessel() {
+    use app::camera::{chase_view, CHASE_UP};
+    use obcore::{Mat3, Quat, Vec3};
+    let pos = Vec3::new(1.0e7, 2.0e7, 3.0e7);
+    let rot = Mat3::IDENTITY;
+    let v = chase_view(pos, &rot, 150.0);
+    let fwd = rot * Vec3::Z; // Orbiter nose axis
+    let up = rot * Vec3::Y;
+    let to_eye = v.eye - pos;
+    assert!(to_eye.dot(fwd) < 0.0, "eye must sit behind the nose axis");
+    assert!(to_eye.dot(up) > 0.0, "eye must sit above the nose axis");
+    let expect = pos - fwd * 150.0 + up * 150.0 * CHASE_UP;
+    assert!(((expect - v.eye).norm()) < 1e-9);
+    assert_eq!(v.target, pos);
+    assert!((v.scale - 1.0 / 150.0).abs() < 1e-12);
+    // rotated 90 deg about X: nose points to -Y -> eye offset must be dominated
+    // by the anti-nose direction (plus the intentional CHASE_UP lift, so compare
+    // direction dominance rather than exact opposition).
+    let rot90 = Mat3::rotation_x(std::f64::consts::FRAC_PI_2);
+    let v2 = chase_view(pos, &rot90, 150.0);
+    let nose = rot90 * Vec3::Z;
+    let off = (v2.eye - pos).normalized();
+    assert!(
+        off.dot(-nose.normalized()) > 0.9,
+        "eye offset must be dominated by -nose: off={off:?}"
+    );
+    let _ = Quat::IDENTITY;
+}
+
+#[test]
+fn settle_k_is_exponential_and_clamped() {
+    use app::camera::{lerp_pos, settle_k, CHASE_TAU};
+    use obcore::Vec3;
+    assert!((settle_k(CHASE_TAU, CHASE_TAU) - (1.0 - (-1.0f64).exp())).abs() < 1e-12);
+    assert_eq!(settle_k(0.0, CHASE_TAU), 1.0); // dt<=0 snaps
+    assert_eq!(settle_k(-1.0, CHASE_TAU), 1.0);
+    let a = Vec3::ZERO;
+    let b = Vec3::new(10.0, 0.0, 0.0);
+    let m = lerp_pos(a, b, 0.25);
+    assert!((m.x - 2.5).abs() < 1e-12);
+    assert_eq!(lerp_pos(a, b, 1.0), b);
+}

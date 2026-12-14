@@ -91,7 +91,11 @@ fn hud_lines_are_exact_for_upstream_iss_fixture() {
     let lines = h.lines();
     // T20 sibling may append flight/KEY_HELP lines; the first three are ours.
     assert!(lines.len() >= 3);
-    assert_eq!(lines[0], format!("upstream_iss | focus {focus} | fps 1"));
+    // Pilot-mode tag appended to the top status line (issue: WASD fly).
+    assert_eq!(
+        lines[0],
+        format!("upstream_iss | focus {focus} | fps 1 | [PILOT]")
+    );
     assert_eq!(
         lines[1],
         format!(
@@ -205,7 +209,9 @@ fn ap_readout_line() {
     assert_eq!(
         lines[0..3],
         [
-            "t | focus DG | fps 0".to_string(),
+            // Pilot-mode tag on the top status line (intentional change:
+            // WASD-fly feature; the rest of the pin is untouched).
+            "t | focus DG | fps 0 | [PILOT]".to_string(),
             "bodies 1 | vessels [DG]".to_string(),
             "alt - km | vel - km/s | warp 1x".to_string(),
         ][..]
