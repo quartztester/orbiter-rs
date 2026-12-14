@@ -26,11 +26,16 @@ cxx="${CXX:-g++}"
 inc="$root/crates/orbitersdk_shim/include"
 ssv="$root/build/ssv_staged"
 objdir="$root/build/ssv_addon/obj"
-out="$root/Addon/ext/SSV_Atlantis.so"
+# MINGW detection must precede the out path (dll vs so)
+MINGW_PRE=0
+[ "${MSYSTEM:-}" = MINGW64 ] && MINGW_PRE=1
+if [ "$MINGW_PRE" = 1 ]; then out="$root/Addon/ext/SSV_Atlantis.dll"; else out="$root/Addon/ext/SSV_Atlantis.so"; fi
 
-if [ "$(uname)" != Linux ]; then
-    echo "build_ssv_addon.sh: unix-only addon build — skipping" >&2; exit 2
+if [ "$(uname)" != Linux ] && [ "${MSYSTEM:-}" != MINGW64 ]; then
+    echo "build_ssv_addon.sh: linux/mingw addon build only — skipping" >&2; exit 2
 fi
+MINGW=0
+[ "${MSYSTEM:-}" = MINGW64 ] && MINGW=1
 command -v "$cxx" >/dev/null 2>&1 || { echo "build_ssv_addon.sh: no C++ compiler ('$cxx') — skipping" >&2; exit 2; }
 bash "$root/scripts/ssv_stage.sh" || exit $?   # exit 2 = no SSV tree
 [ -e "$root/build/meshres/OV" ] || bash "$root/scripts/ssv_gen_meshres.sh" >/dev/null
@@ -93,7 +98,12 @@ archive="$objdir/libssvstaged.a"
 rest=(); for o in "${objs[@]}"; do [ "$o" != "$atlantis_obj" ] && rest+=("$o"); done
 rm -f "$archive"; ar rcs "$archive" "${rest[@]}" || exit 1
 
-if ! "$cxx" -shared -Wl,--no-undefined "$objdir/_shim.o" "$objdir/_stubs.o" "$atlantis_obj" "$objdir/_glue.o" \
+# mingw: ship without libgcc/libstdc++ DLL deps (release bundle must be
+# self-contained); the exe is MSVC and only crosses a pure C ABI boundary.
+ldextra=()
+[ "$MINGW" = 1 ] && ldextra=(-static-libgcc -static-libstdc++)
+
+if ! "$cxx" -shared -Wl,--no-undefined "${ldextra[@]}" "$objdir/_shim.o" "$objdir/_stubs.o" "$atlantis_obj" "$objdir/_glue.o" \
         "$archive" -lm -o "$out"; then
     echo "build_ssv_addon.sh: --no-undefined link FAILED; remaining undefineds:" >&2
     "$cxx" -shared "$objdir/_shim.o" "$objdir/_stubs.o" "$atlantis_obj" "$objdir/_glue.o" "$archive" -lm -o "$out" 2>/dev/null

@@ -22,8 +22,10 @@
 #
 # Idempotent: skips work when outputs are newer than inputs.
 set -euo pipefail
-root=/root/workspace/orbiter-rs
-ssvroot=${SSV_SRC_ROOT:-/root/workspace/SSV}
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ssvroot=${SSV_SRC_ROOT:-$root/../SSV}
+# dev-box default was /root/workspace/SSV; allow override, fall back to repo-sibling
+[ -d "$ssvroot" ] || ssvroot=/root/workspace/SSV
 ssv="$ssvroot/Orbitersdk/Space Shuttle Vessel"
 out="$root/build/meshres"
 bin="$root/build/bin/ssvmeshc"

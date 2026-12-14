@@ -1,0 +1,69 @@
+name: release-windows-ssv
+
+# Windows release bundle: engine exe + SSV addon DLL built from the pinned
+# upstream GPL-2 source, meshes/textures/scenarios bundled. See THIRD_PARTY.md.
+
+on:
+  workflow_dispatch: {}
+  push:
+    tags: ['v*']
+
+env:
+  SSV_REPO: https://github.com/GLS-SSV/SSV
+  SSV_COMMIT: f8f7e80df78babdc1b32a69d5f73509390a48a44
+
+jobs:
+  bundle:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          release: true
+          update: true
+          install: >-
+            git base-devel
+            mingw-w64-x86_64-toolchain
+
+      - name: Fetch SSV (pinned upstream commit)
+        shell: bash
+        run: |
+          git clone --quiet "$SSV_REPO" "$GITHUB_WORKSPACE/_ssv_up"
+          git -C "$GITHUB_WORKSPACE/_ssv_up" checkout --quiet "$SSV_COMMIT"
+
+      - name: Build engine (MSVC release)
+        run: cargo build --release -p app --bin orbiter-app
+
+      - name: Build SSV_Atlantis.dll (mingw, static runtime)
+        shell: msys2 {0}
+        env:
+          SSV_SRC_ROOT: ${{ github.workspace }}/_ssv_up
+          SSV_ROOT: ${{ github.workspace }}/_ssv_up/Orbitersdk/Space Shuttle Vessel
+        run: bash scripts/build_ssv_addon.sh
+
+      - name: Assemble dist
+        shell: bash
+        run: bash scripts/assemble_dist_win.sh "$GITHUB_WORKSPACE/_ssv_up"
+
+      - name: Zip
+        shell: bash
+        run: |
+          "/c/Program Files/7-Zip/7z.exe" a -tzip -mx=5 orbiter-rs-windows-ssv.zip ./dist/*
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'windows-ssv-edge' }}
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'Windows + SSV edge build' }}
+          files: orbiter-rs-windows-ssv.zip
+          body: |
+            Windows engine build with bundled SSV (Space Shuttle Vehicle) addon, meshes,
+            textures and scenarios. Unzip, run `run-orbiter.bat`.
+            SSV is GPL-2.0 from GLS-SSV/SSV pinned at `${{ env.SSV_COMMIT }}` — see `licenses/` and `THIRD_PARTY.md` inside the zip.
