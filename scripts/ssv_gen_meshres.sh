@@ -24,6 +24,8 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ssvroot=${SSV_SRC_ROOT:-$root/../SSV}
+# bash builtins do not msys-convert D:\-style env values; normalize once.
+if command -v cygpath >/dev/null 2>&1; then ssvroot="$(cygpath -u "$ssvroot")"; fi
 # dev-box default was /root/workspace/SSV; allow override, fall back to repo-sibling
 [ -d "$ssvroot" ] || ssvroot=/root/workspace/SSV
 ssv="$ssvroot/Orbitersdk/Space Shuttle Vessel"

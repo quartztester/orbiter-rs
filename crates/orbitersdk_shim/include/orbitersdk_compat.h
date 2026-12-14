@@ -85,7 +85,13 @@ extern "C" int sscanf_s(const char *s, const char *fmt, ...);
 /* T73: MSVC secure-str macros could not carry the template overloads SSV
  * compiles against (char[N] dests, (d,s,c) MSVC form). Replace with the
  * overload set; semantics stay 1:1 with the old macros for the arities the
- * tree actually calls (bounds are not enforced — compile-compat only). */
+ * tree actually calls (bounds are not enforced — compile-compat only).
+ * Windows targets (mingw-w64 >= current, MSVC): the CRT itself declares
+ * strcpy_s/strncpy_s/strcat_s/fopen_s; re-declaring collides with the real
+ * ones ("ambiguating new declaration"). Let those bind to the CRT there. */
+#ifdef _WIN32
+/* CRT provides the secure API; nothing to shim. */
+#else
 template <size_t N>
 inline char *strcpy_s(char (&dst)[N], const char *src) { return strcpy(dst, src); }
 template <size_t N>
@@ -120,6 +126,7 @@ inline int fopen_s(FILE **f, const char *name, const char *mode) {
 inline char *orbitersdk_strcat_s(char *d, const char *s) { return strcat(d, s); }
 inline char *orbitersdk_strcat_s(char *d, size_t n, const char *s) { return strncat(d, s, n); }
 #define strcat_s(...) orbitersdk_strcat_s(__VA_ARGS__)
+#endif
 #define _strnicmp strncasecmp
 #define _stricmp strcasecmp
 

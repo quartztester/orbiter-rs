@@ -45,6 +45,7 @@ jobs:
       - name: Build SSV_Atlantis.dll (mingw, static runtime)
         shell: msys2 {0}
         env:
+          SSV_SRC_ROOT: ${{ github.workspace }}/_ssv_up
           SSV_ROOT: ${{ github.workspace }}/_ssv_up/Orbitersdk/Space Shuttle Vessel
         run: bash scripts/build_ssv_addon.sh
 
