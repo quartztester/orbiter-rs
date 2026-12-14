@@ -26,6 +26,8 @@ fn roundtrip_preserves_every_field() {
         gamepad_deadzone: 0.2,
         gamepad_sensitivity: 1.75,
         ui_zoom: 1.25,
+        last_scenario: Some(PathBuf::from("/tmp/last flight.scn")),
+        first_run_help: false,
     };
     let back = Config::parse(&c.to_text()).expect("own output parses");
     assert_eq!(back, c);
@@ -121,4 +123,45 @@ fn xdg_path_prefers_env_var() {
     let p = Config::path().expect("path");
     assert_eq!(p, PathBuf::from("/xdg-probe-root/orbiter-rs/config.ini"));
     std::env::remove_var("XDG_CONFIG_HOME");
+}
+
+// ---- Issue #35 slice 3: last flight / first-run hint / reset ------------
+
+#[test]
+fn last_scenario_and_first_run_help_round_trip() {
+    let c = Config::parse("last_scenario=/s/STS 61G/Atlantis.scn\nfirst_run_help=false\n")
+        .expect("slice 3 keys");
+    assert_eq!(c.last_scenario, Some(PathBuf::from("/s/STS 61G/Atlantis.scn")));
+    assert!(!c.first_run_help);
+    assert_eq!(Config::parse(&c.to_text()).unwrap(), c);
+    // Empty value = no last flight (None), key simply means "nothing yet".
+    let d = Config::parse("last_scenario=\n").unwrap();
+    assert_eq!(d.last_scenario, None);
+    assert!(Config::default().first_run_help, "hint shows on a fresh install");
+    assert!(Config::parse("first_run_help=yes").is_err(), "bool is strict");
+}
+
+#[test]
+fn reset_restores_defaults_but_keeps_seen_hint() {
+    let mut c = Config {
+        save_dir: Some(PathBuf::from("/tmp/saves")),
+        camera_speed: 3.0,
+        show_hud: false,
+        resolution: Some((3840, 2160)),
+        fullscreen: true,
+        present: app::config::PresentChoice::Immediate,
+        gamepad_deadzone: 0.4,
+        gamepad_sensitivity: 2.5,
+        ui_zoom: 2.0,
+        last_scenario: Some(PathBuf::from("/s/last.scn")),
+        first_run_help: false,
+    };
+    c.reset();
+    assert_eq!(c, Config { first_run_help: false, ..Config::default() });
+    // A user who has not seen the hint yet still gets it after a reset.
+    let mut d = Config::default();
+    d.camera_speed = 9.0;
+    d.reset();
+    assert!(d.first_run_help);
+    assert_eq!(d, Config::default());
 }

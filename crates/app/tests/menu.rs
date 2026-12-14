@@ -506,3 +506,128 @@ fn modules_toggle_writes_cfg() {
     let text = std::fs::read_to_string(&cfg).unwrap();
     assert!(text.contains("testaddon_vessel.so=true"), "{text}");
 }
+
+// ---- Issue #35 slice 3: unified launchpad (mission tree + tabs) ---------
+
+use app::menu::{
+    activate_row, mission_rows, next_tab, prev_tab, toggle_dir, LaunchAction, MissionRow, Tab,
+    TABS,
+};
+
+/// Tree builder over a temp Scenarios/ fixture: nested dirs group into
+/// expandable rows with subtree counts, non-.scn files are ignored, the
+/// filter flattens, Resume pins on top and activation maps to a path.
+#[test]
+fn mission_tree_groups_expands_filters_and_activates() {
+    let dir = temp_scratch("tree");
+    std::fs::create_dir_all(dir.join("Challenges/Sub")).unwrap();
+    std::fs::write(dir.join("top.scn"), scn("t", Some("top one"))).unwrap();
+    std::fs::write(dir.join("Challenges/a.scn"), scn("a", Some("moon run"))).unwrap();
+    std::fs::write(dir.join("Challenges/Sub/b.scn"), scn("b", None)).unwrap();
+    std::fs::write(dir.join("Challenges/notes.txt"), "junk").unwrap();
+
+    let entries = scan_scenarios(&[dir.clone()]);
+    assert_eq!(entries.len(), 3, "non-.scn ignored");
+
+    // Collapsed: only the scan-root folder row (count covers the subtree).
+    let rows = mission_rows(&entries, "", &[], None);
+    match &rows[0] {
+        MissionRow::Dir { path, depth, count, expanded } => {
+            assert_eq!(path, &dir);
+            assert_eq!((*depth, *count, *expanded), (0, 3, false));
+        }
+        other => panic!("root dir row first, got {other:?}"),
+    }
+    assert_eq!(rows.len(), 1, "collapsed root hides everything below");
+
+    // Expand root: its own files, then the child folder row.
+    let mut exp = vec![dir.clone()];
+    let rows = mission_rows(&entries, "", &exp, None);
+    assert!(matches!(rows[1], MissionRow::Scenario { depth: 1, .. }));
+    match &rows[2] {
+        MissionRow::Dir { path, depth, count, expanded } => {
+            assert_eq!(path, &dir.join("Challenges"));
+            assert_eq!((*depth, *count, *expanded), (1, 2, false));
+        }
+        other => panic!("Challenges dir row, got {other:?}"),
+    }
+    assert_eq!(rows.len(), 3);
+
+    // Fully expanded: depth grows, files precede subfolders everywhere.
+    exp.push(dir.join("Challenges"));
+    exp.push(dir.join("Challenges/Sub"));
+    let rows = mission_rows(&entries, "", &exp, None);
+    let kinds: Vec<&str> = rows
+        .iter()
+        .map(|r| match r {
+            MissionRow::Resume(_) => "r",
+            MissionRow::Dir { .. } => "d",
+            MissionRow::Scenario { .. } => "s",
+        })
+        .collect();
+    assert_eq!(kinds, ["d", "s", "d", "s", "d", "s"]);
+
+    // A filter flattens to matching scenario rows (structure folded away).
+    let rows = mission_rows(&entries, "moon", &exp, None);
+    assert_eq!(rows.len(), 1);
+    match &rows[0] {
+        MissionRow::Scenario { entry, depth } => {
+            assert_eq!(*depth, 0, "flat filter mode");
+            assert_eq!(entries[*entry].description, "moon run");
+        }
+        other => panic!("scenario row, got {other:?}"),
+    }
+
+    // Resume pins above the tree; activation maps every row honestly.
+    let resume = dir.join("top.scn");
+    let rows = mission_rows(&entries, "", &exp, Some(resume.clone()));
+    assert_eq!(rows[0], MissionRow::Resume(resume.clone()));
+    assert_eq!(
+        activate_row(&rows[0], &entries),
+        Some(LaunchAction::Load(resume))
+    );
+    let scen = rows
+        .iter()
+        .find(|r| {
+            matches!(r, MissionRow::Scenario { entry, .. }
+                if entries[*entry].path.ends_with("Challenges/Sub/b.scn"))
+        })
+        .expect("Sub/b scenario row");
+    assert_eq!(
+        activate_row(scen, &entries),
+        Some(LaunchAction::Load(dir.join("Challenges/Sub/b.scn"))),
+        "Enter loads the REAL file path"
+    );
+    let d = &rows[0 + 1]; // root dir row (row 0 is Resume)
+    assert_eq!(activate_row(d, &entries), Some(LaunchAction::Toggle(dir.clone())));
+
+    // toggle_dir adds and removes (expand/collapse state machine).
+    let mut e2: Vec<std::path::PathBuf> = Vec::new();
+    toggle_dir(&mut e2, &dir);
+    assert_eq!(e2, vec![dir.clone()]);
+    toggle_dir(&mut e2, &dir);
+    assert!(e2.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Launchpad tab state machine: both cycles wrap, prev undoes next.
+#[test]
+fn launchpad_tab_cycle_wraps() {
+    assert_eq!(TABS, [Tab::Missions, Tab::Settings, Tab::Modules]);
+    assert_eq!(next_tab(Tab::Missions), Tab::Settings);
+    assert_eq!(next_tab(Tab::Settings), Tab::Modules);
+    assert_eq!(next_tab(Tab::Modules), Tab::Missions);
+    assert_eq!(prev_tab(Tab::Missions), Tab::Modules);
+    for t in TABS {
+        assert_eq!(prev_tab(next_tab(t)), t);
+    }
+}
+
+/// The first-run hint must name the Menu, and the hints row must teach
+/// the Tab key (slice 3 keyboard contract).
+#[test]
+fn first_run_hint_names_the_menu() {
+    assert!(app::ui_text::FIRST_RUN_HINT.contains("Menu"));
+    assert!(app::ui_text::MENU_KEY_HINTS.contains("Tab"));
+    assert!(!app::ui_text::RESUME_LAST_BUTTON.is_empty());
+}

@@ -49,6 +49,12 @@ pub struct Config {
     /// egui's own clamp range 0.25..=4.0 so a wheel-set value never
     /// round-trips as corrupt.
     pub ui_zoom: f64,
+    /// Issue #35 slice 3: last scenario successfully loaded (menu Run,
+    /// Resume or CLI boot). "Resume last flight" pins it on the Launchpad.
+    pub last_scenario: Option<PathBuf>,
+    /// Issue #35 slice 3: show the "Esc = Menu" how-to line in the sim
+    /// until the user opens the Esc overlay once (then persisted false).
+    pub first_run_help: bool,
 }
 
 impl Default for Config {
@@ -63,7 +69,20 @@ impl Default for Config {
             gamepad_deadzone: 0.12,
             gamepad_sensitivity: 1.0,
             ui_zoom: 1.0,
+            last_scenario: None,
+            first_run_help: true,
         }
+    }
+}
+
+impl Config {
+    /// Reset every setting to its default, EXCEPT `first_run_help`: a
+    /// user who already saw the first-run hint is not a first-timer
+    /// again (Launchpad "Reset settings to defaults" button).
+    pub fn reset(&mut self) {
+        let help = self.first_run_help;
+        *self = Config::default();
+        self.first_run_help = help;
     }
 }
 
@@ -164,6 +183,17 @@ impl Config {
                     }
                     c.ui_zoom = f;
                 }
+                "last_scenario" => {
+                    let v = v.trim();
+                    c.last_scenario = (!v.is_empty()).then(|| PathBuf::from(v));
+                }
+                "first_run_help" => {
+                    c.first_run_help = match v.trim().to_ascii_lowercase().as_str() {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(corrupt("first_run_help must be true/false")),
+                    };
+                }
                 _ => (), // unknown key: ignored on purpose
             }
         }
@@ -196,6 +226,10 @@ impl Config {
             self.gamepad_sensitivity
         ));
         s.push_str(&format!("ui_zoom={:.3}\n", self.ui_zoom));
+        if let Some(p) = &self.last_scenario {
+            s.push_str(&format!("last_scenario={}\n", p.display()));
+        }
+        s.push_str(&format!("first_run_help={}\n", self.first_run_help));
         s
     }
 

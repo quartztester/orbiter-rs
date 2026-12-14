@@ -149,20 +149,205 @@ pub fn scan_scenarios(dirs: &[PathBuf]) -> Vec<MenuEntry> {
     out
 }
 
-/// Launchpad filter box: rows whose name or description contains `query`
+/// Indices of rows whose name or description contains `query`
 /// (case-insensitive; empty query = everything, order preserved).
-pub fn filter_entries<'a>(entries: &'a [MenuEntry], query: &str) -> Vec<&'a MenuEntry> {
+pub fn filter_indices(entries: &[MenuEntry], query: &str) -> Vec<usize> {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {
-        return entries.iter().collect();
+        return (0..entries.len()).collect();
     }
     entries
         .iter()
-        .filter(|e| {
+        .enumerate()
+        .filter(|(_, e)| {
             e.name.to_ascii_lowercase().contains(&q)
                 || e.description.to_ascii_lowercase().contains(&q)
         })
+        .map(|(i, _)| i)
         .collect()
+}
+
+/// Launchpad filter box: rows whose name or description contains `query`
+/// (case-insensitive; empty query = everything, order preserved).
+pub fn filter_entries<'a>(entries: &'a [MenuEntry], query: &str) -> Vec<&'a MenuEntry> {
+    filter_indices(entries, query)
+        .into_iter()
+        .map(|i| &entries[i])
+        .collect()
+}
+
+// ---- Issue #35 slice 3: unified Launchpad (tabs + mission tree) ----------
+
+/// Tab of the single-panel Launchpad (Missions | Settings | Modules).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Missions,
+    Settings,
+    Modules,
+}
+
+/// Tab order as painted in the tab strip.
+pub const TABS: [Tab; 3] = [Tab::Missions, Tab::Settings, Tab::Modules];
+
+/// Tab-key cycle (wraps both directions).
+pub fn next_tab(t: Tab) -> Tab {
+    match t {
+        Tab::Missions => Tab::Settings,
+        Tab::Settings => Tab::Modules,
+        Tab::Modules => Tab::Missions,
+    }
+}
+
+/// Shift+Tab cycle.
+pub fn prev_tab(t: Tab) -> Tab {
+    match t {
+        Tab::Missions => Tab::Modules,
+        Tab::Settings => Tab::Missions,
+        Tab::Modules => Tab::Settings,
+    }
+}
+
+/// One visible row of the mission tree (Launchpad Missions tab).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MissionRow {
+    /// Pinned "Resume last flight" row (path of the last loaded scenario).
+    Resume(PathBuf),
+    /// Folder row: subtree scenario count + open/closed state.
+    Dir {
+        path: PathBuf,
+        depth: usize,
+        count: usize,
+        expanded: bool,
+    },
+    /// Scenario row: index into the scanned `entries` (title/date live
+    /// there — description is the parsed title line, cheap header read)
+    /// + tree depth for indenting (0 in flat filter mode).
+    Scenario { entry: usize, depth: usize },
+}
+
+/// Add/remove a folder in the expanded set.
+pub fn toggle_dir(expanded: &mut Vec<PathBuf>, dir: &Path) {
+    match expanded.iter().position(|p| p == dir) {
+        Some(i) => drop(expanded.remove(i)),
+        None => expanded.push(dir.to_path_buf()),
+    }
+}
+
+/// What activating (Enter / click) a row does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaunchAction {
+    /// Boot this scenario (same path as Run / the CLI scenario arg).
+    Load(PathBuf),
+    /// Open/close this folder.
+    Toggle(PathBuf),
+}
+
+/// Enter/click semantics for one row (`None` = stale scenario index).
+pub fn activate_row(row: &MissionRow, entries: &[MenuEntry]) -> Option<LaunchAction> {
+    match row {
+        MissionRow::Resume(p) => Some(LaunchAction::Load(p.clone())),
+        MissionRow::Dir { path, .. } => Some(LaunchAction::Toggle(path.clone())),
+        MissionRow::Scenario { entry, .. } => {
+            entries.get(*entry).map(|e| LaunchAction::Load(e.path.clone()))
+        }
+    }
+}
+
+type DirMap = std::collections::BTreeMap<PathBuf, Vec<usize>>;
+
+/// Direct child folders of `d` in scan order (dirs holding no direct
+/// scenarios in between collapse: the deepest path segment wins the row
+/// label, so the tree stays honest without empty middle rows).
+fn child_dirs(dirs: &DirMap, d: &Path) -> Vec<PathBuf> {
+    let mut c: Vec<PathBuf> = dirs
+        .keys()
+        .filter(|k| *k != d && k.starts_with(d))
+        .filter(|k| {
+            !dirs
+                .keys()
+                .any(|m| m != *k && m != d && k.starts_with(m) && m.starts_with(d))
+        })
+        .cloned()
+        .collect();
+    c.sort_by_key(|k| {
+        (
+            k.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            k.to_string_lossy().into_owned(),
+        )
+    });
+    c
+}
+
+/// Scenarios in `d` + every descendant folder.
+fn scn_count(dirs: &DirMap, d: &Path) -> usize {
+    dirs.get(d).map(|v| v.len()).unwrap_or(0)
+        + child_dirs(dirs, d)
+            .iter()
+            .map(|c| scn_count(dirs, c))
+            .sum::<usize>()
+}
+
+fn emit_rows(dirs: &DirMap, expanded: &[PathBuf], d: &Path, depth: usize, out: &mut Vec<MissionRow>) {
+    let exp = expanded.iter().any(|p| p == d);
+    out.push(MissionRow::Dir {
+        path: d.to_path_buf(),
+        depth,
+        count: scn_count(dirs, d),
+        expanded: exp,
+    });
+    if !exp {
+        return;
+    }
+    if let Some(files) = dirs.get(d) {
+        out.extend(files.iter().map(|i| MissionRow::Scenario {
+            entry: *i,
+            depth: depth + 1,
+        }));
+    }
+    for c in child_dirs(dirs, d) {
+        emit_rows(dirs, expanded, &c, depth + 1, out);
+    }
+}
+
+/// Visible Missions rows. `resume` (Some only when the file still exists)
+/// pins the first row; a non-empty filter flattens to matching scenarios
+/// (folder folding ignored — search outranks structure); an empty filter
+/// renders the folder tree: one Dir row per directory holding scenarios
+/// (sorted by folder name, files before subfolders), children visible
+/// only under expanded parents.
+pub fn mission_rows(
+    entries: &[MenuEntry],
+    filter: &str,
+    expanded: &[PathBuf],
+    resume: Option<PathBuf>,
+) -> Vec<MissionRow> {
+    let mut out = Vec::new();
+    if let Some(p) = resume {
+        out.push(MissionRow::Resume(p));
+    }
+    if !filter.trim().is_empty() {
+        out.extend(filter_indices(entries, filter).into_iter().map(|entry| {
+            MissionRow::Scenario { entry, depth: 0 }
+        }));
+        return out;
+    }
+    let mut dirs: DirMap = Default::default();
+    for (i, e) in entries.iter().enumerate() {
+        let d = e.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        dirs.entry(d).or_default().push(i);
+    }
+    let mut roots: Vec<PathBuf> = dirs
+        .keys()
+        .filter(|k| !dirs.keys().any(|m| m != *k && k.starts_with(m)))
+        .cloned()
+        .collect();
+    roots.sort();
+    for r in roots {
+        emit_rows(&dirs, expanded, &r, 0, &mut out);
+    }
+    out
 }
 
 /// Which screen the app is painting / routing input to. `Menu` is the T36

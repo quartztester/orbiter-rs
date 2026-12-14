@@ -70,5 +70,6 @@ jobs:
           files: orbiter-rs-windows-ssv.zip
           body: |
             Windows engine build with bundled SSV (Space Shuttle Vehicle) addon, meshes,
-            textures and scenarios. Unzip, run `run-orbiter.bat`.
+            textures and scenarios. Unzip, double-click `orbiter-app.exe`. Esc = menu
+            (missions, settings, modules); Ctrl+wheel resizes the UI.
             SSV is GPL-2.0 from GLS-SSV/SSV pinned at `${{ env.SSV_COMMIT }}` — see `licenses/` and `THIRD_PARTY.md` inside the zip.

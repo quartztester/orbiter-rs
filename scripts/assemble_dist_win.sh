@@ -35,13 +35,8 @@ cp "$ssvup/SSV-LICENSE.txt" "$dist/licenses/SSV-LICENSE.txt"
 cp "$root/LICENSE" "$dist/licenses/orbiter-rs-AGPL-3.0.txt" 2>/dev/null || true
 cp "$root/THIRD_PARTY.md" "$dist/THIRD_PARTY.md"
 
-# run-orbiter.bat with CRLF endings (cmd is fussy).
-printf '@echo off\r\n' > "$dist/run-orbiter.bat"
-printf 'cd /d "%%~dp0"\r\n' >> "$dist/run-orbiter.bat"
-printf 'set ORBITER_MESH_ROOT=%%~dp0SSV\\Meshes\r\n' >> "$dist/run-orbiter.bat"
-printf 'set ORBITER_ASSETS=%%~dp0assets\r\n' >> "$dist/run-orbiter.bat"
-printf 'set ORBITER_ADDON_DIR=%%~dp0Addon\r\n' >> "$dist/run-orbiter.bat"
-printf 'orbiter-app.exe "Scenarios\\Space Shuttle Vessel\\Theoretical missions\\STS-61G\\Atlantis in orbit.scn" %%*\r\n' >> "$dist/run-orbiter.bat"
+# No run-orbiter.bat (issue #35): the exe resolves assets next to itself
+# and self-elevates via its embedded manifest — one UX path only.
 
 cp "$root/scripts/dist/README-WINDOWS.md" "$dist/README.md"
 echo "assembled $dist ($(du -sh "$dist" | cut -f1))"

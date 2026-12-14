@@ -1321,6 +1321,156 @@ enum UiAction {
     ToggleModule(String),
     /// T64: close the Modules dialog back to its base state.
     CloseModules,
+    /// Issue #35 slice 3: switch the Launchpad panel tab.
+    SelectTab(menu::Tab),
+    /// Issue #35 slice 3: open/close one folder in the Missions tree.
+    ToggleDir(std::path::PathBuf),
+    /// Issue #35 slice 3: nudge UI zoom (Settings +/- buttons; the
+    /// per-frame mirror below persists the result like Ctrl+wheel does).
+    Zoom(f64),
+    /// Issue #35 slice 3: reset every setting to defaults (zoom and
+    /// fullscreen re-applied live; window size / present mode need restart).
+    ResetSettings,
+}
+
+/// Full widget body of the Launchpad Settings tab (issue #35 slice 3).
+/// Every row changes real, persisted behavior: HUD strip, camera speed,
+/// save dir, UI zoom, resolution (from live monitor video modes, applied
+/// via `UiAction::Resize`), borderless fullscreen (applied live) and the
+/// present mode, which is honestly labelled as needing a restart.
+fn settings_tab(
+    ui: &mut egui::Ui,
+    config: &mut Config,
+    monitors: &[(u32, u32)],
+    acts: &mut Vec<UiAction>,
+    pads_txt: &str,
+) {
+    ui.checkbox(&mut config.show_hud, ui_text::SHOW_HUD_CHECK);
+    ui.add(
+        egui::DragValue::new(&mut config.camera_speed)
+            .speed(0.05)
+            .range(0.1..=10.0)
+            .prefix(ui_text::CAMERA_SPEED_PREFIX)
+            .suffix(ui_text::CAMERA_SPEED_SUFFIX),
+    );
+    let mut dir = config
+        .save_dir
+        .as_ref()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label(ui_text::SAVE_DIR_LABEL);
+        let resp = ui.add_sized(
+            [320.0, 20.0],
+            egui::TextEdit::singleline(&mut dir).hint_text(ui_text::SAVE_DIR_HINT),
+        );
+        if resp.changed() {
+            let t = dir.trim().to_string();
+            config.save_dir = (!t.is_empty()).then(|| std::path::PathBuf::from(&t));
+        }
+    });
+    // UI scale: current % + buttons (same clamp as Ctrl+wheel and the
+    // Config validation; the per-frame zoom mirror persists the result).
+    ui.horizontal(|ui| {
+        ui.label(ui_text::UI_SCALE_LABEL);
+        if ui.button("-").clicked() {
+            acts.push(UiAction::Zoom(-0.1));
+        }
+        ui.label(format!("{:.0}%", config.ui_zoom * 100.0));
+        if ui.button("+").clicked() {
+            acts.push(UiAction::Zoom(0.1));
+        }
+    });
+    if ui.button(ui_text::RESET_SETTINGS_BUTTON).clicked() {
+        acts.push(UiAction::ResetSettings);
+    }
+    ui.separator();
+    ui.strong(ui_text::GRAPHICS_HEADER);
+    // Resolution: real monitor video modes (read once at window
+    // creation); applies live (winit request_inner_size) + persists.
+    let old_res = config
+        .resolution
+        .map(|(w, h)| format!("{w}x{h}"))
+        .unwrap_or_else(|| "1280x720".into());
+    let mut sel_res = old_res.clone();
+    egui::ComboBox::from_id_salt("orbiter-resolution")
+        .selected_text(old_res.clone())
+        .show_ui(ui, |ui| {
+            for (rw, rh) in monitors {
+                let r = format!("{rw}x{rh}");
+                ui.selectable_value(&mut sel_res, r.clone(), r);
+            }
+        });
+    if sel_res != old_res {
+        if let Some((w, h)) = sel_res.split_once('x').and_then(|(w, h)| {
+            Some((w.parse().ok()?, h.parse().ok()?))
+        }) {
+            config.resolution = Some((w, h));
+            acts.push(UiAction::Resize(w, h));
+        }
+    }
+    // Fullscreen: applies live + persists.
+    let fs = ui.checkbox(&mut config.fullscreen, ui_text::FULLSCREEN_CHECK);
+    if fs.changed() {
+        acts.push(UiAction::SetFullscreen(config.fullscreen));
+    }
+    // Present mode: chosen here, applied when the swapchain is created
+    // -> honest label.
+    let old_pm = match config.present {
+        PresentChoice::Vsync => "vsync",
+        PresentChoice::Immediate => "immediate",
+        PresentChoice::Mailbox => "mailbox",
+    }
+    .to_string();
+    let mut sel_pm = old_pm.clone();
+    egui::ComboBox::from_id_salt("orbiter-present")
+        .selected_text(old_pm.clone())
+        .show_ui(ui, |ui| {
+            for p in ["vsync", "immediate", "mailbox"] {
+                ui.selectable_value(&mut sel_pm, p.to_string(), p);
+            }
+        });
+    if sel_pm != old_pm {
+        config.present = match sel_pm.as_str() {
+            "immediate" => PresentChoice::Immediate,
+            "mailbox" => PresentChoice::Mailbox,
+            _ => PresentChoice::Vsync,
+        };
+    }
+    ui.label(
+        egui::RichText::new(ui_text::PRESENT_MODE_NOTE)
+            .weak()
+            .small(),
+    );
+    if let Some(p) = Config::path() {
+        ui.label(
+            egui::RichText::new(
+                ui_text::SAVED_ON_CHANGE.replace("{}", &p.display().to_string()),
+            )
+            .weak()
+            .small(),
+        );
+    }
+    // Keybinding + gamepad tables (moved here from the old flat menu).
+    ui.separator();
+    ui.label(ui_text::KEYS_HEADER);
+    egui::Grid::new("orbiter-keymap").show(ui, |ui| {
+        for (k, a) in menu::KEYMAP {
+            ui.weak(*k);
+            ui.label(*a);
+            ui.end_row();
+        }
+    });
+    ui.separator();
+    ui.label(ui_text::GAMEPAD_HEADER);
+    egui::Grid::new("orbiter-padmap").show(ui, |ui| {
+        for (k, a) in menu::PADMAP {
+            ui.weak(*k);
+            ui.label(*a);
+            ui.end_row();
+        }
+    });
+    ui.label(egui::RichText::new(pads_txt).weak().small());
 }
 
 /// Windowed app state; `None` until winit's Resumed creates the window.
@@ -1343,6 +1493,14 @@ pub struct App {
     modules_from: UiState,
     /// T64: selected row in the Modules dialog list.
     modules_sel: Option<usize>,
+    /// Issue #35 slice 3: active tab of the unified Launchpad panel.
+    tab: menu::Tab,
+    /// Issue #35 slice 3: expanded folders in the Missions tree
+    /// (session-only: re-open what you need, no config churn).
+    expanded: Vec<std::path::PathBuf>,
+    /// Issue #35 slice 3: unique monitor video modes (largest first, cap
+    /// 12), read once at window creation for the resolution combo.
+    monitors: Vec<(u32, u32)>,
     /// T36: renderer moved OUT of Scene — it owns the window surface and
     /// must survive scenario load/unload (menu <-> sim round trips).
     renderer: Option<renderer::Renderer>,
@@ -1396,6 +1554,9 @@ impl App {
             filter: String::new(),
             modules_from: UiState::Menu,
             modules_sel: None,
+            tab: menu::Tab::Missions,
+            expanded: Vec::new(),
+            monitors: Vec::new(),
             renderer: None,
             scene: None,
             window: None,
@@ -1485,6 +1646,11 @@ impl App {
             Ok(scene) => {
                 self.scene = Some(scene);
                 self.ui = UiState::Sim;
+                // Slice 3: pin this as "Resume last flight" (persisted).
+                self.config.last_scenario = Some(path.to_path_buf());
+                if let Err(e) = self.config.save() {
+                    eprintln!("warning: settings: {e}");
+                }
             }
             Err(e) => eprintln!("error: scenario: {e}"),
         }
@@ -1529,6 +1695,33 @@ impl App {
                 self.apply_ui(next);
             }
             UiAction::Quit => self.exit = true,
+            UiAction::SelectTab(t) => {
+                self.tab = t;
+                if t == menu::Tab::Modules {
+                    self.modules_sel = menu::move_selection(None, 0, self.addons.modules().len());
+                }
+            }
+            UiAction::ToggleDir(p) => menu::toggle_dir(&mut self.expanded, &p),
+            UiAction::Zoom(d) => {
+                let z = (self.egui_ctx.zoom_factor() as f64 + d).clamp(0.25, 4.0) as f32;
+                self.egui_ctx.set_zoom_factor(z);
+            }
+            UiAction::ResetSettings => {
+                self.config.reset();
+                if let Err(e) = self.config.save() {
+                    eprintln!("warning: settings: {e}");
+                }
+                // Live-reapply what can be; window size + present mode
+                // honestly wait for the next launch.
+                self.egui_ctx.set_zoom_factor(self.config.ui_zoom as f32);
+                if let Some(win) = &self.window {
+                    win.set_fullscreen(if self.config.fullscreen {
+                        Some(winit::window::Fullscreen::Borderless(None))
+                    } else {
+                        None
+                    });
+                }
+            }
             UiAction::Resize(w, h) => {
                 if let Some(win) = &self.window {
                     // winit 0.30: request_inner_size resizes in place; the
@@ -1691,6 +1884,14 @@ impl App {
         if let Some((code, repeat)) = Self::pressed_key(event) {
             // Escape is the menu key everywhere (press_escape table).
             if code == KeyCode::Escape && !repeat {
+                // Slice 3: opening the overlay once retires the first-run
+                // "Press Esc for the Menu" hint (persisted).
+                if self.ui == UiState::Sim && self.config.first_run_help {
+                    self.config.first_run_help = false;
+                    if let Err(e) = self.config.save() {
+                        eprintln!("warning: settings: {e}");
+                    }
+                }
                 let (next, quit) = menu::press_escape(self.ui);
                 self.apply_ui(next);
                 if quit {
@@ -1704,38 +1905,113 @@ impl App {
                         return; // no auto-repeat zoomies in the list
                     }
                     let text_focus = self.egui_ctx.memory(|m| m.focused().is_some());
-                    match code {
-                        KeyCode::ArrowUp if !text_focus => {
-                            let n = menu::filter_entries(&self.entries, &self.filter).len();
-                            self.selected = menu::move_selection(self.selected, -1, n);
-                        }
-                        KeyCode::ArrowDown if !text_focus => {
-                            let n = menu::filter_entries(&self.entries, &self.filter).len();
-                            self.selected = menu::move_selection(self.selected, 1, n);
-                        }
-                        // Enter == "Run" (unfocuses the filter box first).
-                        KeyCode::Enter => {
-                            let path = {
-                                let filtered = menu::filter_entries(&self.entries, &self.filter);
-                                self.selected
-                                    .and_then(|i| filtered.get(i))
-                                    .map(|e| e.path.clone())
-                            };
-                            self.egui_ctx.memory_mut(|m| {
-                                if let Some(id) = m.focused() {
-                                    m.surrender_focus(id);
-                                }
-                            });
-                            if let Some(p) = path {
-                                self.load_scenario(&p);
+                    // Slice 3: Tab cycles the panel; M jumps to Modules
+                    // (both go through the action so selection re-inits).
+                    if code == KeyCode::Tab && !text_focus {
+                        self.run_action(UiAction::SelectTab(menu::next_tab(self.tab)));
+                        return;
+                    }
+                    if code == KeyCode::KeyM && !text_focus {
+                        self.run_action(UiAction::SelectTab(menu::Tab::Modules));
+                        return;
+                    }
+                    match self.tab {
+                        menu::Tab::Settings => {
+                            // egui owns the widgets; only Q still quits.
+                            if code == KeyCode::KeyQ && !text_focus {
+                                self.exit = true;
                             }
                         }
-                        // T64: M opens the classic Modules dialog.
-                        KeyCode::KeyM if !text_focus => {
-                            self.run_action(UiAction::OpenModules);
+                        // Modules tab: same arrow/Enter list navigation as
+                        // the T64 dialog (Enter/Space toggles enable).
+                        menu::Tab::Modules => {
+                            let n = self.addons.modules().len();
+                            match code {
+                                KeyCode::ArrowUp => {
+                                    self.modules_sel = menu::move_selection(self.modules_sel, -1, n);
+                                }
+                                KeyCode::ArrowDown => {
+                                    self.modules_sel = menu::move_selection(self.modules_sel, 1, n);
+                                }
+                                KeyCode::Enter | KeyCode::Space => {
+                                    if let Some(f) = self
+                                        .modules_sel
+                                        .and_then(|i| self.addons.modules().get(i))
+                                        .map(|m| m.file.clone())
+                                    {
+                                        self.run_action(UiAction::ToggleModule(f));
+                                    }
+                                }
+                                KeyCode::KeyQ => self.exit = true,
+                                _ => (),
+                            }
                         }
-                        KeyCode::KeyQ => self.exit = true,
-                        _ => (),
+                        // Missions tab: the tree (Up/Down select, Left/Right
+                        // fold, Enter = Run folder-toggle or scenario load).
+                        menu::Tab::Missions => {
+                            let resume = self
+                                .config
+                                .last_scenario
+                                .clone()
+                                .filter(|p| p.is_file());
+                            let rows = menu::mission_rows(
+                                &self.entries,
+                                &self.filter,
+                                &self.expanded,
+                                resume,
+                            );
+                            match code {
+                                KeyCode::ArrowUp if !text_focus => {
+                                    self.selected =
+                                        menu::move_selection(self.selected, -1, rows.len());
+                                }
+                                KeyCode::ArrowDown if !text_focus => {
+                                    self.selected =
+                                        menu::move_selection(self.selected, 1, rows.len());
+                                }
+                                KeyCode::ArrowRight if !text_focus => {
+                                    if let Some(menu::MissionRow::Dir { path, .. }) =
+                                        rows.get(self.selected.unwrap_or(usize::MAX))
+                                    {
+                                        if !self.expanded.iter().any(|p| p == path) {
+                                            menu::toggle_dir(&mut self.expanded, path);
+                                        }
+                                    }
+                                }
+                                KeyCode::ArrowLeft if !text_focus => {
+                                    if let Some(menu::MissionRow::Dir { path, .. }) =
+                                        rows.get(self.selected.unwrap_or(usize::MAX))
+                                    {
+                                        if self.expanded.iter().any(|p| p == path) {
+                                            menu::toggle_dir(&mut self.expanded, path);
+                                        }
+                                    }
+                                }
+                                // Enter == "Run" (unfocuses the filter box first).
+                                KeyCode::Enter => {
+                                    let act = self
+                                        .selected
+                                        .and_then(|i| rows.get(i))
+                                        .and_then(|r| menu::activate_row(r, &self.entries));
+                                    self.egui_ctx.memory_mut(|m| {
+                                        if let Some(id) = m.focused() {
+                                            m.surrender_focus(id);
+                                        }
+                                    });
+                                    match act {
+                                        Some(menu::LaunchAction::Load(p)) => {
+                                            self.load_scenario(&p);
+                                        }
+                                        Some(menu::LaunchAction::Toggle(p)) => {
+                                            menu::toggle_dir(&mut self.expanded, &p);
+                                        }
+                                        None => (),
+                                    }
+                                }
+                                KeyCode::KeyQ => self.exit = true,
+                                _ => (),
+                            }
+                        }
                     }
                     return;
                 }
@@ -1955,6 +2231,9 @@ impl App {
             filter,
             addons,
             modules_sel,
+            tab,
+            expanded,
+            monitors,
             renderer,
             scene,
             window,
@@ -2261,6 +2540,22 @@ impl App {
             let raw = egui_state.take_egui_input(&window);
             let ui_state = *ui;
             let config_before = config.clone();
+            // Slice 3 Launchpad pre-pass: Resume target (only while the
+            // file still exists), the drop-hint dir, the addon dir for
+            // Modules rows, and the gamepad status line.
+            let resume = config.last_scenario.clone().filter(|p| p.is_file());
+            let drop_dirs = crate::paths::exe_dir()
+                .map(|b| b.join("Scenarios"))
+                .unwrap_or_else(repo_scenarios_dir)
+                .display()
+                .to_string();
+            let addon_dir = orbitersdk_shim::registry::default_addon_dir();
+            let pad_names: Vec<&str> = pads.pads().collect();
+            let pads_txt = if pad_names.is_empty() {
+                ui_text::NO_PAD_DETECTED.to_string()
+            } else {
+                ui_text::PADS_LINE.replace("{}", &pad_names.join(", "))
+            };
             let mut out = egui_ctx.run_ui(raw, |root| {
                 // T36: HUD strip + MFD only in sim states and only when the
                 // setting says so (menu/overlays are independent of it).
@@ -2287,12 +2582,14 @@ impl App {
                 }
                 match ui_state {
                     UiState::Menu => {
+                        // Issue #35 slice 3: unified Launchpad — one
+                        // centered panel with Missions | Settings | Modules
+                        // tabs; keyboard Tab cycles, arrows + Enter drive
+                        // the focused list (see on_window_event routing).
                         egui::Area::new(egui::Id::new("orbiter-menu"))
-                            .anchor(egui::Align2::LEFT_TOP, egui::vec2(40.0, 30.0))
+                            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                             .show(root, |ui| {
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    // Slice 2 header row: accent title over
-                                    // a rule (theme pass; see apply_theme).
                                     ui.label(
                                         egui::RichText::new(ui_text::LAUNCHPAD_HEADER)
                                             .strong()
@@ -2301,104 +2598,240 @@ impl App {
                                     );
                                     ui.separator();
                                     ui.horizontal(|ui| {
-                                        ui.label(ui_text::FILTER_LABEL);
-                                        ui.add_sized(
-                                            [340.0, 20.0],
-                                            egui::TextEdit::singleline(filter)
-                                                .hint_text(ui_text::FILTER_HINT),
-                                        );
-                                    });
-                                    let filtered = menu::filter_entries(entries, filter);
-                                    egui::ScrollArea::vertical()
-                                        .max_height(260.0)
-                                        .show(ui, |ui| {
-                                            if filtered.is_empty() {
-                                                ui.label(ui_text::NO_SCENARIOS);
+                                        for (t, label) in menu::TABS.iter().zip([
+                                            ui_text::TAB_MISSIONS,
+                                            ui_text::SETTINGS_BUTTON,
+                                            ui_text::MODULES_BUTTON,
+                                        ]) {
+                                            if ui.selectable_label(*tab == *t, label).clicked() {
+                                                acts.push(UiAction::SelectTab(*t));
                                             }
-                                            for (i, e) in filtered.iter().enumerate() {
-                                                ui.horizontal(|ui| {
-                                                    let resp = ui.selectable_label(
-                                                        *selected == Some(i),
-                                                        e.name.as_str(),
-                                                    );
-                                                    if resp.hovered() {
-                                                        *selected = Some(i);
+                                        }
+                                    });
+                                    ui.separator();
+                                    match *tab {
+                                        menu::Tab::Missions => {
+                                            ui.horizontal(|ui| {
+                                                ui.label(ui_text::FILTER_LABEL);
+                                                ui.add_sized(
+                                                    [340.0, 20.0],
+                                                    egui::TextEdit::singleline(filter)
+                                                        .hint_text(ui_text::FILTER_HINT),
+                                                );
+                                            });
+                                            let rows = menu::mission_rows(
+                                                entries,
+                                                filter,
+                                                expanded,
+                                                resume.clone(),
+                                            );
+                                            egui::ScrollArea::vertical()
+                                                .max_height(300.0)
+                                                .show(ui, |ui| {
+                                                    if entries.is_empty() {
+                                                        ui.label(ui_text::NO_SCENARIOS);
+                                                        ui.weak(
+                                                            ui_text::SCENARIOS_DROP_HINT
+                                                                .replace("{}", &drop_dirs),
+                                                        );
                                                     }
-                                                    if resp.clicked() {
-                                                        acts.push(UiAction::Load(e.path.clone()));
+                                                    for (i, r) in rows.iter().enumerate() {
+                                                        match r {
+                                                            menu::MissionRow::Resume(p) => {
+                                                                let resp = ui.selectable_label(
+                                                                    *selected == Some(i),
+                                                                    egui::RichText::new(
+                                                                        ui_text::RESUME_LAST_BUTTON,
+                                                                    )
+                                                                    .strong()
+                                                                    .color(ACCENT),
+                                                                );
+                                                                if resp.hovered() {
+                                                                    *selected = Some(i);
+                                                                }
+                                                                if resp.clicked() {
+                                                                    acts.push(UiAction::Load(
+                                                                        p.clone(),
+                                                                    ));
+                                                                }
+                                                                ui.weak(
+                                                                    egui::RichText::new(
+                                                                        p.display().to_string(),
+                                                                    )
+                                                                    .small(),
+                                                                );
+                                                            }
+                                                            menu::MissionRow::Dir {
+                                                                path,
+                                                                depth,
+                                                                count,
+                                                                expanded: exp,
+                                                            } => {
+                                                                let mark =
+                                                                    if *exp { "v " } else { "> " };
+                                                                let label = path
+                                                                    .file_name()
+                                                                    .map(|s| {
+                                                                        s.to_string_lossy()
+                                                            .into_owned()
+                                                                    })
+                                                                    .unwrap_or_else(|| {
+                                                                        path.display().to_string()
+                                                                    });
+                                                                let ind =
+                                                                    "    ".repeat(*depth);
+                                                                let resp = ui.selectable_label(
+                                                                    *selected == Some(i),
+                                                                    format!(
+                                                                        "{ind}{mark}{label} ({count})"
+                                                                    ),
+                                                                );
+                                                                if resp.hovered() {
+                                                                    *selected = Some(i);
+                                                                }
+                                                                if resp.clicked() {
+                                                                    acts.push(UiAction::ToggleDir(
+                                                                        path.clone(),
+                                                                    ));
+                                                                }
+                                                            }
+                                                            menu::MissionRow::Scenario {
+                                                                entry,
+                                                                depth,
+                                                            } => {
+                                                                let e = &entries[*entry];
+                                                                // Tree rows drop the folder
+                                                                // prefix (already in the tree).
+                                                                let name = if *depth > 0 {
+                                                                    e.path.file_stem().map(|s| {
+                                                                        s.to_string_lossy()
+                                                                            .into_owned()
+                                                                    }).unwrap_or_else(|| e.name.clone())
+                                                                } else {
+                                                                    e.name.clone()
+                                                                };
+                                                                let ind =
+                                                                    "    ".repeat(*depth);
+                                                                ui.horizontal(|ui| {
+                                                                    let resp = ui.selectable_label(
+                                                                        *selected == Some(i),
+                                                                        format!("{ind}{name}"),
+                                                                    );
+                                                                    if resp.hovered() {
+                                                                        *selected = Some(i);
+                                                                    }
+                                                                    if resp.clicked() {
+                                                                        acts.push(UiAction::Load(
+                                                                            e.path.clone(),
+                                                                        ));
+                                                                    }
+                                                                    ui.weak(e.date.as_str());
+                                                                });
+                                                                if !e.description.is_empty() {
+                                                                    ui.label(
+                                                                        egui::RichText::new(
+                                                                            e.description
+                                                                                .as_str(),
+                                                                        )
+                                                                        .weak()
+                                                                        .small(),
+                                                                    );
+                                                                }
+                                                            }
+                                                        }
                                                     }
-                                                    ui.weak(e.date.as_str());
                                                 });
-                                                if !e.description.is_empty() {
-                                                    ui.label(
-                                                        egui::RichText::new(e.description.as_str())
-                                                            .weak()
-                                                            .small(),
-                                                    );
+                                            ui.separator();
+                                            ui.horizontal(|ui| {
+                                                let run = selected
+                                                    .and_then(|i| rows.get(i))
+                                                    .and_then(|r| {
+                                                        match menu::activate_row(r, entries) {
+                                                            Some(menu::LaunchAction::Load(p)) => {
+                                                                Some(p)
+                                                            }
+                                                            _ => None,
+                                                        }
+                                                    });
+                                                if ui
+                                                    .add_enabled(
+                                                        run.is_some(),
+                                                        egui::Button::new(ui_text::RUN_BUTTON),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    if let Some(p) = run {
+                                                        acts.push(UiAction::Load(p));
+                                                    }
                                                 }
+                                                if ui.button(ui_text::QUIT_BUTTON).clicked() {
+                                                    acts.push(UiAction::Quit);
+                                                }
+                                                ui.label(
+                                                    egui::RichText::new(ui_text::MENU_KEY_HINTS)
+                                                        .weak()
+                                                        .small(),
+                                                );
+                                            });
+                                        }
+                                        menu::Tab::Settings => {
+                                            egui::ScrollArea::vertical()
+                                                .max_height(420.0)
+                                                .show(ui, |ui| {
+                                                    settings_tab(
+                                                        ui,
+                                                        config,
+                                                        monitors,
+                                                        &mut acts,
+                                                        &pads_txt,
+                                                    );
+                                                });
+                                        }
+                                        menu::Tab::Modules => {
+                                            if addons.modules().is_empty() {
+                                                ui.label(ui_text::MODULES_EMPTY);
                                             }
-                                        });
-                                    ui.separator();
-                                    ui.horizontal(|ui| {
-                                        let run = filtered
-                                            .get(selected.unwrap_or(usize::MAX))
-                                            .map(|e| e.path.clone());
-                                        if ui
-                                            .add_enabled(
-                                                run.is_some(),
-                                                egui::Button::new(ui_text::RUN_BUTTON),
-                                            )
-                                            .clicked()
-                                        {
-                                            if let Some(p) = run {
-                                                acts.push(UiAction::Load(p));
-                                            }
+                                            egui::ScrollArea::vertical()
+                                                .max_height(300.0)
+                                                .show(ui, |ui| {
+                                                    for (i, m) in addons.modules().iter().enumerate()
+                                                    {
+                                                        let resp = ui.selectable_label(
+                                                            *modules_sel == Some(i),
+                                                            menu::module_row(m),
+                                                        );
+                                                        if resp.hovered() {
+                                                            *modules_sel = Some(i);
+                                                        }
+                                                        if resp.clicked() {
+                                                            acts.push(UiAction::ToggleModule(
+                                                                m.file.clone(),
+                                                            ));
+                                                        }
+                                                        ui.weak(
+                                                            egui::RichText::new(
+                                                                addon_dir
+                                                                    .join(&m.file)
+                                                                    .display()
+                                                                    .to_string(),
+                                                            )
+                                                            .small(),
+                                                        );
+                                                    }
+                                                });
+                                            ui.separator();
+                                            ui.label(
+                                                egui::RichText::new(ui_text::MODULES_DISABLE_NOTE)
+                                                    .weak()
+                                                    .small(),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(ui_text::MODULES_KEY_HINTS)
+                                                    .weak()
+                                                    .small(),
+                                            );
                                         }
-                                        if ui.button(ui_text::SETTINGS_BUTTON).clicked() {
-                                            acts.push(UiAction::OpenSettings);
-                                        }
-                                        // T64: the classic Launchpad Modules
-                                        // button (hidden until this existed).
-                                        if ui.button(ui_text::MODULES_BUTTON).clicked() {
-                                            acts.push(UiAction::OpenModules);
-                                        }
-                                        if ui.button(ui_text::QUIT_BUTTON).clicked() {
-                                            acts.push(UiAction::Quit);
-                                        }
-                                        ui.label(
-                                            egui::RichText::new(ui_text::MENU_KEY_HINTS)
-                                                .weak()
-                                                .small(),
-                                        );
-                                    });
-                                    ui.separator();
-                                    ui.label(ui_text::KEYS_HEADER);
-                                    egui::Grid::new("orbiter-keymap").show(ui, |ui| {
-                                        for (k, a) in menu::KEYMAP {
-                                            ui.weak(*k);
-                                            ui.label(*a);
-                                            ui.end_row();
-                                        }
-                                    });
-                                    // T45 (issue #1): gamepad bindings
-                                    // (text-only, mirrors menu::PADMAP) +
-                                    // detected pads (first = active).
-                                    ui.separator();
-                                    ui.label(ui_text::GAMEPAD_HEADER);
-                                    egui::Grid::new("orbiter-padmap").show(ui, |ui| {
-                                        for (k, a) in menu::PADMAP {
-                                            ui.weak(*k);
-                                            ui.label(*a);
-                                            ui.end_row();
-                                        }
-                                    });
-                                    let names: Vec<&str> = pads.pads().collect();
-                                    let txt = if names.is_empty() {
-                                        ui_text::NO_PAD_DETECTED.to_string()
-                                    } else {
-                                        ui_text::PADS_LINE.replace("{}", &names.join(", "))
-                                    };
-                                    ui.label(egui::RichText::new(txt).weak().small());
+                                    }
                                 });
                             });
                     }
@@ -2580,7 +3013,23 @@ impl App {
                                 });
                             });
                     }
-                    UiState::Sim => (),
+                    UiState::Sim => {
+                        // Slice 3: one-time "How to use" line — names the
+                        // Menu and the key that opens it; retired for good
+                        // the first time the Esc overlay opens.
+                        if config.first_run_help {
+                            egui::Area::new(egui::Id::new("orbiter-first-run-hint"))
+                                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 60.0))
+                                .show(root, |ui| {
+                                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(ui_text::FIRST_RUN_HINT)
+                                                .color(ACCENT),
+                                        );
+                                    });
+                                });
+                        }
+                    }
                 }
             });
             // Issue #35 slice 2: Ctrl+wheel / pinch zoom (egui computes the
@@ -2708,6 +3157,25 @@ impl ApplicationHandler for App {
             return; // repeated Resumed (android) — window already built
         }
         let result: Result<(), Box<dyn std::error::Error>> = (|| {
+            // Slice 3: unique monitor video modes (largest first) feed the
+            // Settings resolution combo; fallback when the probe is empty
+            // (headless/odd drivers) mirrors the classic hardcoded list.
+            let mut mons: Vec<(u32, u32)> = event_loop
+                .available_monitors()
+                .flat_map(|m| m.video_modes())
+                .map(|v| {
+                    let r = v.size();
+                    (r.width, r.height)
+                })
+                .collect();
+            mons.sort_by(|a, b| (b.0 * b.1).cmp(&(a.0 * a.1)));
+            mons.dedup();
+            mons.truncate(12);
+            self.monitors = if mons.is_empty() {
+                vec![(1920, 1080), (1600, 900), (1280, 720)]
+            } else {
+                mons
+            };
             // T36 boot window size: --width/--height win, else the
             // persisted `resolution`, else the 1280x720 default.
             let (win_w, win_h) = if self.args.resolution_explicit {
@@ -2775,6 +3243,11 @@ impl ApplicationHandler for App {
                         &self.addons,
                     )?);
                     self.ui = UiState::Sim;
+                    // Slice 3: CLI/default boot is a flight too — pin it.
+                    self.config.last_scenario = Some(path.clone());
+                    if let Err(e) = self.config.save() {
+                        eprintln!("warning: settings: {e}");
+                    }
                 }
                 None => {
                     self.entries = menu::scan_scenarios(&self.scenario_dirs());

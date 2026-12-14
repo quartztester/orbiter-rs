@@ -37,8 +37,27 @@ pub const QUIT_BUTTON: &str = "Quit";
 /// Open the Modules (addon enable) dialog — the classic Launchpad button
 /// word; doubles as the dialog heading (like SETTINGS_BUTTON/SETTINGS_HEADER).
 pub const MODULES_BUTTON: &str = "Modules";
-/// Keyboard hints row under the Launchpad buttons.
-pub const MENU_KEY_HINTS: &str = "Up/Down select | Enter = Run | M modules | Q quit";
+/// Keyboard hints row under the Launchpad buttons (issue #35 slice 3:
+/// Tab cycles the panel's Missions/Settings/Modules tabs, arrows also
+/// fold/unfold folders with Left/Right).
+pub const MENU_KEY_HINTS: &str =
+    "Up/Down select | Left/Right fold | Enter = Run | Tab screens | M modules | Q quit";
+/// Missions tab label (Settings/Modules tabs reuse SETTINGS_BUTTON /
+/// MODULES_BUTTON verbatim — same words, same roles).
+pub const TAB_MISSIONS: &str = "Missions";
+/// Pinned first row of the Missions tab when a last flight exists.
+pub const RESUME_LAST_BUTTON: &str = "Resume last flight";
+/// Empty-state line: where to drop scenario files (scaffold = dir list).
+pub const SCENARIOS_DROP_HINT: &str =
+    "drop .scn files into {} and restart (or pass --scenario-dir)";
+/// UI scale row label (the +/- buttons and % value are chrome, not text).
+pub const UI_SCALE_LABEL: &str = "UI scale";
+/// Settings tab: reset every persisted key to its default.
+pub const RESET_SETTINGS_BUTTON: &str = "Reset settings to defaults";
+/// One-time how-to line painted over the sim until the Esc overlay is
+/// opened once (config `first_run_help`). MUST contain the word "Menu"
+/// — it names the panel the key opens (pinned by tests/menu.rs).
+pub const FIRST_RUN_HINT: &str = "Press Esc for the Menu — missions, settings, modules";
 /// Section header above the keyboard binding table.
 pub const KEYS_HEADER: &str = "keys";
 /// Section header above the gamepad binding table.
@@ -141,6 +160,12 @@ mod tests {
         (QUIT_BUTTON, "QUIT_BUTTON"),
         (MODULES_BUTTON, "MODULES_BUTTON"),
         (MENU_KEY_HINTS, "MENU_KEY_HINTS"),
+        (TAB_MISSIONS, "TAB_MISSIONS"),
+        (RESUME_LAST_BUTTON, "RESUME_LAST_BUTTON"),
+        (SCENARIOS_DROP_HINT, "SCENARIOS_DROP_HINT"),
+        (UI_SCALE_LABEL, "UI_SCALE_LABEL"),
+        (RESET_SETTINGS_BUTTON, "RESET_SETTINGS_BUTTON"),
+        (FIRST_RUN_HINT, "FIRST_RUN_HINT"),
         (KEYS_HEADER, "KEYS_HEADER"),
         (GAMEPAD_HEADER, "GAMEPAD_HEADER"),
         (NO_PAD_DETECTED, "NO_PAD_DETECTED"),
