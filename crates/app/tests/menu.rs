@@ -510,8 +510,7 @@ fn modules_toggle_writes_cfg() {
 // ---- Issue #35 slice 3: unified launchpad (mission tree + tabs) ---------
 
 use app::menu::{
-    activate_row, mission_rows, next_tab, prev_tab, toggle_dir, LaunchAction, MissionRow, Tab,
-    TABS,
+    activate_row, mission_rows, next_tab, prev_tab, toggle_dir, LaunchAction, MissionRow, Tab, TABS,
 };
 
 /// Tree builder over a temp Scenarios/ fixture: nested dirs group into
@@ -532,7 +531,12 @@ fn mission_tree_groups_expands_filters_and_activates() {
     // Collapsed: only the scan-root folder row (count covers the subtree).
     let rows = mission_rows(&entries, "", &[], None);
     match &rows[0] {
-        MissionRow::Dir { path, depth, count, expanded } => {
+        MissionRow::Dir {
+            path,
+            depth,
+            count,
+            expanded,
+        } => {
             assert_eq!(path, &dir);
             assert_eq!((*depth, *count, *expanded), (0, 3, false));
         }
@@ -545,7 +549,12 @@ fn mission_tree_groups_expands_filters_and_activates() {
     let rows = mission_rows(&entries, "", &exp, None);
     assert!(matches!(rows[1], MissionRow::Scenario { depth: 1, .. }));
     match &rows[2] {
-        MissionRow::Dir { path, depth, count, expanded } => {
+        MissionRow::Dir {
+            path,
+            depth,
+            count,
+            expanded,
+        } => {
             assert_eq!(path, &dir.join("Challenges"));
             assert_eq!((*depth, *count, *expanded), (1, 2, false));
         }
@@ -599,7 +608,10 @@ fn mission_tree_groups_expands_filters_and_activates() {
         "Enter loads the REAL file path"
     );
     let d = &rows[0 + 1]; // root dir row (row 0 is Resume)
-    assert_eq!(activate_row(d, &entries), Some(LaunchAction::Toggle(dir.clone())));
+    assert_eq!(
+        activate_row(d, &entries),
+        Some(LaunchAction::Toggle(dir.clone()))
+    );
 
     // toggle_dir adds and removes (expand/collapse state machine).
     let mut e2: Vec<std::path::PathBuf> = Vec::new();

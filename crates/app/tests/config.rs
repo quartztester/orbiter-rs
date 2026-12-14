@@ -131,14 +131,23 @@ fn xdg_path_prefers_env_var() {
 fn last_scenario_and_first_run_help_round_trip() {
     let c = Config::parse("last_scenario=/s/STS 61G/Atlantis.scn\nfirst_run_help=false\n")
         .expect("slice 3 keys");
-    assert_eq!(c.last_scenario, Some(PathBuf::from("/s/STS 61G/Atlantis.scn")));
+    assert_eq!(
+        c.last_scenario,
+        Some(PathBuf::from("/s/STS 61G/Atlantis.scn"))
+    );
     assert!(!c.first_run_help);
     assert_eq!(Config::parse(&c.to_text()).unwrap(), c);
     // Empty value = no last flight (None), key simply means "nothing yet".
     let d = Config::parse("last_scenario=\n").unwrap();
     assert_eq!(d.last_scenario, None);
-    assert!(Config::default().first_run_help, "hint shows on a fresh install");
-    assert!(Config::parse("first_run_help=yes").is_err(), "bool is strict");
+    assert!(
+        Config::default().first_run_help,
+        "hint shows on a fresh install"
+    );
+    assert!(
+        Config::parse("first_run_help=yes").is_err(),
+        "bool is strict"
+    );
 }
 
 #[test]
@@ -157,7 +166,13 @@ fn reset_restores_defaults_but_keeps_seen_hint() {
         first_run_help: false,
     };
     c.reset();
-    assert_eq!(c, Config { first_run_help: false, ..Config::default() });
+    assert_eq!(
+        c,
+        Config {
+            first_run_help: false,
+            ..Config::default()
+        }
+    );
     // A user who has not seen the hint yet still gets it after a reset.
     let mut d = Config::default();
     d.camera_speed = 9.0;

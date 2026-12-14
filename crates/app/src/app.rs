@@ -1402,9 +1402,10 @@ fn settings_tab(
             }
         });
     if sel_res != old_res {
-        if let Some((w, h)) = sel_res.split_once('x').and_then(|(w, h)| {
-            Some((w.parse().ok()?, h.parse().ok()?))
-        }) {
+        if let Some((w, h)) = sel_res
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        {
             config.resolution = Some((w, h));
             acts.push(UiAction::Resize(w, h));
         }
@@ -1444,11 +1445,9 @@ fn settings_tab(
     );
     if let Some(p) = Config::path() {
         ui.label(
-            egui::RichText::new(
-                ui_text::SAVED_ON_CHANGE.replace("{}", &p.display().to_string()),
-            )
-            .weak()
-            .small(),
+            egui::RichText::new(ui_text::SAVED_ON_CHANGE.replace("{}", &p.display().to_string()))
+                .weak()
+                .small(),
         );
     }
     // Keybinding + gamepad tables (moved here from the old flat menu).
@@ -1601,7 +1600,10 @@ impl App {
     /// the repo `scenarios/` dir.
     fn scenario_dirs(&self) -> Vec<std::path::PathBuf> {
         let mut v = self.args.scenario_dirs.clone();
-        if let Some(d) = crate::paths::exe_dir().map(|b| b.join("Scenarios")).filter(|p| p.is_dir()) {
+        if let Some(d) = crate::paths::exe_dir()
+            .map(|b| b.join("Scenarios"))
+            .filter(|p| p.is_dir())
+        {
             v.push(d);
         }
         v.push(repo_scenarios_dir());
@@ -1928,7 +1930,8 @@ impl App {
                             let n = self.addons.modules().len();
                             match code {
                                 KeyCode::ArrowUp => {
-                                    self.modules_sel = menu::move_selection(self.modules_sel, -1, n);
+                                    self.modules_sel =
+                                        menu::move_selection(self.modules_sel, -1, n);
                                 }
                                 KeyCode::ArrowDown => {
                                     self.modules_sel = menu::move_selection(self.modules_sel, 1, n);
@@ -1949,11 +1952,7 @@ impl App {
                         // Missions tab: the tree (Up/Down select, Left/Right
                         // fold, Enter = Run folder-toggle or scenario load).
                         menu::Tab::Missions => {
-                            let resume = self
-                                .config
-                                .last_scenario
-                                .clone()
-                                .filter(|p| p.is_file());
+                            let resume = self.config.last_scenario.clone().filter(|p| p.is_file());
                             let rows = menu::mission_rows(
                                 &self.entries,
                                 &self.filter,

@@ -247,9 +247,9 @@ pub fn activate_row(row: &MissionRow, entries: &[MenuEntry]) -> Option<LaunchAct
     match row {
         MissionRow::Resume(p) => Some(LaunchAction::Load(p.clone())),
         MissionRow::Dir { path, .. } => Some(LaunchAction::Toggle(path.clone())),
-        MissionRow::Scenario { entry, .. } => {
-            entries.get(*entry).map(|e| LaunchAction::Load(e.path.clone()))
-        }
+        MissionRow::Scenario { entry, .. } => entries
+            .get(*entry)
+            .map(|e| LaunchAction::Load(e.path.clone())),
     }
 }
 
@@ -289,7 +289,13 @@ fn scn_count(dirs: &DirMap, d: &Path) -> usize {
             .sum::<usize>()
 }
 
-fn emit_rows(dirs: &DirMap, expanded: &[PathBuf], d: &Path, depth: usize, out: &mut Vec<MissionRow>) {
+fn emit_rows(
+    dirs: &DirMap,
+    expanded: &[PathBuf],
+    d: &Path,
+    depth: usize,
+    out: &mut Vec<MissionRow>,
+) {
     let exp = expanded.iter().any(|p| p == d);
     out.push(MissionRow::Dir {
         path: d.to_path_buf(),
@@ -328,9 +334,11 @@ pub fn mission_rows(
         out.push(MissionRow::Resume(p));
     }
     if !filter.trim().is_empty() {
-        out.extend(filter_indices(entries, filter).into_iter().map(|entry| {
-            MissionRow::Scenario { entry, depth: 0 }
-        }));
+        out.extend(
+            filter_indices(entries, filter)
+                .into_iter()
+                .map(|entry| MissionRow::Scenario { entry, depth: 0 }),
+        );
         return out;
     }
     let mut dirs: DirMap = Default::default();
