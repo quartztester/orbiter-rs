@@ -147,6 +147,11 @@ fn main() {
     // Issue #35: double-click support — point ORBITER_{ASSETS,MESH_ROOT,
     // ADDON_DIR} at the dirs next to the exe when unset (env keeps winning).
     app::paths::apply_defaults();
+    // Windows GUI build has no console: the file log + panic hook are the
+    // only user-facing error channels before the window/Diagnostics tab
+    // exist, so install them before anything can fail.
+    app::applog::init_file_log();
+    app::applog::install_panic_hook();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = match app::app::parse_args(&argv) {
         Ok(a) => a,
@@ -154,6 +159,7 @@ fn main() {
             eprintln!(
                 "usage: orbiter-app [file.scn] [--vessel NAME] [--width N] [--height N] [--shot OUT.png] [--frames N] [--capture OUT.png] [--input-script FRAME:KEY[+...]] [--save-dir DIR] [--scenario-dir DIR]"
             );
+            app::applog::error(format!("args: {msg}"));
             eprintln!("error: {msg}");
             exit(2);
         }

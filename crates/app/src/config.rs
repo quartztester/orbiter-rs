@@ -257,26 +257,36 @@ impl Config {
 
     /// Load from `path`; corrupt/missing value parts never panic: a
     /// missing file is plain defaults, a corrupt file is defaults plus
-    /// this one eprintln (task contract).
+    /// this one eprintln (task contract) + one AppLog entry.
     pub fn load_from(path: &Path) -> Config {
         match std::fs::read_to_string(path) {
             Ok(text) => Self::parse(&text).unwrap_or_else(|e| {
-                eprintln!(
-                    "warning: bad config {}: {e}; using defaults",
-                    path.display()
-                );
+                let msg = format!("bad config {}: {e}; using defaults", path.display());
+                crate::applog::error(&msg);
+                eprintln!("warning: {msg}");
                 Config::default()
             }),
             Err(_) => Config::default(),
         }
     }
 
-    /// Parse + write, creating the parent directory. `Err(msg)` = io error.
+    /// Parse + write, creating the parent directory. `Err(msg)` = io error
+    /// (also recorded in the AppLog — config errors must survive headless).
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let io = (|| -> std::io::Result<()> {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(path, self.to_text())
+        })();
+        match io {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let msg = format!("config save {}: {e}", path.display());
+                crate::applog::error(&msg);
+                Err(msg)
+            }
         }
-        std::fs::write(path, self.to_text()).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Convenience over [`Config::path`]: load (defaults when no path).

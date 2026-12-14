@@ -138,6 +138,18 @@ pub const PRESENT_MODE_NOTE: &str = "present mode takes effect after restart";
 /// Scaffold: config file path where edits persist on change.
 pub const SAVED_ON_CHANGE: &str = "saved on change: {}";
 
+// ---- Diagnostics (user-facing log: ring tab + orbiter-app.log) ----------
+
+/// Launchpad tab label (counts appended by `menu::tab_label` when > 0);
+/// doubles as the Esc-overlay button label (shared const by design).
+pub const TAB_DIAGNOSTICS: &str = "Diagnostics";
+/// Copy-all button: the exact tab text goes to the clipboard.
+pub const COPY_LOG_BUTTON: &str = "Copy all";
+/// Clears the in-memory ring (the file log keeps history).
+pub const CLEAR_LOG_BUTTON: &str = "Clear";
+/// Bottom note on the Diagnostics page (names the file so users can attach it).
+pub const LOG_FILE_NOTE: &str = "also written to orbiter-app.log (config dir)";
+
 // ---- HUD overlay + window ------------------------------------------------
 
 /// Keybinding help line painted verbatim in the HUD (classic vocabulary;
@@ -219,6 +231,10 @@ mod tests {
         (FULLSCREEN_CHECK, "FULLSCREEN_CHECK"),
         (PRESENT_MODE_NOTE, "PRESENT_MODE_NOTE"),
         (SAVED_ON_CHANGE, "SAVED_ON_CHANGE"),
+        (TAB_DIAGNOSTICS, "TAB_DIAGNOSTICS"),
+        (COPY_LOG_BUTTON, "COPY_LOG_BUTTON"),
+        (CLEAR_LOG_BUTTON, "CLEAR_LOG_BUTTON"),
+        (LOG_FILE_NOTE, "LOG_FILE_NOTE"),
         (KEY_HELP, "KEY_HELP"),
         (WINDOW_TITLE, "WINDOW_TITLE"),
     ];

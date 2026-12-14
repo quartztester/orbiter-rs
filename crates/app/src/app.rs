@@ -1453,6 +1453,19 @@ pub fn build_scene(
     let scene =
         renderer::SolarSystemScene::new(renderer, &assets_dir().join("textures/planetary"))?;
     let mut models = renderer::VesselModels::new(renderer, &meshes_dir(), &scenario.vessels);
+    // Diagnostics: the class-cfg scan line (classes + ignored files), the
+    // unresolved CLASSNAME(s) and unresolved texture names were both
+    // eprintln'd during the scan/loads above — mirror them into the
+    // user-visible log (the GUI build has no console).
+    for w in renderer::take_warnings() {
+        crate::applog::warn(w);
+    }
+    crate::applog::info(format!(
+        "scenario loaded: {} ({} vessel(s), {} unresolved class(es))",
+        path.display(),
+        scenario.vessels.len(),
+        models.unresolved.len()
+    ));
     // T42: KSC launch-complex structures (upload once; placement is
     // recomputed per frame from the Earth-rotation state).
     let scenery = renderer::SceneryModels::new(renderer);
@@ -1563,6 +1576,37 @@ enum UiAction {
     /// Issue #35 slice 3: reset every setting to defaults (zoom and
     /// fullscreen re-applied live; window size / present mode need restart).
     ResetSettings,
+    /// Diagnostics page: open from the Esc overlay / close back to it
+    /// (the Launchpad shows the same body as a panel tab, no action).
+    OpenDiagnostics,
+    CloseDiagnostics,
+}
+
+/// Full widget body of the Diagnostics page (tab / Esc-overlay page):
+/// the AppLog ring as monospace text (newest last, scroll pinned to
+/// bottom), Copy-all pushing the EXACT same string through
+/// `ctx.copy_text` (egui-winit turns it into `OutputCommand::CopyText` ->
+/// system clipboard in `handle_platform_output`), and Clear (ring only —
+/// the file log keeps history).
+fn diagnostics_tab(ui: &mut egui::Ui) {
+    let text = crate::applog::text();
+    egui::ScrollArea::vertical()
+        .id_salt("orbiter-diag-scroll")
+        .max_height(420.0)
+        .auto_shrink([false, true])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            ui.monospace(text.as_str());
+        });
+    ui.horizontal(|ui| {
+        if ui.button(ui_text::COPY_LOG_BUTTON).clicked() {
+            ui.ctx().copy_text(text.clone());
+        }
+        if ui.button(ui_text::CLEAR_LOG_BUTTON).clicked() {
+            crate::applog::clear();
+        }
+        ui.weak(egui::RichText::new(ui_text::LOG_FILE_NOTE).small());
+    });
 }
 
 /// Full widget body of the Launchpad Settings tab (issue #35 slice 3).
@@ -1784,6 +1828,32 @@ impl App {
         // is a later milestone; addon_modules() is the accessor it (and
         // tests) read. Empty /Addon -> empty list, no behavior change.
         let addons = orbitersdk_shim::registry::startup_scan();
+        // Diagnostics: one row per module row (enabled/disabled + classes)
+        // and one WARN per `.so`/`.dll` that never made the list (the shim
+        // only stderr-logs those — invisible on the GUI build).
+        for m in addons.modules() {
+            crate::applog::info(format!(
+                "addon {}: classes=[{}] {}",
+                m.file,
+                m.classes.join(","),
+                if m.enabled { "enabled" } else { "disabled" }
+            ));
+        }
+        for dir in [
+            orbitersdk_shim::registry::default_addon_dir(),
+            orbitersdk_shim::registry::default_addon_dir().join("ext2024"),
+        ] {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for p in rd.flatten().map(|e| e.path()) {
+                let Some(file) = p.file_name().map(|s| s.to_string_lossy().into_owned()) else {
+                    continue;
+                };
+                let so = p.extension().is_some_and(|x| x == "so" || x == "dll");
+                if so && !addons.modules().iter().any(|m| m.file == file) {
+                    crate::applog::warn(format!("addon {file}: failed to load (see stderr)"));
+                }
+            }
+        }
         // Issue #35 slice 2: theme + persisted UI zoom applied before the
         // first frame so no default-style frame ever reaches the painter.
         let config = Config::load();
@@ -1902,7 +1972,13 @@ impl App {
                     eprintln!("warning: settings: {e}");
                 }
             }
-            Err(e) => eprintln!("error: scenario: {e}"),
+            Err(e) => {
+                crate::applog::error(format!("scenario load failed {}: {e}", path.display()));
+                for w in renderer::take_warnings() {
+                    crate::applog::warn(w);
+                }
+                eprintln!("error: scenario: {e}")
+            }
         }
     }
 
@@ -1925,6 +2001,11 @@ impl App {
                 self.apply_ui(next);
                 self.modules_from = from;
             }
+            UiAction::OpenDiagnostics => {
+                let (next, _from) = menu::open_diagnostics(self.ui);
+                self.ui = next;
+            }
+            UiAction::CloseDiagnostics => self.ui = UiState::SimEsc,
             UiAction::ToggleModule(file) => {
                 let dir = orbitersdk_shim::registry::default_addon_dir();
                 let cfg = orbitersdk_shim::registry::addons_cfg_path();
@@ -2174,6 +2255,8 @@ impl App {
                             // is the Esc-menu Quit button only).
                             let _ = text_focus;
                         }
+                        // Diagnostics tab: buttons only (egui owns it).
+                        menu::Tab::Diagnostics => (),
                         // Modules tab: same arrow/Enter list navigation as
                         // the T64 dialog (Enter/Space toggles enable).
                         menu::Tab::Modules => {
@@ -2292,7 +2375,7 @@ impl App {
                 }
                 // Overlays: all keys are swallowed until the overlay closes
                 // (Q-quit removed — the overlay's Quit button is the way out).
-                UiState::SimEsc | UiState::SimSettings | UiState::MenuSettings => {
+                UiState::SimEsc | UiState::SimSettings | UiState::MenuSettings | UiState::SimDiagnostics => {
                     let text_focus = self.egui_ctx.memory(|m| m.focused().is_some());
                     // T64: M opens Modules from the Esc overlay too.
                     if code == KeyCode::KeyM && self.ui == UiState::SimEsc && !text_focus {
@@ -2890,6 +2973,9 @@ impl App {
             } else {
                 ui_text::PADS_LINE.replace("{}", &pad_names.join(", "))
             };
+            // Diagnostics tab flags itself with errors+warnings (live).
+            let (log_err, log_warn) = crate::applog::counts();
+            let diag_label = menu::tab_label(ui_text::TAB_DIAGNOSTICS, log_err, log_warn);
             let mut out = egui_ctx.run_ui(raw, |root| {
                 // T36: HUD strip + MFD only in sim states and only when the
                 // setting says so (menu/overlays are independent of it).
@@ -2936,6 +3022,7 @@ impl App {
                                             ui_text::TAB_MISSIONS,
                                             ui_text::SETTINGS_BUTTON,
                                             ui_text::MODULES_BUTTON,
+                                            diag_label.as_str(),
                                         ]) {
                                             if ui.selectable_label(*tab == *t, label).clicked() {
                                                 acts.push(UiAction::SelectTab(*t));
@@ -3174,6 +3261,7 @@ impl App {
                                                     .small(),
                                             );
                                         }
+                                        menu::Tab::Diagnostics => diagnostics_tab(ui),
                                     }
                                 });
                             });
@@ -3196,6 +3284,11 @@ impl App {
                                     // T64: addons are enable-able IN-GAME.
                                     if ui.button(ui_text::MODULES_BUTTON).clicked() {
                                         acts.push(UiAction::OpenModules);
+                                    }
+                                    // Diagnostics: the Esc-reachable error
+                                    // log (Esc closes it back to here).
+                                    if ui.button(ui_text::TAB_DIAGNOSTICS).clicked() {
+                                        acts.push(UiAction::OpenDiagnostics);
                                     }
                                     if ui.button(ui_text::BACK_TO_MENU_BUTTON).clicked() {
                                         acts.push(UiAction::BackToMenu);
@@ -3356,6 +3449,19 @@ impl App {
                                 });
                             });
                     }
+                    UiState::SimDiagnostics => {
+                        egui::Area::new(egui::Id::new("orbiter-diagnostics"))
+                            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                            .show(root, |ui| {
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.heading(ui_text::TAB_DIAGNOSTICS);
+                                    diagnostics_tab(ui);
+                                    if ui.button(ui_text::CLOSE_SETTINGS_BUTTON).clicked() {
+                                        acts.push(UiAction::CloseDiagnostics);
+                                    }
+                                });
+                            });
+                    }
                     UiState::Sim => {
                         // Slice 3: one-time "How to use" line — names the
                         // Menu and the key that opens it; retired for good
@@ -3419,6 +3525,7 @@ impl App {
         }
 
         if let Err(e) = renderer.end_surface_frame(frame) {
+            crate::applog::error(format!("present: {e}"));
             eprintln!("error: {e}");
             *exit = true;
         }
@@ -3582,6 +3689,7 @@ impl ApplicationHandler for App {
             Ok(())
         })();
         if let Err(e) = result {
+            crate::applog::error(format!("window/renderer init: {e}"));
             eprintln!("error: {e}");
             event_loop.exit();
         }

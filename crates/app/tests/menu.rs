@@ -625,11 +625,20 @@ fn mission_tree_groups_expands_filters_and_activates() {
 /// Launchpad tab state machine: both cycles wrap, prev undoes next.
 #[test]
 fn launchpad_tab_cycle_wraps() {
-    assert_eq!(TABS, [Tab::Missions, Tab::Settings, Tab::Modules]);
+    assert_eq!(
+        TABS,
+        [
+            Tab::Missions,
+            Tab::Settings,
+            Tab::Modules,
+            Tab::Diagnostics
+        ]
+    );
     assert_eq!(next_tab(Tab::Missions), Tab::Settings);
     assert_eq!(next_tab(Tab::Settings), Tab::Modules);
-    assert_eq!(next_tab(Tab::Modules), Tab::Missions);
-    assert_eq!(prev_tab(Tab::Missions), Tab::Modules);
+    assert_eq!(next_tab(Tab::Modules), Tab::Diagnostics);
+    assert_eq!(next_tab(Tab::Diagnostics), Tab::Missions);
+    assert_eq!(prev_tab(Tab::Missions), Tab::Diagnostics);
     for t in TABS {
         assert_eq!(prev_tab(next_tab(t)), t);
     }

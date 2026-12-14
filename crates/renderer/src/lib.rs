@@ -44,6 +44,27 @@ pub use scenery::{
 };
 pub use texture::{load_rgba, night_sidecar_name, GpuTexture, RgbaImage, TextureSet};
 
+/// Load/scan-time user warnings collected alongside every `eprintln!` (the
+/// Windows GUI build has no console — the app drains these into its
+/// Diagnostics log/file via [`take_warnings`]). Std-only by design.
+static WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// eprintln + record for [`take_warnings`] (scan/load sites only — per-
+/// frame sites must not push, or the ring would refill every frame).
+pub(crate) fn warn(msg: String) {
+    eprintln!("{msg}");
+    if let Ok(mut v) = WARNINGS.lock() {
+        if v.len() < 256 {
+            v.push(msg);
+        }
+    }
+}
+
+/// Drain the collected warnings (app calls after a scan/scenario load).
+pub fn take_warnings() -> Vec<String> {
+    WARNINGS.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+}
+
 use camera::{perspective, Mat4};
 use obcore::{Mat3, Vec3};
 use std::fmt;

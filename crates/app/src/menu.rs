@@ -178,32 +178,52 @@ pub fn filter_entries<'a>(entries: &'a [MenuEntry], query: &str) -> Vec<&'a Menu
 
 // ---- Issue #35 slice 3: unified Launchpad (tabs + mission tree) ----------
 
-/// Tab of the single-panel Launchpad (Missions | Settings | Modules).
+/// Tab of the single-panel Launchpad (Missions | Settings | Modules |
+/// Diagnostics).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Missions,
     Settings,
     Modules,
+    Diagnostics,
 }
 
 /// Tab order as painted in the tab strip.
-pub const TABS: [Tab; 3] = [Tab::Missions, Tab::Settings, Tab::Modules];
+pub const TABS: [Tab; 4] = [
+    Tab::Missions,
+    Tab::Settings,
+    Tab::Modules,
+    Tab::Diagnostics,
+];
 
 /// Tab-key cycle (wraps both directions).
 pub fn next_tab(t: Tab) -> Tab {
     match t {
         Tab::Missions => Tab::Settings,
         Tab::Settings => Tab::Modules,
-        Tab::Modules => Tab::Missions,
+        Tab::Modules => Tab::Diagnostics,
+        Tab::Diagnostics => Tab::Missions,
     }
 }
 
 /// Shift+Tab cycle.
 pub fn prev_tab(t: Tab) -> Tab {
     match t {
-        Tab::Missions => Tab::Modules,
+        Tab::Missions => Tab::Diagnostics,
         Tab::Settings => Tab::Missions,
         Tab::Modules => Tab::Settings,
+        Tab::Diagnostics => Tab::Modules,
+    }
+}
+
+/// Tab-strip label: plain `base`, or "base (N)" when errors+warnings > 0
+/// (the Diagnostics tab flags itself; pure so tests pin the format).
+pub fn tab_label(base: &str, errors: usize, warnings: usize) -> String {
+    let n = errors + warnings;
+    if n > 0 {
+        format!("{base} ({n})")
+    } else {
+        base.to_string()
     }
 }
 
@@ -399,6 +419,9 @@ pub enum UiState {
     MenuModules,
     /// T64 Modules dialog opened from the Sim Esc overlay.
     SimModules,
+    /// Diagnostics log page opened from the Sim Esc overlay (the Launchpad
+    /// shows it as a panel tab instead; Esc closes it back to the overlay).
+    SimDiagnostics,
 }
 
 impl UiState {
@@ -407,7 +430,11 @@ impl UiState {
     pub fn in_sim(self) -> bool {
         matches!(
             self,
-            UiState::Sim | UiState::SimEsc | UiState::SimSettings | UiState::SimModules
+            UiState::Sim
+                | UiState::SimEsc
+                | UiState::SimSettings
+                | UiState::SimModules
+                | UiState::SimDiagnostics
         )
     }
 
@@ -428,6 +455,7 @@ pub fn press_escape(s: UiState) -> (UiState, bool) {
         UiState::SimSettings => (UiState::SimEsc, false),
         UiState::MenuModules => (UiState::Menu, false),
         UiState::SimModules => (UiState::SimEsc, false),
+        UiState::SimDiagnostics => (UiState::SimEsc, false),
         UiState::Menu => (UiState::Menu, false),
     }
 }
@@ -454,6 +482,12 @@ pub fn open_modules(s: UiState) -> (UiState, UiState) {
         UiState::Menu | UiState::MenuModules => (UiState::MenuModules, UiState::Menu),
         _ => (UiState::SimModules, UiState::SimEsc),
     }
+}
+
+/// Diagnostics opened from the Sim Esc overlay (the Launchpad has it as a
+/// panel tab, so no Menu-base variant). Same shape as [`open_settings`].
+pub fn open_diagnostics(_s: UiState) -> (UiState, UiState) {
+    (UiState::SimDiagnostics, UiState::SimEsc)
 }
 
 /// T64 Modules dialog row label: "file — ClassA,ClassB [enabled]"

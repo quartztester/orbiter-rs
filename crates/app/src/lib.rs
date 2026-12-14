@@ -17,6 +17,7 @@
 //! window call) around [`app::run`].
 
 pub mod app;
+pub mod applog;
 pub mod camera;
 pub mod config;
 pub mod controls;

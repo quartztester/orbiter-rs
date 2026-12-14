@@ -240,12 +240,12 @@ impl ClassAssets {
             // .atm files, ...) — nothing mesh-related to take from them.
             let head = no_key_files[..no_key_files.len().min(8)].join(", ");
             let more = no_key_files.len().saturating_sub(8);
-            eprintln!(
+            crate::warn(format!(
                 "cfg scan: {} class(es); {} cfg file(s) with unsupported grammar (no ClassName/Meshname) ignored: {head}{}",
                 a.classes.len(),
                 no_key_files.len(),
                 if more > 0 { format!(" (+{more} more)") } else { String::new() }
-            );
+            ));
         }
         a
     }
@@ -531,10 +531,10 @@ impl VesselModels {
                 .map(|r| r.display().to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            eprintln!(
+            crate::warn(format!(
                 "warning: unresolved CLASSNAME(s) [{}]: no .cfg mesh and no procedural mesh under [{roots}] — drawing {FALLBACK_RADIUS_M} m spheres",
                 unresolved.join(", ")
-            );
+            ));
         }
         let fallback = renderer.upload_mesh(&crate::uv_sphere(16, 24));
         VesselModels {
@@ -613,12 +613,12 @@ impl VesselModels {
                 .collect::<Vec<_>>()
                 .join(", ");
             let shown = missed.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
-            eprintln!(
+            crate::warn(format!(
                 "warning: mesh '{}': {} unresolved texture name(s) [{shown}{}] under roots [{roots}]",
                 mesh.name,
                 missed.len(),
                 if missed.len() > 5 { ", ..." } else { "" }
-            );
+            ));
         }
         parts
     }
