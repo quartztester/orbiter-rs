@@ -22,7 +22,13 @@ cp -r "$root/assets" "$dist/assets"
 mkdir -p "$dist/SSV"
 cp -r "$ssvup/Meshes"    "$dist/SSV/Meshes"
 cp -r "$ssvup/Textures"  "$dist/SSV/Textures"
+# Engine base meshes + DG textures share the mesh root (single-root design):
+# deltaglider.msh and DG/*.dds resolve relative to ORBITER_MESH_ROOT.
+cp "$root/tests/fixtures/deltaglider.msh" "$dist/SSV/Meshes/" 2>/dev/null || true
+cp -r "$root/tests/fixtures/DG" "$dist/SSV/Meshes/DG" 2>/dev/null || true
 cp -r "$ssvup/Config"    "$dist/Config"
+# engine base class defs (ISS/Mir/Carina/...) ship with our fixtures
+cp "$root"/tests/fixtures/*.cfg "$dist/Config/" 2>/dev/null || true
 cp -r "$ssvup/Sound"     "$dist/Sound" 2>/dev/null || true
 cp -r "$ssvup/Scenarios" "$dist/Scenarios"
 # engine's own scenarios ride alongside (merged namespace)
