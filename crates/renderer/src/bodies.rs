@@ -308,6 +308,17 @@ impl SolarSystemScene {
             .map(|i| &self.sets[i])
     }
 
+    /// Shared unit meshes for companion passes that ride the same device
+    /// (e.g. [`crate::sky::Atmosphere`]) without re-uploading them.
+    pub fn gpu_sphere(&self) -> &GpuMesh {
+        &self.sphere
+    }
+    /// See [`Self::gpu_sphere`]; the camera-facing locator disc.
+    #[allow(dead_code)]
+    pub fn gpu_disc(&self) -> &GpuMesh {
+        &self.disc
+    }
+
     /// Render `mjd` from `view` and return RGBA pixels (row-major, 4 B/px).
     pub fn render(
         &self,

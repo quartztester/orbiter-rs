@@ -2713,6 +2713,11 @@ impl App {
         // --- sim step + scene items (only while a scene is underneath) ---
         // NOTE: `items` (DrawItem<'a>) borrows the scene for its lifetime, so
         // ALL scene reads (HUD text too) happen inside this one block.
+        // The sky pass textures borrow the same way -> owned here, filled in
+        // the scene block, alive until `draw_items_on_surface` below. (The
+        // `None` init only extends the borrow scope; it is never read.)
+        #[allow(unused_assignments)]
+        let mut atmo: Option<renderer::sky::Atmosphere> = None;
         let mut items = Vec::new();
         let mut frame_view: Option<renderer::RenderView> = None;
         let mut lines: Vec<String> = Vec::new();
@@ -2870,6 +2875,13 @@ impl App {
             // to draw (they ride the planet like landed vessels do).
             let placed = renderer::ksc_scenery(&scene.eph, &scene.mjd);
             items.extend(renderer::scenery_items(&scene.scenery, &placed, &view));
+            // Atmosphere v0 (crates/renderer/src/sky.rs): day-blue gradient
+            // dome + sun disc on the EXISTENT blend pipeline, just inside the
+            // starfield dome; night/altitude-gated to alpha 0 (stars show).
+            atmo = renderer::sky::Atmosphere::new(renderer, &scene.eph, &scene.mjd, &view);
+            if let Some(a) = atmo.as_ref() {
+                items.extend(a.items(scene.scene.gpu_sphere(), &view));
+            }
             // T48 (issue #8): light emitters on the EXISTING blend pipeline
             // (DrawItem.transparent, pinned translucency policy). Scene
             // emitters (KSC floods/beacon) always draw in v0; vessel
@@ -3902,6 +3914,11 @@ pub fn shot(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
     let placed = renderer::ksc_scenery(&eph, &mjd);
     items.extend(renderer::scenery_items(&scenery, &placed, &view));
+    // Atmosphere v0 (see renderer::sky): same opt-in pass as draw_frame.
+    let atmo = renderer::sky::Atmosphere::new(&renderer, &eph, &mjd, &view);
+    if let Some(a) = atmo.as_ref() {
+        items.extend(a.items(scene.gpu_sphere(), &view));
+    }
     renderer::apply_view(&mut renderer, &view);
     let px = renderer.render_items(&items, [0.0, 0.0, 0.0, 1.0]);
     renderer::save_png(out, args.width, args.height, &px)?;

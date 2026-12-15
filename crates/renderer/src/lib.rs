@@ -24,6 +24,7 @@ pub mod procedural;
 pub mod rings;
 pub mod scenario;
 pub mod scenery;
+pub mod sky;
 pub mod surface;
 pub mod texture;
 
