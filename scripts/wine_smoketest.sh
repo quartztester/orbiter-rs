@@ -39,7 +39,9 @@ win() { printf 'Z:\\%s\n' "${1//\//\\}"; }
 scen=()
 for p in "Scenarios/dg_launch.scn" \
          "Scenarios/Space Shuttle Vessel/Theoretical missions/STS-61G/Atlantis in orbit.scn" \
-         "Scenarios/2024/2024 Edition/Space Shuttle ascent autopilot.scn"; do
+         "Scenarios/2024/2024 Edition/Space Shuttle ascent autopilot.scn" \
+         "Scenarios/2024/2024 Edition/Space Shuttle to ISS.scn" \
+         "Scenarios/2024/Delta-glider/Atmospheric autopilot.scn"; do
   [[ -f "$wd/run/$p" ]] && scen+=("$wd/run/$p")
 done
 [[ ${#scen[@]} -gt 0 ]] || { echo "FAIL: no scenarios found in zip"; exit 1; }
@@ -75,7 +77,9 @@ for s in "${scen[@]}"; do
     fails=0
     # known-recovered: winit monitor.rs dmFields assert under Wine — app.rs
     # catches it (settings combo degrades); frames render, so not a failure.
-    grep -iE 'panic|unresolved CLASSNAME' "$log" 2>/dev/null \
+    # unresolved TEXTURES are a hard fail too: every mesh we ship must have
+    # its texture tree vendored (user-reported ISS/Mir/Carina/ShuttlePB gap).
+    grep -iE 'panic|unresolved CLASSNAME|unresolved texture' "$log" 2>/dev/null \
       | grep -v 'monitor.rs:238' | grep -q . && fails=1
     grep -qi 'window/renderer init' "$log" 2>/dev/null && fails=1
     (( code != 0 )) && fails=1
