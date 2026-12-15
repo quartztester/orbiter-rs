@@ -902,8 +902,8 @@ pub fn earth_view(
 /// simulatable vessel PART (see [`VesselPart`]). `vessel_min_px`: locator
 /// pixel floor for the vessel projected diameter (same precedent as
 /// [`RenderView::min_dot_px`]; None = true scale), capped per
-/// [`locator_scale`]. Vessels are studio-lit from the camera side (module
-/// docs).
+/// [`locator_scale`]. Vessels are lit by the real sun (same per-draw
+/// `light_dir` uniform as the planets — directional shading on the hull).
 pub fn scenario_items<'a>(
     scene: &'a SolarSystemScene,
     models: &'a VesselModels,
@@ -957,7 +957,7 @@ pub fn scenario_items<'a>(
             } else {
                 vessel_attitude(v)
             };
-        let ldir = (view.eye - pos).normalized(); // studio light from camera side
+        let ldir = (Vec3::ZERO - pos).normalized(); // REAL sun (heliocentric render frame)
         let light = [ldir.x as f32, ldir.y as f32, ldir.z as f32];
         let (parts, radius): (Vec<(&GpuMesh, [f32; 4], Option<&TextureSet>)>, f64) =
             match models.model(class) {

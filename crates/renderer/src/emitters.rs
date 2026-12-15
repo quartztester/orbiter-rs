@@ -34,8 +34,9 @@
 //! ARE depth-tested normally, so a planet in front still occludes (the rule
 //! targets upstream's distance-culling bug, not drawing through planets).
 //!
-//! Day/night: v0 floodlights and beacons are ALWAYS on (no sun-position
-//! gating), documented shortcut: upgrade when a lighting-state model exists.
+//! Day/night: scene emitters render only while the local sun is below the
+//! horizon at the pad (see [`ksc_emitters`]); vessel lights are always on
+//! (no per-vessel lighting-state model yet — documented shortcut).
 
 use crate::bodies::RenderView;
 use crate::scenario::vessel_ecliptic_pos;
@@ -117,13 +118,24 @@ pub struct PlacedEmitter {
 /// Place the KSC emitter manifest like `crate::scenery::ksc_scenery` does
 /// for meshes: `landed_surface_state` + `vessel_ecliptic_pos`, so emitters
 /// ride the rotating Earth on exactly the same math as scenery/vessels.
+/// Day/night gate: emitters are skipped while the local sun is above the
+/// horizon at the pad (real flood masts/beacons run after dark). v0 used a
+/// fixed always-on shortcut; this is the sun-position upgrade the module
+/// docs called for — per-emitter local-up vs sun-bearing test, no new state.
 pub fn ksc_emitters(eph: &ephem::Ephemeris, mjd: &Mjd) -> Vec<PlacedEmitter> {
+    let earth = eph.heliocentric("Earth", mjd);
     KSC_EMITTERS
         .iter()
         .filter_map(|e| {
             let st =
                 physics::bridge::landed_surface_state(eph, "Earth", e.lat, e.lon, e.alt_m, mjd)?;
             let pos = vessel_ecliptic_pos(eph, mjd, "Earth", &st.pos)?;
+            if let Some(ep) = earth {
+                let up = (pos - ep).normalized();
+                if up.dot((Vec3::ZERO - pos).normalized()) > 0.0 {
+                    return None; // local daytime at the pad: lights off
+                }
+            }
             Some(PlacedEmitter {
                 pos,
                 radius: e.radius,

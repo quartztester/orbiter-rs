@@ -146,9 +146,11 @@ pub const KSC_MANIFEST: &[SceneryEntry] = &[
         note: "LC-39B ground apron",
     },
     SceneryEntry {
-        // Origin-centred 97 m service-structure tower (FSS-like), placed on
-        // the 39A pad. Identity medium-confidence (shape-consistent, not
-        // documented upstream).
+        // Origin-footed 97 m service-structure tower (measured bbox: y
+        // 0.7..97.1 — base sits on the surface), placed on the 39A pad
+        // offset within the mesh frame (x to 121 m, z to 102 m of origin).
+        // Identity medium-confidence (shape-consistent, not documented
+        // upstream).
         mesh: "KSC_3",
         lat: LC39A_ANCHOR.0,
         lon: LC39A_ANCHOR.1,
@@ -679,8 +681,9 @@ impl SceneryModels {
 }
 
 /// Draw items for placed scenery in the given view: true scale (no locator
-/// floor — scenery is ground geometry), studio light from the camera side
-/// like the vessels, so silhouettes read at any sun phase.
+/// floor — scenery is ground geometry), lit by the real sun (same
+/// `light_dir` uniform as the planets, so scenery shading matches the
+/// sun-lit ground).
 pub fn scenery_items<'a>(
     models: &'a SceneryModels,
     placed: &[PlacedScenery],
@@ -688,7 +691,7 @@ pub fn scenery_items<'a>(
 ) -> Vec<DrawItem<'a>> {
     let mut items = Vec::new();
     for p in placed {
-        let ldir = (view.eye - p.pos).normalized();
+        let ldir = (Vec3::ZERO - p.pos).normalized(); // REAL sun (render frame origin)
         let light = [ldir.x as f32, ldir.y as f32, ldir.z as f32];
         for part in models.parts(p.key) {
             items.push(DrawItem {

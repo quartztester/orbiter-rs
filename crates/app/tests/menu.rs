@@ -186,9 +186,11 @@ fn stock_scenarios_parse_and_bridge() {
 
     let eph = ephem::Ephemeris::new();
 
-    // dg_launch: legacy Landed grammar at KSC LC-39A, parity epoch 60000.
+    // dg_launch: legacy Landed grammar at KSC LC-39A. Epoch is local solar
+    // noon at the pad (MJD 60000.724 = 17:23 UT 2023-02-25) so the launch
+    // scene is sun-lit; parity epochs elsewhere still use MJD 60000.
     let sc = scn::parse_file(&dir.join("dg_launch.scn")).unwrap();
-    assert_eq!(sc.environment.date.unwrap().0, 60000.0);
+    assert_eq!(sc.environment.date.unwrap().0, 60000.724);
     let dg = &sc.vessels[0];
     assert_eq!(dg.class_name.as_deref(), Some("DG-S"));
     assert_eq!(

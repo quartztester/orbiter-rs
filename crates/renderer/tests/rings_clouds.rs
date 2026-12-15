@@ -49,13 +49,18 @@ const PRE_T24_SHA256: &[(&str, &str)] = &[
     // 3c7b260 re-record: landed-attitude frame fix + SSV class mesh
     // fallback change real vessel orientation/mesh in this scene —
     // legitimate pixel change on NVIDIA; llvmpipe entry unaffected.
+    // dg_launch-fidelity re-record (both adapters): scenario vessels moved
+    // from camera-side studio light to the REAL sun light_dir uniform
+    // (scenario.rs/scenery.rs) — ISS hull shading genuinely changes in this
+    // goldens' earth-cam scene (camera still 20 deg sunward, so brightness
+    // gates keep holding; only per-facet shading bytes moved).
     (
         "nvidia geforce gtx 1060 3gb [vulkan]",
-        "740150e8ec1857c78fff3728df63068ab47be700df778e9c15d742598f7099c8",
+        "372484c95cc44f548df01cc9424a989ab5626b5346a6749b40f8d10e0de6ebd1",
     ),
     (
         "llvmpipe (llvm 15.0.6, 256 bits) [vulkan]",
-        "dc25141ac567067f9beea8ecd279a0012ca2b7d40b7e7280712be1416f193d4a",
+        "8318522e1c7865689efc53dc0714299ef3eb2de6b2d29374a767e6f4740852fd",
     ),
 ];
 

@@ -1,12 +1,14 @@
 BEGIN_DESC
 DeltaGlider runway start at Kennedy Space Center, LC-39A (lat 28.60807,
 lon -80.60400). Landed on the rotating Earth - press T to open the
-throttle and fly. Epoch matches the repo parity MJD 60000.
+throttle and fly. Epoch = local solar noon at the pad (17:23 UT on
+2023-02-25, MJD 60000.724) so the ground is sun-lit; parity epochs
+still use MJD 60000.
 END_DESC
 
 BEGIN_ENVIRONMENT
   System Sol
-  Date MJD 60000.0000000000
+  Date MJD 60000.7240000000
 END_ENVIRONMENT
 
 BEGIN_FOCUS
