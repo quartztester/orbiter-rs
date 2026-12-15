@@ -46,18 +46,22 @@ rc=0
 xvfb-run -a -s "-screen 0 800x600x24" timeout 120 "$WINE" "$exe" \
   "${scen[0]}" --frames 2 --capture "$(win "$wd/run/warm.png")" \
   >/dev/null 2>&1
+# The app log is append-only across runs; slice only the bytes each run adds
+# so one scenario's errors can't cascade-fail the others.
+applog_of() { find "$WINEPREFIX" -path '*orbiter-rs/orbiter-app.log' | head -1; }
 for s in "${scen[@]}"; do
   name=$(basename "$s" .scn | tr ' ' '_')
   log="$wd/out/$name.log"
   shot="$wd/run/shots_$name.png"
   frames=${FRAMES:-120}
   for attempt in 1 2; do
+    applog=$(applog_of); before=$((${#applog[@]} ? $(stat -c%s "$applog" 2>/dev/null || echo 0) : 0))
     xvfb-run -a -s "-screen 0 1280x720x24" \
       timeout ${TIMEOUT:-300} "$WINE" "$exe" "$s" --frames "$frames" \
         --capture "$(win "$shot")" >"$wd/out/$name.stdout" 2>&1
     code=$?
-    applog=$(find "$WINEPREFIX" -path '*orbiter-rs/orbiter-app.log' | head -1)
-    [[ -n "$applog" ]] && cp "$applog" "$log"
+    applog=$(applog_of)
+    [[ -n "$applog" ]] && tail -c +$((before + 1)) "$applog" > "$log"
     fails=0
     grep -qiE 'panic|unresolved CLASSNAME' "$log" 2>/dev/null && fails=1
     grep -qi 'window/renderer init' "$log" 2>/dev/null && fails=1
