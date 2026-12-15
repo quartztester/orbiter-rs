@@ -478,6 +478,46 @@ pub fn default_window_size(
 /// Theme accent colour: active/hovered strokes, selection, headers.
 pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(90, 160, 220);
 
+/// Settings resolution combo list (issue #37): unique adapter video
+/// modes, largest area first, capped at 12; an empty probe
+/// (headless/odd drivers) falls back to the classic hardcoded list.
+/// Pure extraction of the shaping `resumed` used to do inline, so the
+/// combo contents are headless-testable.
+pub fn unique_modes(modes: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let mut mons = modes;
+    mons.sort_by(|a, b| (b.0 * b.1).cmp(&(a.0 * a.1)));
+    mons.dedup();
+    mons.truncate(12);
+    if mons.is_empty() {
+        vec![(1920, 1080), (1600, 900), (1280, 720)]
+    } else {
+        mons
+    }
+}
+
+/// Launchpad scroll-area height cap in POINTS (issue #37). egui sizes
+/// are points = physical px / pixels_per_point, so capping against the
+/// point-space screen height makes the panel follow the OS scale factor
+/// and UI zoom automatically (the fixed 300 pt list overflowed the
+/// screen at 220% zoom on a 720 px window). 55% leaves room for the
+/// header/tab/filter/Run chrome; a 96 pt floor keeps the panel usable,
+/// and the cap never exceeds the screen itself.
+pub fn fit_panel_height(preferred: f32, screen_height_points: f32) -> f32 {
+    if screen_height_points.is_finite() && screen_height_points > 0.0 {
+        preferred
+            .min((screen_height_points * 0.55).max(96.0))
+            .min(screen_height_points)
+    } else {
+        preferred
+    }
+}
+
+/// `fit_panel_height` against the live egui screen height (points —
+/// already divided by pixels_per_point, so it tracks DPI scale + zoom).
+fn panel_fit(ui: &egui::Ui, preferred: f32) -> f32 {
+    fit_panel_height(preferred, ui.ctx().viewport_rect().height())
+}
+
 /// One-pass restrained dark theme (no assets). ALL egui style knobs live
 /// here so later slices can tune the look centrally (issue #35 slice 2).
 pub fn apply_theme(ctx: &egui::Context) {
@@ -1656,7 +1696,7 @@ fn diagnostics_tab(ui: &mut egui::Ui) {
     let text = crate::applog::text();
     egui::ScrollArea::vertical()
         .id_salt("orbiter-diag-scroll")
-        .max_height(420.0)
+        .max_height(panel_fit(ui, 420.0))
         .auto_shrink([false, true])
         .stick_to_bottom(true)
         .show(ui, |ui| {
@@ -3130,8 +3170,16 @@ impl App {
                                                 expanded,
                                                 resume.clone(),
                                             );
+                                            // Issue #37: a filter that matches
+                                            // nothing said nothing — flag it
+                                            // (the pinned Resume row does not
+                                            // count as a match).
+                                            let no_match = !filter.trim().is_empty()
+                                                && rows.iter().all(|r| {
+                                                    matches!(r, menu::MissionRow::Resume(_))
+                                                });
                                             egui::ScrollArea::vertical()
-                                                .max_height(300.0)
+                                                .max_height(panel_fit(ui, 300.0))
                                                 .show(ui, |ui| {
                                                     if entries.is_empty() {
                                                         ui.label(ui_text::NO_SCENARIOS);
@@ -3139,6 +3187,8 @@ impl App {
                                                             ui_text::SCENARIOS_DROP_HINT
                                                                 .replace("{}", &drop_dirs),
                                                         );
+                                                    } else if no_match {
+                                                        ui.label(ui_text::NO_FILTER_MATCH);
                                                     }
                                                     for (i, r) in rows.iter().enumerate() {
                                                         match r {
@@ -3290,7 +3340,7 @@ impl App {
                                         }
                                         menu::Tab::Settings => {
                                             egui::ScrollArea::vertical()
-                                                .max_height(420.0)
+                                                .max_height(panel_fit(ui, 420.0))
                                                 .show(ui, |ui| {
                                                     settings_tab(
                                                         ui,
@@ -3306,7 +3356,7 @@ impl App {
                                                 ui.label(ui_text::MODULES_EMPTY);
                                             }
                                             egui::ScrollArea::vertical()
-                                                .max_height(300.0)
+                                                .max_height(panel_fit(ui, 300.0))
                                                 .show(ui, |ui| {
                                                     for (i, m) in addons.modules().iter().enumerate()
                                                     {
@@ -3687,15 +3737,7 @@ impl ApplicationHandler for App {
                     })
                     .collect::<Vec<(u32, u32)>>()
             }));
-            let mut mons = probe.unwrap_or_default();
-            mons.sort_by(|a, b| (b.0 * b.1).cmp(&(a.0 * a.1)));
-            mons.dedup();
-            mons.truncate(12);
-            self.monitors = if mons.is_empty() {
-                vec![(1920, 1080), (1600, 900), (1280, 720)]
-            } else {
-                mons
-            };
+            self.monitors = unique_modes(probe.unwrap_or_default());
             // Issue #36: primary monitor physical size for the 75%
             // default. size() is GetMonitorInfo-based (no video-mode
             // enumeration) so it dodges the Wine dmFields assert above,

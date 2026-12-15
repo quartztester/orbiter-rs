@@ -26,8 +26,11 @@ pub const LAUNCHPAD_HEADER: &str = "Launchpad";
 pub const FILTER_LABEL: &str = "filter";
 /// Placeholder inside the scenario filter box.
 pub const FILTER_HINT: &str = "filter scenarios";
-/// Shown when the filter matches no scenario file.
+/// Shown when the scenario directory has no `.scn` files at all.
 pub const NO_SCENARIOS: &str = "(no scenarios found)";
+/// Shown when scenarios exist but the filter box matches none (issue #37
+/// — the blank list previously gave no clue the filter was the cause).
+pub const NO_FILTER_MATCH: &str = "(no scenarios match the filter)";
 /// Boot the selected scenario (classic Launchpad wording — stays "Run").
 pub const RUN_BUTTON: &str = "Run";
 /// Open the settings page (same label from menu and Esc overlay).
