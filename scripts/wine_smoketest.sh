@@ -55,7 +55,9 @@ for s in "${scen[@]}"; do
   shot="$wd/run/shots_$name.png"
   frames=${FRAMES:-120}
   for attempt in 1 2; do
-    applog=$(applog_of); before=$((${#applog[@]} ? $(stat -c%s "$applog" 2>/dev/null || echo 0) : 0))
+    applog="$(applog_of || true)"
+    before=0
+    [[ -n "$applog" && -f "$applog" ]] && before=$(stat -c%s "$applog")
     xvfb-run -a -s "-screen 0 1280x720x24" \
       timeout ${TIMEOUT:-300} "$WINE" "$exe" "$s" --frames "$frames" \
         --capture "$(win "$shot")" >"$wd/out/$name.stdout" 2>&1
