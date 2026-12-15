@@ -1047,11 +1047,13 @@ mod tests {
         let eph = ephem::Ephemeris::new();
         let mjd = Mjd::new(60000.0);
         let m = landed_attitude(&eph, &mjd, v, "Earth");
-        let st =
-            physics::bridge::landed_surface_state(&eph, "Earth", 28.608, -80.604, 0.0, &mjd)
-                .unwrap();
+        let st = physics::bridge::landed_surface_state(&eph, "Earth", 28.608, -80.604, 0.0, &mjd)
+            .unwrap();
         let up = st.pos.normalized();
-        assert!((m * Vec3::Y).dot(up) > 0.999_999, "body +Y = local vertical");
+        assert!(
+            (m * Vec3::Y).dot(up) > 0.999_999,
+            "body +Y = local vertical"
+        );
         assert!((m * Vec3::Z).dot(up).abs() < 1e-6, "nose level on the pad");
         // the AROT-only path would NOT satisfy that at KSC's latitude
         assert!((vessel_attitude(v) * Vec3::Y).dot(up) < 0.9);

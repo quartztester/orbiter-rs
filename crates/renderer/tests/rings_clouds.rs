@@ -46,9 +46,12 @@ const PRE_T24_SHA256: &[(&str, &str)] = &[
     // are sub-pixel exact, and the byte change is pure matrix-multiply
     // rounding order at edges/star cells (0.24% of px >100, mean 8x8-block
     // diff <1/255), never a geometry move.
+    // 3c7b260 re-record: landed-attitude frame fix + SSV class mesh
+    // fallback change real vessel orientation/mesh in this scene —
+    // legitimate pixel change on NVIDIA; llvmpipe entry unaffected.
     (
         "nvidia geforce gtx 1060 3gb [vulkan]",
-        "c6bbc34e6aa992f673ba126d8cfe1040923b0f2240089a55384971edfd381710",
+        "740150e8ec1857c78fff3728df63068ab47be700df778e9c15d742598f7099c8",
     ),
     (
         "llvmpipe (llvm 15.0.6, 256 bits) [vulkan]",
