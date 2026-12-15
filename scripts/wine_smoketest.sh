@@ -41,7 +41,8 @@ for p in "Scenarios/dg_launch.scn" \
          "Scenarios/Space Shuttle Vessel/Theoretical missions/STS-61G/Atlantis in orbit.scn" \
          "Scenarios/2024/2024 Edition/Space Shuttle ascent autopilot.scn" \
          "Scenarios/2024/2024 Edition/Space Shuttle to ISS.scn" \
-         "Scenarios/2024/Delta-glider/Atmospheric autopilot.scn"; do
+         "Scenarios/2024/Delta-glider/Atmospheric autopilot.scn" \
+         "Scenarios/2024/Shuttle-A/Shuttle-A Launch.scn"; do
   [[ -f "$wd/run/$p" ]] && scen+=("$wd/run/$p")
 done
 [[ ${#scen[@]} -gt 0 ]] || { echo "FAIL: no scenarios found in zip"; exit 1; }
