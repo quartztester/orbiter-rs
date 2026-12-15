@@ -46,7 +46,9 @@ cp "$root/LICENSE" "$dist/licenses/orbiter-rs-AGPL-3.0.txt" 2>/dev/null || true
 cp "$root/THIRD_PARTY.md" "$dist/THIRD_PARTY.md"
 
 # No run-orbiter.bat (issue #35): the exe resolves assets next to itself
-# and self-elevates via its embedded manifest — one UX path only.
+# and self-elevates at runtime (main.rs elevate, UAC runas re-exec) — one UX
+# path only. (An embedded requireAdministrator manifest was tried first: the
+# /MANIFEST:EMBED linker route is silently ignored by rust-lld.)
 
 cp "$root/scripts/dist/README-WINDOWS.md" "$dist/README.md"
 echo "assembled $dist ($(du -sh "$dist" | cut -f1))"

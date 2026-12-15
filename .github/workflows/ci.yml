@@ -1,6 +1,8 @@
 # T12 CI: linux/windows/macos matrix.
 # - fmt check: linux only (one canonical rustfmt).
 # - check:    all three OSes, all targets (compiles wgpu dx12/metal per-OS).
+#   The ubuntu check leg also cargo-checks x86_64-pc-windows-gnu (issue #35
+#   gate): the release exe builds for windows-gnu cross from Linux.
 # - test:     all three OSes. On ubuntu, install Mesa lavapipe (CPU Vulkan
 #   ICD) so the renderer's real-GPU tests actually RUN; renderer tests
 #   Err-skip gracefully where no adapter exists (see renderer lib tests).
@@ -69,6 +71,13 @@ jobs:
       - name: check
         if: matrix.job == 'check'
         run: cargo check --workspace --all-targets
+      # Issue #35 gate: the release exe target must keep compiling cross from
+      # Linux (no windres needed for check; link-only tools stay out).
+      - name: check (x86_64-pc-windows-gnu)
+        if: matrix.os == 'ubuntu-latest' && matrix.job == 'check'
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          cargo check --target x86_64-pc-windows-gnu -p app
       - name: test
         if: matrix.job == 'test'
         run: cargo test --workspace --no-fail-fast
