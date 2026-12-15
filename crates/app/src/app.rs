@@ -453,6 +453,28 @@ pub fn apply_zoom_delta(ctx: &egui::Context) {
     }
 }
 
+/// Boot window size in physical pixels (issue #36). Precedence:
+/// explicit `--width/--height` > persisted `config.resolution` >
+/// 75% of the primary monitor > 1280x720 (the classic default, kept
+/// for headless/odd-driver probes that report no monitor).
+/// shortcut: winit 0.30 has no work-area API, so 75% of the FULL
+/// monitor size approximates "comfortably inside the work area"
+/// (a taskbar strip is ~5% of a 1080p screen); upgrade if winit
+/// ever exposes the monitor work area.
+pub fn default_window_size(
+    explicit: Option<(u32, u32)>,
+    config_resolution: Option<(u32, u32)>,
+    primary_monitor_size: Option<(u32, u32)>,
+) -> (u32, u32) {
+    if let Some(size) = explicit.or(config_resolution) {
+        return size;
+    }
+    match primary_monitor_size {
+        Some((w, h)) => (w * 3 / 4, h * 3 / 4),
+        None => (1280, 720),
+    }
+}
+
 /// Theme accent colour: active/hovered strokes, selection, headers.
 pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(90, 160, 220);
 
@@ -3674,15 +3696,27 @@ impl ApplicationHandler for App {
             } else {
                 mons
             };
-            // T36 boot window size: --width/--height win, else the
-            // persisted `resolution`, else the 1280x720 default.
-            let (win_w, win_h) = if self.args.resolution_explicit {
-                (self.args.width, self.args.height)
-            } else {
-                self.config
-                    .resolution
-                    .unwrap_or((self.args.width, self.args.height))
-            };
+            // Issue #36: primary monitor physical size for the 75%
+            // default. size() is GetMonitorInfo-based (no video-mode
+            // enumeration) so it dodges the Wine dmFields assert above,
+            // but keep catch_unwind for odd drivers anyway.
+            let primary = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                event_loop.primary_monitor().map(|m| {
+                    let s = m.size();
+                    (s.width, s.height)
+                })
+            }))
+            .unwrap_or(None);
+            // Issue #36 boot window size: --width/--height win, else the
+            // persisted `resolution`, else ~75% of the primary monitor,
+            // else 1280x720 (pure fn, pinned in tests/issue36_dpi_default_size.rs).
+            let (win_w, win_h) = default_window_size(
+                self.args
+                    .resolution_explicit
+                    .then(|| (self.args.width, self.args.height)),
+                self.config.resolution,
+                primary,
+            );
             let window = Arc::new(
                 event_loop.create_window(
                     winit::window::WindowAttributes::default()
