@@ -8,6 +8,8 @@ admin so it can write next to itself); say Yes.
 In game, press **Esc** for the Menu: pick any mission, change
 settings (UI scale, resolution, fullscreen), see installed modules.
 Ctrl + mouse wheel resizes the UI and the setting is remembered.
+Press **O** for the time panel: warp presets (0.1x to 10000x), pause,
+and reverse, with MJD and mission elapsed time readouts.
 
 - Other scenarios: `orbiter-app.exe "Scenarios\...\something.scn"` or
   just pick them in the Menu -> Missions tab. Drop new `.scn` files

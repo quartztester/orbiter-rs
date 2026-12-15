@@ -4,7 +4,12 @@ name: release-windows-ssv
 # upstream GPL-2 source, meshes/textures/scenarios bundled. See THIRD_PARTY.md.
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build + smoke but do not publish the release'
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 
@@ -59,12 +64,27 @@ jobs:
         shell: bash
         run: bash scripts/assemble_dist_win.sh "$GITHUB_WORKSPACE/_ssv_up"
 
+      - name: Smoke double-click path (packaged STS-61G scenario, no launcher script)
+        shell: bash
+        working-directory: dist
+        run: |
+          # Double-click proxy: same cwd as the double-clicked exe, no
+          # launcher script. A fresh zip boots to the menu (windowed, not
+          # headless-smokable), so we feed --shot the flagship bundled
+          # mission (STS-61G/Atlantis in orbit, the scenario advertised in
+          # README.md). Renders one frame through the runner's wgpu adapter,
+          # exercising the packaged asset roots + addon mesh table.
+          ./orbiter-app.exe "Scenarios/Space Shuttle Vessel/Theoretical missions/STS-61G/Atlantis in orbit.scn" --shot smoke.png
+          test -s smoke.png
+          rm -f smoke.png   # keep it out of the shipped zip
+
       - name: Zip
         shell: bash
         run: |
           "/c/Program Files/7-Zip/7z.exe" a -tzip -mx=5 orbiter-rs-windows-ssv.zip ./dist/*
 
       - name: Publish release
+        if: ${{ !inputs.dry_run }}
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'windows-ssv-edge' }}
@@ -74,5 +94,9 @@ jobs:
           body: |
             Windows engine build with bundled SSV (Space Shuttle Vehicle) addon, meshes,
             textures and scenarios. Unzip, double-click `orbiter-app.exe`. Esc = menu
-            (missions, settings, modules); Ctrl+wheel resizes the UI.
+            (missions, settings, modules); O toggles the time panel (warp presets,
+            pause, reverse, MJD + MET); Ctrl+wheel resizes the UI.
+            Double-click launch is smoke-tested in CI on every release: the packaged
+            exe renders the bundled STS-61G/Atlantis mission from its unzipped folder,
+            no launcher script.
             SSV is GPL-2.0 from GLS-SSV/SSV pinned at `${{ env.SSV_COMMIT }}` — see `licenses/` and `THIRD_PARTY.md` inside the zip.
