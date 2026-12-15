@@ -260,6 +260,50 @@ impl ClassAssets {
             .as_deref()
     }
 
+    /// Mesh for a *module-driven* class whose `.cfg` carries `Module`/`Type`
+    /// but no `Meshname` (SSV_Centaur et al.): upstream loads the mesh from
+    /// code, where the file stem is the class name minus the `SSV_` prefix
+    /// with underscores inserted (`SSV_CentaurGPrime` ->
+    /// `Meshes/SSV/Centaur/CentaurG_Prime.msh`). Match: case- and
+    /// underscore-insensitive equality against the mesh file stem, tried
+    /// only after cfg Meshname and the procedural registry both miss, so a
+    /// class that resolves anywhere else is untouched. shortcut: known limit,
+    /// upgrade = instantiate the class through the addon host
+    /// (`orbitersdk_shim` + `renderer::host_meshes` LoadMesh interception) so
+    /// the DLL's own `oapiLoadMeshGlobal` names drive resolution.
+    pub fn mesh_for_class_by_stem(&self, class: &str) -> Option<&Path> {
+        let norm = |s: &str| s.to_ascii_lowercase().replace('_', "");
+        let bare = if class.len() > 4 && class[..4].eq_ignore_ascii_case("SSV_") {
+            &class[4..]
+        } else {
+            class
+        };
+        let q = norm(bare);
+        if q.is_empty() {
+            return None;
+        }
+        let mut best: Option<(usize, &Path)> = None;
+        for (k, p) in &self.meshes {
+            let stem = k.rsplit('/').next().unwrap_or("");
+            if !stem.is_empty() && norm(stem) == q {
+                let depth = p.components().count();
+                if best.is_none_or(|(d, _)| depth < d) {
+                    best = Some((depth, p.as_path()));
+                }
+            }
+        }
+        match best {
+            Some((_, p)) => {
+                crate::warn(format!(
+                    "class {class}: mesh via stem fallback {}",
+                    p.display()
+                ));
+                Some(p)
+            }
+            None => None,
+        }
+    }
+
     /// Locate a `.msh` file for a `Meshname` value: exact match on the
     /// Meshes-relative or stem key first, then any meshes-dir suffix match;
     /// the shallowest candidate wins (top-level `Meshes/` beats the
@@ -511,6 +555,14 @@ impl VesselModels {
                 .and_then(|mn| assets.mesh_file(mn))
                 .and_then(|p| msh::parse_file(p).ok())
                 .or_else(|| procedural_mesh_for_class(&class))
+                // module-driven SSV classes (cfg without Meshname, mesh
+                // loaded by code): stem-normalised fallback, last chance
+                // before the fallback sphere.
+                .or_else(|| {
+                    assets
+                        .mesh_for_class_by_stem(&class)
+                        .and_then(|p| msh::parse_file(p).ok())
+                })
                 .map(|mesh| {
                     let radius = mesh_radius(&mesh);
                     let parts = Self::split_parts(renderer, &assets, &mesh);
@@ -739,6 +791,33 @@ pub fn vessel_attitude(v: &scn::Vessel) -> Mat3 {
     Mat3::IDENTITY
 }
 
+/// true when the vessel's parsed STATUS is `Landed <body>`.
+pub fn is_landed(v: &scn::Vessel) -> bool {
+    v.status
+        .as_ref()
+        .and_then(|s| s.text.as_ref())
+        .map(|t| {
+            t.split_whitespace()
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case("landed"))
+        })
+        .unwrap_or(false)
+}
+
+/// Body->fixed-frame attitude of a `STATUS Landed` vessel: the SAME surface
+/// frame the sim seeds (`physics::persist` T56 — pad `HEADING` selects
+/// [`physics::bridge::landed_surface_rot`], local vertical + compass
+/// heading; without a heading the legacy AROT eulers stand in). Drawn
+/// through plain [`vessel_attitude`] a landed hull lies (90° − lat) from
+/// local vertical and its chase camera rides the wrong nose direction
+/// underground (dg_launch black frame, KSC lat 28.6°).
+pub fn landed_attitude(eph: &ephem::Ephemeris, mjd: &Mjd, v: &scn::Vessel, base: &str) -> Mat3 {
+    let (lat, lon, _) = physics::bridge::landed_surface_params(v);
+    physics::bridge::landed_heading_deg(v)
+        .and_then(|hd| physics::bridge::landed_surface_rot(eph, base, lat, lon, hd, mjd))
+        .unwrap_or_else(|| vessel_attitude(v))
+}
+
 /// Vessel position (metres, primary-body frame from the bridge) carried into
 /// the heliocentric ecliptic render frame: `heliocentric(body) +
 /// Rx(obliquity)·pos`. `None` when the base has no ephemeris (moons).
@@ -872,7 +951,12 @@ pub fn scenario_items<'a>(
         };
         let class = v.class_name.as_deref().unwrap_or("");
         let obliq = eph.body(base).map(|b| b.obliquity).unwrap_or(0.0);
-        let rot = Mat3::rotation_x(obliq) * vessel_attitude(v);
+        let rot = Mat3::rotation_x(obliq)
+            * if is_landed(v) {
+                landed_attitude(eph, mjd, v, base)
+            } else {
+                vessel_attitude(v)
+            };
         let ldir = (view.eye - pos).normalized(); // studio light from camera side
         let light = [ldir.x as f32, ldir.y as f32, ldir.z as f32];
         let (parts, radius): (Vec<(&GpuMesh, [f32; 4], Option<&TextureSet>)>, f64) =
@@ -943,4 +1027,34 @@ pub fn scenario_items<'a>(
         }
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn landed_attitude_stands_vessel_on_local_vertical() {
+        // dg_launch pose: KSC pad, heading 90. Plain vessel_attitude is the
+        // body-fixed euler only (hull lies into the ground there); the
+        // surface frame must put body +Y along local vertical instead.
+        let text = "BEGIN_SHIPS\n\
+             DG1:DG-S\n  STATUS Landed Earth\n  POS -80.604 28.608\n  ALT 0.0\n\
+             HEADING 90.0\n  AROT 0.00 0.00 90.00\nEND\nEND_SHIPS\n";
+        let sc = scn::parse_str(text).unwrap();
+        let v = &sc.vessels[0];
+        assert!(is_landed(v));
+        let eph = ephem::Ephemeris::new();
+        let mjd = Mjd::new(60000.0);
+        let m = landed_attitude(&eph, &mjd, v, "Earth");
+        let st =
+            physics::bridge::landed_surface_state(&eph, "Earth", 28.608, -80.604, 0.0, &mjd)
+                .unwrap();
+        let up = st.pos.normalized();
+        assert!((m * Vec3::Y).dot(up) > 0.999_999, "body +Y = local vertical");
+        assert!((m * Vec3::Z).dot(up).abs() < 1e-6, "nose level on the pad");
+        // the AROT-only path would NOT satisfy that at KSC's latitude
+        assert!((vessel_attitude(v) * Vec3::Y).dot(up) < 0.9);
+        assert!(!is_landed(&scn::Vessel::default()));
+    }
 }

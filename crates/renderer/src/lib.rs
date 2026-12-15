@@ -33,9 +33,9 @@ pub use bodies::{
 };
 pub use rings::{ring_mesh, ring_texture, RING_TEX_WIDTH, SATURN_RING_MAX_R, SATURN_RING_MIN_R};
 pub use scenario::{
-    class_tint, earth_view, locator_scale, mesh_radius, scenario_items, vessel_attitude,
-    vessel_ecliptic_pos, ClassAssets, VesselModels, VesselPart, FALLBACK_RADIUS_M,
-    LOCATOR_SCALE_CAP,
+    class_tint, earth_view, is_landed, landed_attitude, locator_scale, mesh_radius,
+    scenario_items, vessel_attitude, vessel_ecliptic_pos, ClassAssets, VesselModels, VesselPart,
+    FALLBACK_RADIUS_M, LOCATOR_SCALE_CAP,
 };
 pub use scenery::{
     ksc_scenery, load_scenery_cfg, merge_scenery, merged_scenery, parse_scenery_cfg,
@@ -1066,7 +1066,15 @@ pub(crate) fn make_core(
 /// lavapipe software path is what CI tests there (shared with the surface path).
 pub(crate) fn native_backends() -> wgpu::Backends {
     if cfg!(target_os = "windows") {
-        wgpu::Backends::DX12
+        // Vulkan preferred (enumerated first by wgpu), DX12 fallback.
+        // Wine's lavapipe path has no usable DX12 -> DX12-only meant
+        // 'Parent device is lost' there; real GPUs serve either.
+        // WGPU_BACKEND=vulkan|dx12 forces one (escape hatch for bad drivers).
+        match std::env::var("WGPU_BACKEND").as_deref() {
+            Ok("vulkan") => wgpu::Backends::VULKAN,
+            Ok("dx12") => wgpu::Backends::DX12,
+            _ => wgpu::Backends::VULKAN | wgpu::Backends::DX12,
+        }
     } else if cfg!(target_os = "macos") {
         wgpu::Backends::METAL
     } else {

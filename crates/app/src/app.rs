@@ -67,10 +67,16 @@ pub struct Args {
     pub resolution_explicit: bool,
 }
 
+/// Fixtures root: exe-sibling `fixtures/` (zip layout, staged by
+/// assemble_dist_win.sh) when present, else the compile-time dev checkout
+/// path. The baked CARGO_MANIFEST_DIR path does not exist on user machines.
+pub fn fixtures_root() -> std::path::PathBuf {
+    let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    crate::paths::pick_fixtures_root(crate::paths::exe_dir().as_deref(), &dev)
+}
+
 fn repo_fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures")
-        .join(name)
+    fixtures_root().join(name)
 }
 
 /// T36: repo `scenarios/` dir shipped in-tree (stock scenario files).
@@ -158,7 +164,8 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-fn meshes_dir() -> Vec<std::path::PathBuf> {
+/// Class/mesh/texture asset roots for the class-cfg scan (see ClassAssets).
+pub fn meshes_dir() -> Vec<std::path::PathBuf> {
     let mut v: Vec<std::path::PathBuf> = if let Some(r) = std::env::var("ORBITER_REF").ok() {
         vec![std::path::PathBuf::from(r)]
     } else {
@@ -188,6 +195,27 @@ fn meshes_dir() -> Vec<std::path::PathBuf> {
             v.push(p);
         }
     }
+    // Class .cfg roots (release fix): vessel class defs live under a Config
+    // tree (Config/Vessels/*.cfg, Config/Earth/SSV/*.cfg — the scan is
+    // recursive so nesting is fine). $ORBITER_CONFIG_ROOT is set exe-relative
+    // by paths::apply_defaults in the zip layout; an SSV dev checkout keeps
+    // Config/ beside Meshes/; the repo SSV/ checkout is the last fallback.
+    // ClassAssets::scan merges them with the mesh roots above.
+    let mut push_root = |p: std::path::PathBuf| {
+        if p.is_dir() && !v.contains(&p) {
+            v.push(p);
+        }
+    };
+    if let Some(r) = std::env::var_os("ORBITER_CONFIG_ROOT") {
+        push_root(std::path::PathBuf::from(r));
+    }
+    if let Some(cfg) = std::env::var_os("ORBITER_MESH_ROOT")
+        .map(std::path::PathBuf::from)
+        .and_then(|p| p.parent().map(|d| d.join("Config")))
+    {
+        push_root(cfg);
+    }
+    push_root(base.join("SSV/Config"));
     v
 }
 
@@ -3612,14 +3640,20 @@ impl ApplicationHandler for App {
             // Slice 3: unique monitor video modes (largest first) feed the
             // Settings resolution combo; fallback when the probe is empty
             // (headless/odd drivers) mirrors the classic hardcoded list.
-            let mut mons: Vec<(u32, u32)> = event_loop
-                .available_monitors()
-                .flat_map(|m| m.video_modes())
-                .map(|v| {
-                    let r = v.size();
-                    (r.width, r.height)
-                })
-                .collect();
+            // catch_unwind: winit 0.30.13 asserts dmFields bits that Wine's
+            // EnumDisplaySettingsExW omits (monitor.rs:238) — must not kill
+            // the game just because the settings combo can't list modes.
+            let probe = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                event_loop
+                    .available_monitors()
+                    .flat_map(|m| m.video_modes())
+                    .map(|v| {
+                        let r = v.size();
+                        (r.width, r.height)
+                    })
+                    .collect::<Vec<(u32, u32)>>()
+            }));
+            let mut mons = probe.unwrap_or_default();
             mons.sort_by(|a, b| (b.0 * b.1).cmp(&(a.0 * a.1)));
             mons.dedup();
             mons.truncate(12);
@@ -3783,7 +3817,15 @@ fn pilot_view(
     let fb = physics::bridge::focus_body(&scene.scenario);
     let base = physics::bridge::primary_body(v, fb.as_deref());
     let obliq = scene.eph.body(base).map(|b| b.obliquity).unwrap_or(0.0);
-    let rot = obcore::Mat3::rotation_x(obliq) * renderer::vessel_attitude(v);
+    // Landed hulls ride the sim's surface frame (local vertical + pad
+    // heading); see renderer::landed_attitude — plain vessel_attitude lays
+    // the hull into the ground and buries the chase camera.
+    let surface = if renderer::is_landed(v) {
+        renderer::landed_attitude(&scene.eph, &scene.mjd, v, base)
+    } else {
+        renderer::vessel_attitude(v)
+    };
+    let rot = obcore::Mat3::rotation_x(obliq) * surface;
     let want = camera::chase_view(target_pos, &rot, scene.chase_dist);
     let k = camera::settle_k(dt, camera::CHASE_TAU);
     let (eye, target) = camera::chase_settle(&mut scene.chase, &name, &want, k);

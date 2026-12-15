@@ -83,6 +83,49 @@ fn cfg_scan_builds_class_mesh_map() {
 }
 
 #[test]
+fn cfg_scan_finds_nested_config_tree_and_module_class_mesh() {
+    // Release-zip layout: Config/Vessels/*.cfg beside Meshes/SSV/**. The
+    // scan is recursive, so nested class defs must register, and a
+    // module-driven class (cfg has Module/Type, no Meshname; scenario name
+    // is the file stem, ClassName differs) must resolve through the
+    // stem-normalised mesh fallback.
+    let dir = std::env::temp_dir().join("cfg_scan_nested");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Config/Vessels")).unwrap();
+    std::fs::create_dir_all(dir.join("Meshes/SSV/Centaur")).unwrap();
+    std::fs::write(
+        dir.join("Config/Vessels/SSV_DemoSat.cfg"),
+        "ClassName = SSV_DemoSat\nMeshname = SSV\\DemoSat\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Config/Vessels/SSV_CentaurGPrime.cfg"),
+        "ClassName = SSV_CentaurG_Prime\nModule = SSV_Centaur\nType = GPrime\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("Meshes/SSV/DemoSat.msh"), "MESH").unwrap();
+    std::fs::write(dir.join("Meshes/SSV/Centaur/CentaurG_Prime.msh"), "MESH").unwrap();
+
+    let assets = ClassAssets::scan(&[dir.clone()]);
+    // nested class cfg registers; backslash Meshname resolves nested
+    assert_eq!(assets.class_mesh_name("SSV_DemoSat"), Some("SSV\\DemoSat"));
+    assert_eq!(
+        assets.mesh_file("SSV\\DemoSat"),
+        Some(dir.join("Meshes/SSV/DemoSat.msh").as_path())
+    );
+    // module-driven class: cfg ClassName (SSV_CentaurG_Prime) differs from
+    // the scenario class (SSV_CentaurGPrime) and carries no Meshname
+    assert_eq!(assets.class_mesh_name("SSV_CentaurGPrime"), None);
+    assert_eq!(
+        assets.mesh_for_class_by_stem("SSV_CentaurGPrime"),
+        Some(dir.join("Meshes/SSV/Centaur/CentaurG_Prime.msh").as_path())
+    );
+    assert!(assets.mesh_for_class_by_stem("NoSuchClass").is_none());
+    assert!(assets.mesh_for_class_by_stem("SSV_").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn locator_scale_respects_floor_and_20x_cap() {
     let fov = 45f64.to_radians();
     // far away: capped at LOCATOR_SCALE_CAP * radius, for any radius

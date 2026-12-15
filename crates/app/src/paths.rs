@@ -37,12 +37,23 @@ pub fn apply_defaults() {
     for (var, fallbacks) in [
         ("ORBITER_ASSETS", &["assets"][..]),
         ("ORBITER_MESH_ROOT", &["SSV/Meshes", "Meshes"][..]),
+        ("ORBITER_CONFIG_ROOT", &["Config"][..]),
         ("ORBITER_ADDON_DIR", &["Addon"][..]),
     ] {
         if let Some(p) = resolve(&base, var, fallbacks) {
             std::env::set_var(var, p);
         }
     }
+}
+
+/// Fixtures root pick (release build): an exe-sibling `fixtures/`
+/// dir (staged by assemble_dist_win.sh) wins; the compile-time dev checkout
+/// path is the fallback. Pure over `exe_dir` so it is unit-testable.
+pub fn pick_fixtures_root(exe_dir: Option<&Path>, dev_fallback: &Path) -> PathBuf {
+    exe_dir
+        .map(|d| d.join("fixtures"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| dev_fallback.to_path_buf())
 }
 
 /// Zip-layout default scenario (relative to the dist root next to the exe),
@@ -128,6 +139,25 @@ mod tests {
         let file = scn.join("Atlantis in orbit.scn");
         fs::write(&file, "BEGIN_SCENE\nEND_SCENE\n").unwrap();
         assert_eq!(packaged_default_scenario(&base), Some(file));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn fixtures_root_prefers_exe_sibling_dir() {
+        let base = tmp_base("fixt");
+        let dev = base.join("dev").join("tests").join("fixtures");
+        // no exe sibling yet -> dev fallback
+        assert_eq!(
+            pick_fixtures_root(Some(&base), &dev),
+            dev,
+            "missing exe-sibling fixtures must fall back to dev path"
+        );
+        // staged fixtures/ next to the exe -> it wins
+        let staged = base.join("fixtures");
+        fs::create_dir_all(&staged).unwrap();
+        assert_eq!(pick_fixtures_root(Some(&base), &dev), staged);
+        // no exe_dir at all -> dev fallback
+        assert_eq!(pick_fixtures_root(None, &dev), dev);
         let _ = fs::remove_dir_all(&base);
     }
 }

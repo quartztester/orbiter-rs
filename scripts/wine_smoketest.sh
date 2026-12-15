@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Play the SHIPPING Windows artifact on Linux: unzip -> wine + winevulkan
+# (llvmpipe) -> headless scenario runs -> collect orbiter-app.log + PNGs.
+#   usage: wine_smoketest.sh <zip-path-or-url> [workdir]
+# Exit 0 only if every scenario runs clean AND its capture exists.
+set -uo pipefail
+zip=${1:?usage: wine_smoketest.sh <zip-path-or-url> [workdir]}
+wd=${2:-"${TMPDIR:-/tmp}/orbiter-wine-smoke"}
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+[[ "$zip" == http* ]] && { mkdir -p "$wd"; curl -sfL -o "$wd/rel.zip" "$zip"; zip="$wd/rel.zip"; }
+rm -rf "$wd/run" "$wd/out"; mkdir -p "$wd/run" "$wd/out"
+unzip -q "$zip" -d "$wd/run"
+exe="$wd/run/orbiter-app.exe"
+[[ -f "$exe" ]] || { echo "FAIL: orbiter-app.exe not at zip root"; exit 1; }
+# Wine<=8 has no bcryptprimitives.dll (single ProcessPrng import). Proxy is
+# injected ONLY into this scratch copy — never ships (app-dir DLL search
+# order would shadow the real system DLL on genuine Windows).
+[[ -f "$(dirname "${BASH_SOURCE[0]}")/wineproxy/bcryptprimitives.dll" ]] \
+  && cp "$(dirname "${BASH_SOURCE[0]}")/wineproxy/bcryptprimitives.dll" "$wd/run/"
+export WGPU_BACKEND=vulkan   # Wine has no usable DX12; lavapipe Vulkan works
+
+export WINEPREFIX="$wd/prefix"
+export WINEDEBUG=-all
+# WineHQ staging (>=9.0) ships bcryptprimitives.dll that MSVC exes import;
+# distro wine-8 does not.
+WINE=${WINE:-$(command -v wine)}
+[[ -x /opt/wine-staging/bin/wine ]] && WINE=/opt/wine-staging/bin/wine
+export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+export VK_DRIVER_FILES=$VK_ICD_FILENAMES
+export WINEDLLOVERRIDES="vulkan-1=n,b"
+"$WINE" wineboot -u >/dev/null 2>&1
+
+# Windows-side paths (wine drive_c), so the exe writes where we can grab them.
+win() { printf 'Z:\\%s\n' "${1//\//\\}"; }
+
+# scenario list: engine ones + SSV (spaces need quoting via wine arg passing)
+mapfile -t scen < <(
+  find "$wd/run/Scenarios" -name 'dg_launch.scn' -o -name 'Atlantis in orbit.scn' \
+       -o -name 'Space Shuttle ascent autopilot.scn' | head -3)
+[[ ${#scen[@]} -gt 0 ]] || { echo "FAIL: no scenarios found in zip"; exit 1; }
+
+rc=0
+for s in "${scen[@]}"; do
+  name=$(basename "$s" .scn | tr ' ' '_')
+  log="$wd/out/$name.log"
+  shot="$wd/run/shots_$name.png"
+  frames=${FRAMES:-120}
+  xvfb-run -a -s "-screen 0 1280x720x24" \
+    timeout ${TIMEOUT:-300} "$WINE" "$exe" "$s" --frames "$frames" \
+      --capture "$(win "$shot")" >"$wd/out/$name.stdout" 2>&1
+  code=$?
+  # the file log lands in the prefix AppData (Roaming\orbiter-rs)
+  applog=$(find "$WINEPREFIX" -path '*orbiter-rs/orbiter-app.log' | head -1)
+  [[ -n "$applog" ]] && cp "$applog" "$log"
+  fails=0
+  grep -qiE 'panic|unresolved CLASSNAME' "$log" 2>/dev/null && fails=1
+  (( code != 0 )) && fails=1
+  [[ -f "$shot" && $(stat -c%s "$shot") -gt 20000 ]] || fails=1
+  if (( fails )); then
+    echo "FAIL $name (exit $code)"
+    grep -iE 'panic|unresolved|error|WARN' "$log" 2>/dev/null | head -6
+    tail -3 "$wd/out/$name.stdout" | sed 's/^/  /'
+    rc=1
+  else
+    echo "PASS $name ($(stat -c%s "$shot") byte capture)"
+  fi
+done
+echo "workdir: $wd (logs+PNGs in $wd/out)"
+exit $rc

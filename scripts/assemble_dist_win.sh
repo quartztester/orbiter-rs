@@ -29,6 +29,10 @@ cp -r "$root/tests/fixtures/DG" "$dist/SSV/Meshes/DG" 2>/dev/null || true
 cp -r "$ssvup/Config"    "$dist/Config"
 # engine base class defs (ISS/Mir/Carina/...) ship with our fixtures
 cp "$root"/tests/fixtures/*.cfg "$dist/Config/" 2>/dev/null || true
+# full fixtures dir next to the exe: the scan roots it exe-relative
+# (app::fixtures_root), so release builds see ProjectAlpha_ISS/
+# Carina cfgs + vendored ShuttleA/Atlantis textures + ksc/ISS/Mir meshes.
+cp -r "$root/tests/fixtures" "$dist/fixtures"
 cp -r "$ssvup/Sound"     "$dist/Sound" 2>/dev/null || true
 cp -r "$ssvup/Scenarios" "$dist/Scenarios"
 # engine's own scenarios ride alongside (merged namespace)
