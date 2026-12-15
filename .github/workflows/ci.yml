@@ -48,7 +48,10 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools libvulkan1
+          # libxkbcommon-x11: winit's X11 backend dlopens it at window
+          # creation (xkbcommon-dl x11.rs expect() panics without it);
+          # runner images ship Xvfb but not this library.
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools libvulkan1 libxkbcommon-x11-0 libxkbcommon0
           # ICD manifest name varies across mesa releases (lvp_icd*.json vs
           # lavapipe_icd*.json); resolve it once and pin the loader to it so
           # the leg is deterministic even if other ICDs appear later.
