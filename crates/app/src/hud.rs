@@ -185,6 +185,14 @@ impl Hud {
         if let Some(p) = &self.pad {
             v.push(p.clone());
         }
+        // Issue #38: non-forward time-flow state (paused / reverse /
+        // sub-1x) as its own line — appended here so the pinned
+        // lines[0..3] keep their indices, and only when it says something
+        // the `warp {:.0}x` scaffold in lines[2] cannot (it rounds those
+        // rates to `0x`/`-0x`).
+        if let Some(t) = crate::controls::warp_state_label(self.warp) {
+            v.push(t);
+        }
         v.push(KEY_HELP.to_string());
         v
     }

@@ -88,6 +88,8 @@ pub const THROTTLE_UP_DOWN: &str = "throttle up / down";
 pub const ENGINE_CUTOFF_ACTION: &str = "engine cutoff";
 pub const PRO_RET_HOLD_ACTION: &str = "prograde / retrograde / hold attitude";
 pub const WARP_SLOWER_FASTER: &str = "warp slower / faster";
+/// Issue #38: time panel toggle (O).
+pub const TIME_PANEL_ACTION: &str = "time panel on/off";
 pub const FOCUS_NEXT_ACTION: &str = "focus next vessel";
 pub const SAVE_SCENARIO_ACTION: &str = "save scenario";
 pub const MENU_OVERLAY_ACTION: &str = "menu overlay on/off (no-op at launchpad)";
@@ -153,12 +155,25 @@ pub const CLEAR_LOG_BUTTON: &str = "Clear";
 /// Bottom note on the Diagnostics page (names the file so users can attach it).
 pub const LOG_FILE_NOTE: &str = "also written to orbiter-app.log (config dir)";
 
+// ---- Time panel (issue #38) ---------------------------------------------
+
+/// Heading of the in-sim time modulation panel.
+pub const TIME_PANEL_HEADER: &str = "time";
+/// Pause/resume toggle button (pressed state shows the pause is active).
+pub const TIME_PAUSE_BUTTON: &str = "pause";
+/// Mission-clock row labels (MJD date line + MET since scenario load).
+pub const TIME_MJD_LABEL: &str = "MJD";
+pub const TIME_MET_LABEL: &str = "MET";
+/// Footer hint of the time panel.
+pub const TIME_PANEL_HINT: &str = "O closes | rate presets set direction";
+
 // ---- HUD overlay + window ------------------------------------------------
 
 /// Keybinding help line painted verbatim in the HUD (classic vocabulary;
 /// re-exported as `hud::KEY_HELP`).
 pub const KEY_HELP: &str = "T/G thr +/- | X cut | P/R/H pro/ret/hold | N ap cycle | B brake \
-                            | U undock | K dock debug | L lights | [ ] warp | F focus | F9 save \
+                            | U undock | K dock debug | L lights | [ ] warp | O time panel \
+                            | F focus | F9 save \
                             | C pilot/look | WASD/arrows fly (pilot) cam (look) \
                             | Z/V roll (pilot) | Q/E zoom | wheel zoom \
                             | drag orbit (look) | Esc menu (quit here)";
@@ -201,6 +216,7 @@ mod tests {
         (ENGINE_CUTOFF_ACTION, "ENGINE_CUTOFF_ACTION"),
         (PRO_RET_HOLD_ACTION, "PRO_RET_HOLD_ACTION"),
         (WARP_SLOWER_FASTER, "WARP_SLOWER_FASTER"),
+        (TIME_PANEL_ACTION, "TIME_PANEL_ACTION"),
         (FOCUS_NEXT_ACTION, "FOCUS_NEXT_ACTION"),
         (SAVE_SCENARIO_ACTION, "SAVE_SCENARIO_ACTION"),
         (MENU_OVERLAY_ACTION, "MENU_OVERLAY_ACTION"),
@@ -238,6 +254,11 @@ mod tests {
         (COPY_LOG_BUTTON, "COPY_LOG_BUTTON"),
         (CLEAR_LOG_BUTTON, "CLEAR_LOG_BUTTON"),
         (LOG_FILE_NOTE, "LOG_FILE_NOTE"),
+        (TIME_PANEL_HEADER, "TIME_PANEL_HEADER"),
+        (TIME_PAUSE_BUTTON, "TIME_PAUSE_BUTTON"),
+        (TIME_MJD_LABEL, "TIME_MJD_LABEL"),
+        (TIME_MET_LABEL, "TIME_MET_LABEL"),
+        (TIME_PANEL_HINT, "TIME_PANEL_HINT"),
         (KEY_HELP, "KEY_HELP"),
         (WINDOW_TITLE, "WINDOW_TITLE"),
     ];

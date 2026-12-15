@@ -20,6 +20,14 @@ pub const WARP_MIN: f64 = 1.0;
 pub const WARP_MAX: f64 = 1000.0;
 /// Per-press warp multiplier (`]`) and its inverse (`[`).
 pub const WARP_FACTOR: f64 = 2.0;
+/// Issue #38: rate presets offered by the time panel (Orbiter's F1-F4
+/// 0.1/0.2/0.5 plus the classic decades, up to 10000x). The panel can set
+/// any preset forward OR reverse (negated); the keyboard `[`/`]` stepping
+/// keeps its own 1..1000 band above.
+pub const WARP_PRESETS: &[f64] = &[0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 100.0, 1000.0, 10000.0];
+/// Issue #38: clamp band for panel-picked rates (magnitude).
+pub const PANEL_WARP_MIN: f64 = 0.1;
+pub const PANEL_WARP_MAX: f64 = 10000.0;
 
 /// Pilot/Look input mode (Pilot is the default: WASD/arrows fly the focus
 /// vessel through the SAME RCS torque latch as the gamepad; Look is the
@@ -83,6 +91,11 @@ pub enum KeyAction {
     /// core Keymap.cpp has NO light key (DG toggles lights from the VC
     /// panel, LightSubsys.cpp:435), so L is ours and was free here.
     LightsToggle,
+    /// Issue #38: toggle the Orbiter-style time modulation panel (`O` —
+    /// free in the `app::key_action` table). Upstream drives time from the
+    /// MFD/keyboard (comma/period + F1-F4); here the presets live in the
+    /// panel, so one free key toggles it.
+    TimePanelToggle,
     Quit,
 }
 
@@ -149,6 +162,9 @@ pub enum Effect {
     Undock,
     /// L: toggle exterior light emitters (T48, issue #8).
     Lights,
+    /// O: toggle the time modulation panel (issue #38; app-local state —
+    /// like DockDebug/Lights the panel is scene chrome, not flight state).
+    TimePanel,
     /// C: toggle Pilot/Look input mode (folded by [`Controls::apply`]).
     ModeToggle,
     /// T45: gamepad analog axis, level already deadzone/sensitivity-curved.
@@ -236,6 +252,7 @@ pub fn classify(ev: &Event, mode: Mode) -> Option<Effect> {
             KeyAction::DockDebugToggle => Effect::DockDebug,
             KeyAction::UndockFocus => Effect::Undock,
             KeyAction::LightsToggle => Effect::Lights,
+            KeyAction::TimePanelToggle => Effect::TimePanel,
             KeyAction::Quit => Effect::Quit,
         },
         Event::MouseDelta { dx, dy } => Effect::Camera(camera::InputEvent::MouseDelta { dx, dy }),
@@ -293,6 +310,8 @@ pub enum Command {
     Undock,
     /// Toggle exterior light emitters (T48, issue #8, L).
     Lights,
+    /// O: toggle the time modulation panel (issue #38).
+    TimePanel,
     /// T45: apply one mapped gamepad axis level (RCS roll/pitch/yaw bits
     /// or a signed throttle ramp rate — see [`Effect::PadAxis`]).
     PadAxis {
@@ -308,14 +327,21 @@ pub enum Command {
     Quit,
 }
 
-/// Flight-state controls: throttle (0..1) + time-warp factor (1..1000) +
-/// Pilot/Look input mode (Pilot by default, so a scenario boot is flyable).
+/// Flight-state controls: throttle (0..1) + time-warp rate (issue #38:
+/// signed sim s per real s — `0` = paused, negative = reverse flow; the
+/// `[`/`]` keys keep their 1..1000 magnitude band, the panel presets allow
+/// 0.1..10000) + Pilot/Look input mode (Pilot by default, so a scenario
+/// boot is flyable).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Controls {
     /// Main-engine throttle, 0..1.
     pub throttle: f64,
-    /// Time-warp factor (sim seconds per real second).
+    /// Time-warp factor (sim seconds per real second). 0 = paused,
+    /// negative = reverse time flow (issue #38 time panel).
     pub warp: f64,
+    /// Rate remembered across a pause so resume returns to it
+    /// (issue #38 `toggle_pause`).
+    pub pre_pause: f64,
     /// Pilot/Look input mode (C toggles).
     pub mode: Mode,
 }
@@ -325,6 +351,7 @@ impl Default for Controls {
         Controls {
             throttle: 0.0,
             warp: WARP_MIN,
+            pre_pause: WARP_MIN,
             mode: Mode::default(),
         }
     }
@@ -345,7 +372,15 @@ impl Controls {
                 Command::None
             }
             Some(Effect::Warp(f)) => {
-                self.warp = (self.warp * f).clamp(WARP_MIN, WARP_MAX);
+                // Issue #38: the `[`/`]` fold scales the MAGNITUDE and keeps
+                // the direction (reverse warp steps faster in reverse too).
+                // Paused (warp 0) is left alone — only the panel resumes.
+                // (NOTE `f64::signum(0.0) == 1.0`, so the guard tests 0.0
+                // directly, not the signum.)
+                if self.warp != 0.0 {
+                    let s = self.warp.signum();
+                    self.warp = s * (self.warp.abs() * f).clamp(WARP_MIN, WARP_MAX);
+                }
                 Command::None
             }
             Some(Effect::Camera(ev)) => Command::Camera(ev),
@@ -366,8 +401,67 @@ impl Controls {
             }
             Some(Effect::PadAxis { axis, level }) => Command::PadAxis { axis, level },
             Some(Effect::PadMenu) => Command::PadMenu,
+            Some(Effect::TimePanel) => Command::TimePanel,
             Some(Effect::Quit) => Command::Quit,
         }
+    }
+
+    /// Issue #38: set the signed time-flow rate directly (time panel
+    /// presets). Magnitude clamps to `PANEL_WARP_MIN..PANEL_WARP_MAX`,
+    /// sign = direction (negative = reverse flow); `rate == 0.0` pauses.
+    /// Setting any rate from a paused state resumes at that rate (Orbiter
+    /// behaviour: F1-F4 drop out of pause).
+    pub fn set_rate(&mut self, rate: f64) {
+        self.warp = if rate == 0.0 {
+            0.0
+        } else {
+            rate.signum() * rate.abs().clamp(PANEL_WARP_MIN, PANEL_WARP_MAX)
+        };
+    }
+
+    /// Issue #38: pause/resume. Pause is `warp = 0.0` — the ONE time source
+    /// (`dt_sim = dt * warp`) simply steps 0 s, no second clock anywhere.
+    /// Resume returns to the rate held before pausing (Orbiter semantics).
+    pub fn toggle_pause(&mut self) {
+        if self.warp == 0.0 {
+            self.warp = self.pre_pause;
+        } else {
+            self.pre_pause = self.warp;
+            self.warp = 0.0;
+        }
+    }
+}
+
+/// Issue #38: compact rate label for a preset (`x0.1`, `x1`, `x10000` —
+/// decimals only where the preset has one). Pure; pinned by tests.
+pub fn preset_label(rate: f64) -> String {
+    if rate.fract() == 0.0 {
+        format!("x{rate:.0}")
+    } else {
+        format!("x{rate}")
+    }
+}
+
+/// Issue #38: HUD/state label for a signed warp rate — `PAUSED` at 0,
+/// `REV x…` for reverse flow, `SLOW x…` for sub-1x forward (the top-line
+/// `warp {:.0}x` scaffold rounds both of those to useless `0x`), `None`
+/// for plain forward flow the existing line already describes. Pure.
+pub fn warp_state_label(warp: f64) -> Option<String> {
+    let tag = |w: f64| {
+        if w.fract() == 0.0 {
+            format!("x{w:.0}")
+        } else {
+            format!("x{w}")
+        }
+    };
+    if warp == 0.0 {
+        Some("TIME PAUSED".to_string())
+    } else if warp < 0.0 {
+        Some(format!("TIME REV {}", tag(-warp)))
+    } else if warp < 1.0 {
+        Some(format!("TIME SLOW {}", tag(warp)))
+    } else {
+        None
     }
 }
 

@@ -49,6 +49,55 @@ pub fn format_mjd_utc(mjd: f64) -> String {
     )
 }
 
+/// Issue #38: MET (mission elapsed time) seconds as `H+:MM:SS` (hours may
+/// exceed 24; negative when reverse time runs past the scenario start).
+/// Pure; pinned by tests/issue38_time_panel.rs.
+pub fn format_met_secs(secs: f64) -> String {
+    if !secs.is_finite() {
+        return "—".to_string();
+    }
+    let t = secs.abs().floor() as i64;
+    format!(
+        "{}{:02}:{:02}:{:02}",
+        if secs < 0.0 { "-" } else { "" },
+        t / 3600,
+        (t % 3600) / 60,
+        t % 60
+    )
+}
+
+/// Issue #38: MET clock — seconds since the scenario-load epoch (the host
+/// has no separate sim clock; `Scene::start_mjd` captured at load is the
+/// start MJD, so reverse flow can drive this negative, honestly).
+pub fn met_seconds(start_mjd: f64, mjd: f64) -> f64 {
+    (mjd - start_mjd) * 86400.0
+}
+
+/// Issue #38: one-frame snapshot of the time panel content for the egui
+/// pass (`app.rs` computes it from the Scene — egui never borrows the
+/// Scene directly, same pattern as the HUD `lines`/`mfd` vectors).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TimePanelSnap {
+    /// Panel open (O toggle).
+    pub open: bool,
+    /// Signed warp rate (0 = paused, neg = reverse).
+    pub warp: f64,
+    /// Mission clock: scenario MJD as UTC text (`format_mjd_utc`).
+    pub mjd_utc: String,
+    /// MET since scenario load, `H+:MM:SS` (`format_met_secs`).
+    pub met: String,
+}
+
+/// Build [`TimePanelSnap`] (pure; pinned by tests/issue38_time_panel.rs).
+pub fn time_panel_snap(open: bool, start_mjd: f64, mjd: f64, warp: f64) -> TimePanelSnap {
+    TimePanelSnap {
+        open,
+        warp,
+        mjd_utc: format_mjd_utc(mjd),
+        met: format_met_secs(met_seconds(start_mjd, mjd)),
+    }
+}
+
 /// First non-empty, trimmed line of free text ("" when none).
 fn first_line(text: &str) -> String {
     text.lines()
@@ -541,6 +590,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("X", crate::ui_text::ENGINE_CUTOFF_ACTION),
     ("P / R / H", crate::ui_text::PRO_RET_HOLD_ACTION),
     ("[ / ]", crate::ui_text::WARP_SLOWER_FASTER),
+    ("O", crate::ui_text::TIME_PANEL_ACTION),
     ("F", crate::ui_text::FOCUS_NEXT_ACTION),
     ("F9", crate::ui_text::SAVE_SCENARIO_ACTION),
     ("Esc", crate::ui_text::MENU_OVERLAY_ACTION),

@@ -351,6 +351,9 @@ pub fn key_action(key: &PhysicalKey) -> Option<KeyAction> {
         KeyCode::KeyU => KeyAction::UndockFocus,
         KeyCode::KeyK => KeyAction::DockDebugToggle,
         KeyCode::KeyL => KeyAction::LightsToggle,
+        // Issue #38: O toggles the time modulation panel (free key — the
+        // panel carries the presets, so no comma/period/F1-F4 needed).
+        KeyCode::KeyO => KeyAction::TimePanelToggle,
         // T27: F9 saves the live sim to a .scn (F1..F8/F10.. unbound)
         KeyCode::F9 => KeyAction::Save,
         _ => return None,
@@ -1076,6 +1079,16 @@ pub struct Scene {
     chase: Option<(String, obcore::Vec3, obcore::Vec3)>,
     /// Chase distance (m); Pilot-mode wheel / Q-E drive it.
     chase_dist: f64,
+    /// Issue #38: O-toggle — Orbiter-style time modulation panel open.
+    time_panel_open: bool,
+    /// Issue #38: MJD captured at scenario load — the MET zero
+    /// (`menu::met_seconds(start_mjd, mjd)`). Measured: the shim's
+    /// `sim_time` reports each `VesselSim::t` (seconds since that sim was
+    /// bridge-seeded at load, app `pre_step(v, sim.t, dt, 0)`), so there
+    /// is no global start clock to reuse — MET is defined as
+    /// `scene.mjd - start_mjd`, riding the SAME `mjd` the frame loop
+    /// advances by `dt_sim` (no second time source).
+    start_mjd: obcore::Mjd,
 }
 
 /// T44: GPU meshes for the docking debug draw (see [`Scene::debug_dock`]).
@@ -1475,7 +1488,12 @@ pub fn step_addon_sims(
     throttle: f64,
     dt_sim: f64,
 ) {
-    let n_sub = (dt_sim / 10.0).ceil().max(1.0) as usize;
+    // Issue #38 measurement: the old `(dt_sim / 10.0).ceil().max(1.0)`
+    // degenerated for NEGATIVE dt_sim (reverse time): ceil of a negative
+    // ratio is <= 0, max pinned it at 1, so a reverse warp 1000x frame
+    // integrated one single -250 s RK4 step. abs() restores the 10 s
+    // substep cap for reverse flow; positive frames are byte-identical.
+    let n_sub = (dt_sim.abs() / 10.0).ceil().max(1.0) as usize;
     let dt = dt_sim / n_sub as f64;
     if let Some(i) = focus_name.and_then(|n| sims.iter().position(|(s, _)| s == n)) {
         let nominal = addon_nominal
@@ -1647,6 +1665,8 @@ pub fn build_scene(
         addon_nominal: Vec::new(),
         chase: None,
         chase_dist: camera::CHASE_DIST0,
+        time_panel_open: false,
+        start_mjd: mjd,
     })
 }
 
@@ -1684,6 +1704,10 @@ enum UiAction {
     /// (the Launchpad shows the same body as a panel tab, no action).
     OpenDiagnostics,
     CloseDiagnostics,
+    /// Issue #38: time panel preset (signed rate; neg = reverse).
+    SetWarp(f64),
+    /// Issue #38: time panel pause/resume toggle.
+    TogglePauseTime,
 }
 
 /// Full widget body of the Diagnostics page (tab / Esc-overlay page):
@@ -2120,6 +2144,18 @@ impl App {
                 }
             }
             UiAction::Resume => self.ui = UiState::Sim,
+            // Issue #38: time panel presets fold into controls.warp — the
+            // one time source the frame loop already multiplies by dt.
+            UiAction::SetWarp(rate) => {
+                if let Some(scene) = self.scene.as_mut() {
+                    scene.controls.set_rate(rate);
+                }
+            }
+            UiAction::TogglePauseTime => {
+                if let Some(scene) = self.scene.as_mut() {
+                    scene.controls.toggle_pause();
+                }
+            }
             UiAction::Save => {
                 let dir = self.effective_save_dir();
                 let speed = self.config.camera_speed;
@@ -2694,6 +2730,9 @@ impl App {
                 }
             }
             controls::Command::DockDebug => scene.debug_dock = !scene.debug_dock,
+            // Issue #38: O — scene-local chrome toggle (like DockDebug);
+            // the panel itself is painted in the egui pass.
+            controls::Command::TimePanel => scene.time_panel_open = !scene.time_panel_open,
             // T48 (issue #8): L — classic vocabulary state line on the
             // existing notice slot (persists until the next event).
             controls::Command::Lights => {
@@ -2784,6 +2823,8 @@ impl App {
         let mut frame_view: Option<renderer::RenderView> = None;
         let mut lines: Vec<String> = Vec::new();
         let mut mfd: Vec<String> = Vec::new();
+        // Issue #38: time panel snapshot (painted by the egui pass below).
+        let mut tp = menu::TimePanelSnap::default();
         if let Some(scene) = scene.as_mut().filter(|_| ui.in_sim()) {
             scene.camera.update(dt.min(0.25));
             scene.hud.frame(dt);
@@ -2908,6 +2949,12 @@ impl App {
             .unwrap_or(obcore::Vec3::ZERO);
             lines = scene.hud.lines();
             mfd = scene.hud.mfd_lines();
+            tp = menu::time_panel_snap(
+                scene.time_panel_open,
+                scene.start_mjd.0,
+                scene.mjd.0,
+                scene.controls.warp,
+            );
             let view = if scene.controls.mode == controls::Mode::Pilot {
                 pilot_view(scene, dt.min(0.25), target_pos)
                     .unwrap_or_else(|| scene.camera.render_view(target_pos))
@@ -3121,6 +3168,63 @@ impl App {
                                 for line in &mfd {
                                     ui.label(line);
                                 }
+                            });
+                        });
+                }
+                // Issue #38: Orbiter-style time modulation panel (O), only
+                // while actually flying — the Sim overlays swallow keys, so
+                // the panel closes itself by staying unpainted there.
+                if ui_state == UiState::Sim && tp.open {
+                    egui::Area::new(egui::Id::new("orbiter-time-panel"))
+                        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, 60.0))
+                        .show(root, |ui| {
+                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                                ui.strong(ui_text::TIME_PANEL_HEADER);
+                                ui.label(
+                                    controls::warp_state_label(tp.warp)
+                                        .unwrap_or_else(|| format!("TIME {}", controls::preset_label(tp.warp))),
+                                );
+                                ui.label(format!(
+                                    "{} {} | {} {}",
+                                    ui_text::TIME_MJD_LABEL,
+                                    tp.mjd_utc,
+                                    ui_text::TIME_MET_LABEL,
+                                    tp.met
+                                ));
+                                if ui
+                                    .selectable_label(tp.warp == 0.0, ui_text::TIME_PAUSE_BUTTON)
+                                    .clicked()
+                                {
+                                    acts.push(UiAction::TogglePauseTime);
+                                }
+                                egui::ScrollArea::vertical()
+                                    .id_salt("orbiter-time-scroll")
+                                    .max_height(panel_fit(ui, 220.0))
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        for p in controls::WARP_PRESETS {
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .selectable_label(tp.warp == *p, controls::preset_label(*p))
+                                                    .clicked()
+                                                {
+                                                    acts.push(UiAction::SetWarp(*p));
+                                                }
+                                                let rev = format!("-{}", controls::preset_label(*p));
+                                                if ui
+                                                    .selectable_label(tp.warp == -*p, rev.as_str())
+                                                    .clicked()
+                                                {
+                                                    acts.push(UiAction::SetWarp(-*p));
+                                                }
+                                            });
+                                        }
+                                    });
+                                ui.label(
+                                    egui::RichText::new(ui_text::TIME_PANEL_HINT)
+                                        .weak()
+                                        .small(),
+                                );
                             });
                         });
                 }
