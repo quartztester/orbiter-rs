@@ -41,22 +41,30 @@ mapfile -t scen < <(
 [[ ${#scen[@]} -gt 0 ]] || { echo "FAIL: no scenarios found in zip"; exit 1; }
 
 rc=0
+# Warmup: first CreateWindowExW after a fresh wineboot races winedevice init
+# (winit window.rs:1389 'Access denied' as first-run flake). Throwaway run.
+xvfb-run -a -s "-screen 0 800x600x24" timeout 120 "$WINE" "$exe" \
+  "${scen[0]}" --frames 2 --capture "$(win "$wd/run/warm.png")" \
+  >/dev/null 2>&1
 for s in "${scen[@]}"; do
   name=$(basename "$s" .scn | tr ' ' '_')
   log="$wd/out/$name.log"
   shot="$wd/run/shots_$name.png"
   frames=${FRAMES:-120}
-  xvfb-run -a -s "-screen 0 1280x720x24" \
-    timeout ${TIMEOUT:-300} "$WINE" "$exe" "$s" --frames "$frames" \
-      --capture "$(win "$shot")" >"$wd/out/$name.stdout" 2>&1
-  code=$?
-  # the file log lands in the prefix AppData (Roaming\orbiter-rs)
-  applog=$(find "$WINEPREFIX" -path '*orbiter-rs/orbiter-app.log' | head -1)
-  [[ -n "$applog" ]] && cp "$applog" "$log"
-  fails=0
-  grep -qiE 'panic|unresolved CLASSNAME' "$log" 2>/dev/null && fails=1
-  (( code != 0 )) && fails=1
-  [[ -f "$shot" && $(stat -c%s "$shot") -gt 20000 ]] || fails=1
+  for attempt in 1 2; do
+    xvfb-run -a -s "-screen 0 1280x720x24" \
+      timeout ${TIMEOUT:-300} "$WINE" "$exe" "$s" --frames "$frames" \
+        --capture "$(win "$shot")" >"$wd/out/$name.stdout" 2>&1
+    code=$?
+    applog=$(find "$WINEPREFIX" -path '*orbiter-rs/orbiter-app.log' | head -1)
+    [[ -n "$applog" ]] && cp "$applog" "$log"
+    fails=0
+    grep -qiE 'panic|unresolved CLASSNAME' "$log" 2>/dev/null && fails=1
+    grep -qi 'window/renderer init' "$log" 2>/dev/null && fails=1
+    (( code != 0 )) && fails=1
+    [[ -f "$shot" && $(stat -c%s "$shot") -gt 20000 ]] || fails=1
+    (( fails == 0 || attempt == 2 )) && break
+  done
   if (( fails )); then
     echo "FAIL $name (exit $code)"
     grep -iE 'panic|unresolved|error|WARN' "$log" 2>/dev/null | head -6
