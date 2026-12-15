@@ -45,11 +45,15 @@ done
 [[ ${#scen[@]} -gt 0 ]] || { echo "FAIL: no scenarios found in zip"; exit 1; }
 
 rc=0
-# Warmup: first CreateWindowExW after a fresh wineboot races winedevice init
-# (winit window.rs:1389 'Access denied' as first-run flake). Throwaway run.
-xvfb-run -a -s "-screen 0 800x600x24" timeout 120 "$WINE" "$exe" \
-  "${scen[0]}" --frames 2 --capture "$(win "$wd/run/warm.png")" \
-  >/dev/null 2>&1
+# Warmup: a freshly wineboot'd prefix fails its first CreateWindowExW with
+# ACCESS_DENIED until wineserver settles; retry until the probe capture lands.
+for try in 1 2 3 4; do
+  xvfb-run -a -s "-screen 0 800x600x24" timeout 120 "$WINE" "$exe" \
+    "${scen[0]}" --frames 2 --capture "$(win "$wd/run/warm.png")" \
+    >/dev/null 2>&1
+  [[ -s "$wd/run/warm.png" ]] && break
+  wineserver -w 2>/dev/null; sleep 5
+done
 # The app log is append-only across runs; slice only the bytes each run adds
 # so one scenario's errors can't cascade-fail the others.
 applog_of() { find "$WINEPREFIX" -path '*orbiter-rs/orbiter-app.log' | head -1; }
@@ -76,7 +80,8 @@ for s in "${scen[@]}"; do
     grep -qi 'window/renderer init' "$log" 2>/dev/null && fails=1
     (( code != 0 )) && fails=1
     [[ -f "$shot" && $(stat -c%s "$shot") -gt 20000 ]] || fails=1
-    (( fails == 0 || attempt == 2 )) && break
+    (( fails == 0 )) && break
+    [[ $attempt -eq 1 ]] && { wineserver -w 2>/dev/null; sleep 5; }
   done
   if (( fails )); then
     echo "FAIL $name (exit $code)"
