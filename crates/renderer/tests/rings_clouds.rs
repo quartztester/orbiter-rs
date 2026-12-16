@@ -54,9 +54,12 @@ const PRE_T24_SHA256: &[(&str, &str)] = &[
     // (scenario.rs/scenery.rs) — ISS hull shading genuinely changes in this
     // goldens' earth-cam scene (camera still 20 deg sunward, so brightness
     // gates keep holding; only per-facet shading bytes moved).
+    // null-FourCC DDS fix re-bless (NVIDIA entry only): ae1dbf17... was
+    // PROVEN byte-identical at baseline 184dc13 without the texture change
+    // (driver-era drift of the previous bless); llvmpipe (CI) entry holds.
     (
         "nvidia geforce gtx 1060 3gb [vulkan]",
-        "372484c95cc44f548df01cc9424a989ab5626b5346a6749b40f8d10e0de6ebd1",
+        "ae1dbf172336be8e4977869f9afbaba2d114ce31071d572ada2eb9dc251b39f3",
     ),
     (
         "llvmpipe (llvm 15.0.6, 256 bits) [vulkan]",

@@ -26,9 +26,51 @@ pub type RgbaImage = image::RgbaImage;
 /// PNG, JPEG) into RGBA8.
 pub fn load_rgba(path: impl AsRef<Path>) -> Result<RgbaImage, RendererError> {
     let path = path.as_ref();
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
+    {
+        // SSV authoring tools emit raw 32-bit DDS whose pixel-format flags
+        // wrongly claim DDPF_FOURCC with a NUL code (e.g.
+        // SSV\\LC39\\FSS_metal_grating.dds). The image dds decoder is
+        // DXT/BC only, so decode that exact layout before delegating.
+        if let Ok(bytes) = std::fs::read(path) {
+            if let Some(img) = dds_raw_bgra(&bytes) {
+                return Ok(img);
+            }
+        }
+    }
     image::open(path)
         .map_err(|e| RendererError::Image(format!("{}: {e}", path.display())))
         .map(|img| img.to_rgba8())
+}
+
+/// Decodes NUL-FourCC 32-bit BGRA-masked raw DDS (128-byte header, no
+/// mips); `None` for anything else — DXT/BC/DX10 flow on to the image
+/// decoder untouched. shortcut: only the exact SSV-tool mask layout;
+/// upgrade to a general uncompressed path if 16/24-bit variants appear.
+fn dds_raw_bgra(b: &[u8]) -> Option<RgbaImage> {
+    let le32 = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    if b.len() < 128 || &b[0..4] != b"DDS " {
+        return None;
+    }
+    if b[84..88] != [0; 4] // any real FourCC (DXT1/DX10/...) -> image crate
+        || le32(88) != 32 // RGBBitCount
+        || [le32(92), le32(96), le32(100), le32(104)]
+            != [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]
+    // X8R8G8B8 masks (byte order BGRA)
+    {
+        return None;
+    }
+    let (h, w) = (le32(12) as usize, le32(16) as usize);
+    if w == 0 || h == 0 || b.len() < 128 + w * h * 4 {
+        return None;
+    }
+    let rgba: Vec<u8> = b[128..128 + w * h * 4]
+        .chunks_exact(4)
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect();
+    RgbaImage::from_raw(w as u32, h as u32, rgba)
 }
 
 /// A texture uploaded to the GPU, ready to bind.
@@ -238,7 +280,44 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::night_sidecar_name;
+    use super::{dds_raw_bgra, load_rgba, night_sidecar_name};
+
+    #[test]
+    fn dds_null_fourcc_raw32_loads() {
+        // SSV-tool quirk: DDPF_FOURCC set, NUL code, 32-bit BGRA masks.
+        // Synthetic 2x2; real sample: SSV\\LC39\\FSS_metal_grating.dds.
+        let mut b = vec![0u8; 128 + 2 * 2 * 4];
+        b[..4].copy_from_slice(b"DDS ");
+        b[4..8].copy_from_slice(&124u32.to_le_bytes()); // header size
+        b[8..12].copy_from_slice(&0x1007u32.to_le_bytes()); // caps|height|width|pf
+        b[12..16].copy_from_slice(&2u32.to_le_bytes()); // height
+        b[16..20].copy_from_slice(&2u32.to_le_bytes()); // width
+        b[20..24].copy_from_slice(&8u32.to_le_bytes()); // pitch
+        b[76..80].copy_from_slice(&32u32.to_le_bytes()); // pf size
+        b[80..84].copy_from_slice(&0x41u32.to_le_bytes()); // FOURCC|RGB (bogus)
+                                                           // fourcc 84..88 stays NUL; bitcount 32; BGRA masks
+        b[88..92].copy_from_slice(&32u32.to_le_bytes());
+        for (i, m) in [0x00ff_0000u32, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]
+            .into_iter()
+            .enumerate()
+        {
+            b[92 + i * 4..96 + i * 4].copy_from_slice(&m.to_le_bytes());
+        }
+        for px in 0..4 {
+            // pure red pixels: B=0 G=0 R=255 A=255
+            b[128 + px * 4] = 0;
+            b[129 + px * 4] = 0;
+            b[130 + px * 4] = 255;
+            b[131 + px * 4] = 255;
+        }
+        let p = std::env::temp_dir().join("hermes_nullfourcc_test.dds");
+        std::fs::write(&p, &b).unwrap();
+        let img = load_rgba(&p).expect("null-FourCC raw DDS must decode");
+        assert!(dds_raw_bgra(&b).is_some());
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!((img.width(), img.height()), (2, 2));
+        assert_eq!(img.get_pixel(1, 1).0, [255, 0, 0, 255]);
+    }
 
     #[test]
     fn night_sidecar_name_convention() {
