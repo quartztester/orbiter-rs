@@ -6,6 +6,7 @@ run="$1"; wine="$2"; export WINEPREFIX="$3"
 export WINEDEBUG=-all WGPU_BACKEND=vulkan
 applog="$WINEPREFIX/drive_c/users/$(id -un)/AppData/Roaming/orbiter-rs/orbiter-app.log"
 bad=0; total=0; : > /tmp/wine_sweep_bad.txt
+loads_before=$(grep -c 'scenario loaded' "$applog" 2>/dev/null || echo 0)
 cd "$run"
 while IFS= read -r -d '' s; do
   total=$((total+1))
@@ -19,5 +20,13 @@ while IFS= read -r -d '' s; do
     { echo "== $s"; echo "$line"; } >> /tmp/wine_sweep_bad.txt
   fi
 done < <(find "$run/Scenarios" -name '*.scn' -print0)
-echo "WINE_SWEEP_DONE total=$total bad=$bad"
+# anti-silent-zero: a missing wine binary or dead prefix exits 0 with an
+# untouched log. Require the AppLog to have advanced ~one load per scenario.
+loads_after=$(grep -c 'scenario loaded' "$applog" 2>/dev/null || echo 0)
+grew=$((loads_after - loads_before))
+echo "WINE_SWEEP_DONE total=$total bad=$bad loads=$grew"
+if (( grew * 2 < total )); then
+  echo "FAIL: only $grew/$total runs logged a scenario load — sweep invalid, not clean"
+  exit 1
+fi
 head -40 /tmp/wine_sweep_bad.txt
