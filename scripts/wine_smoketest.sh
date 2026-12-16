@@ -67,7 +67,9 @@ done
 # so one scenario's errors can't cascade-fail the others.
 applog_of() { find "$WINEPREFIX" -path '*orbiter-rs/orbiter-app.log' | head -1; }
 for s in "${scen[@]}"; do
-  name=$(basename "$s" .scn | tr ' ' '_')
+  # path-hash suffix: scenario basenames collide across packs (STS-1 etc.),
+  # second writer clobbered the first's log/shots — 19 vanished on sweep3.
+  name="$(basename "$s" .scn | tr ' ' '_')-$(printf %s "$s" | cksum | cut -d' ' -f1)"
   log="$wd/out/$name.log"
   shot="$wd/run/shots_$name.png"
   frames=${FRAMES:-120}
