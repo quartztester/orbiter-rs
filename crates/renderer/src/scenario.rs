@@ -499,6 +499,47 @@ fn procedural_mesh_for_class(class: &str) -> Option<msh::Mesh> {
     crate::procedural::mesh_for_class(class)
 }
 
+/// T93: merge the DLL registry's meshes for `class`
+/// ([`crate::dll_classes`]) into one model — each `AddMesh` offset is
+/// applied to its mesh's vertex positions, then groups/materials/textures
+/// are concatenated with index remapping (valid because `msh` group
+/// indices are local to the group's own vertex list). Meshes whose file is
+/// absent under the scanned roots are skipped; `None` only when nothing
+/// resolved. Line groups are dropped (vessels draw triangles only).
+pub fn dll_merged_mesh(assets: &ClassAssets, class: &str) -> Option<msh::Mesh> {
+    let entries = crate::dll_classes::dll_meshes_for_class(class)?;
+    let mut out = msh::Mesh {
+        name: class.to_string(),
+        ..Default::default()
+    };
+    for e in entries {
+        let Some(part) = assets
+            .mesh_file(e.name)
+            .and_then(|p| msh::parse_file(p).ok())
+        else {
+            continue;
+        };
+        let (moff, toff) = (out.materials.len(), out.textures.len());
+        for mut g in part.groups {
+            g.material = g.material.map(|i| i + moff);
+            g.texture = g.texture.map(|i| i + toff);
+            if e.offset != [0.0; 3] {
+                let off = obcore::Vec3::new(e.offset[0], e.offset[1], e.offset[2]);
+                for v in g.vertices.iter_mut() {
+                    v.pos = v.pos + off;
+                }
+            }
+            out.groups.push(g);
+        }
+        for mut m in part.materials {
+            m.texture_idx = m.texture_idx.map(|i| i + toff);
+            out.materials.push(m);
+        }
+        out.textures.extend(part.textures);
+    }
+    (!out.groups.is_empty()).then_some(out)
+}
+
 // ---------------------------------------------------------------------------
 // Uploaded vessel models
 // ---------------------------------------------------------------------------
@@ -548,25 +589,35 @@ impl VesselModels {
             if known {
                 continue;
             }
-            // T24 config scan first; T25 procedural registry as the fallback
-            // for code-loaded classes with vendored upstream mesh bytes.
+            // T24 config scan first; T93 curated DLL registry for the SSV
+            // classes whose meshes only the vessel DLL names; then the
+            // stem fallback; T25 procedural registry last for code-loaded
+            // classes with vendored upstream mesh bytes.
             let parsed = assets
                 .class_mesh_name(&class)
                 .and_then(|mn| assets.mesh_file(mn))
                 .and_then(|p| msh::parse_file(p).ok())
-                .or_else(|| procedural_mesh_for_class(&class))
+                .or_else(|| dll_merged_mesh(&assets, &class))
                 // module-driven SSV classes (cfg without Meshname, mesh
                 // loaded by code): stem-normalised fallback, last chance
-                // before the fallback sphere.
+                // before the procedural registry.
                 .or_else(|| {
                     assets
                         .mesh_for_class_by_stem(&class)
                         .and_then(|p| msh::parse_file(p).ok())
                 })
+                .or_else(|| procedural_mesh_for_class(&class))
                 .map(|mesh| {
                     let radius = mesh_radius(&mesh);
                     let parts = Self::split_parts(renderer, &assets, &mesh);
                     (class.clone(), mesh, parts, radius)
+                })
+                // curated DLL classes that load no mesh at all (SSV_LCC):
+                // resolve to an empty model — real Orbiter draws nothing
+                // for them, so no fallback sphere and no warning.
+                .or_else(|| {
+                    crate::dll_classes::is_meshless_dll_class(&class)
+                        .then(|| (class.clone(), msh::Mesh::default(), Vec::new(), 1.0))
                 });
             match parsed {
                 Some(m) => models.push(m),
@@ -1032,6 +1083,70 @@ pub fn scenario_items<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dll_registry_covers_all_ssv_dll_classes() {
+        for c in [
+            "SSV_LC39",
+            "SSV_CT",
+            "SSV_CT_1980",
+            "SSV_SLC6",
+            "SSV_ET",
+            "SSV_SRB_LH",
+            "SSV_SRB_RH",
+            "SSV_XenonLights",
+            "SSV_IUS_2Stage_SRM1",
+            "SSV_IUS_2Stage_SRM2",
+        ] {
+            assert!(
+                !crate::dll_classes::dll_meshes_for_class(c).is_some_and(|e| e.is_empty()),
+                "{c} has meshes"
+            );
+            assert!(
+                crate::dll_classes::dll_meshes_for_class(c).is_some(),
+                "{c} curated"
+            );
+        }
+        assert!(crate::dll_classes::dll_meshes_for_class("ShuttleA").is_none());
+        assert!(crate::dll_classes::is_meshless_dll_class("SSV_LCC"));
+    }
+
+    #[test]
+    fn dll_merged_mesh_merges_and_offsets() {
+        // needs the SSV mesh submodule; skip like host_meshes' sweep test.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SSV/Meshes");
+        if !root.is_dir() {
+            eprintln!("SKIP: SSV/Meshes submodule not checked out");
+            return;
+        }
+        let assets = ClassAssets::scan(&[root]);
+        let merged = dll_merged_mesh(&assets, "SSV_LC39").expect("LC39 meshes resolve");
+        assert!(!merged.groups.is_empty());
+        // SRB merge exercises the offset replay: the stack spans from
+        // below the origin to well above it (SRB.cpp:106-114,117).
+        let srb = dll_merged_mesh(&assets, "SSV_SRB_LH").expect("SRB meshes resolve");
+        assert!(srb.groups.len() >= 5);
+        let ymin = srb
+            .groups
+            .iter()
+            .flat_map(|g| g.vertices.iter())
+            .map(|v| v.pos.y)
+            .fold(f64::INFINITY, f64::min);
+        let ymax = srb
+            .groups
+            .iter()
+            .flat_map(|g| g.vertices.iter())
+            .map(|v| v.pos.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        // offset replay (SRB.cpp:106-114 + CG_OFFSET): aft end reaches
+        // ~-12 m below the origin, fwd-skirt nose ~+31 m above it.
+        assert!(ymin < -5.0 && ymax > 25.0, "srb y-extent {ymin}..{ymax}");
+        // texture/material indices stay in range after the remap.
+        for g in &merged.groups {
+            assert!(g.material.is_none_or(|i| i < merged.materials.len()));
+            assert!(g.texture.is_none_or(|i| i < merged.textures.len()));
+        }
+    }
 
     #[test]
     fn landed_attitude_stands_vessel_on_local_vertical() {

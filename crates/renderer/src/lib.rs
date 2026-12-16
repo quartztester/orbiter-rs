@@ -17,6 +17,7 @@ pub mod addon_meshes;
 pub mod animation;
 pub mod bodies;
 pub mod camera;
+pub mod dll_classes;
 pub mod dockdebug;
 pub mod emitters;
 pub mod host_meshes;
