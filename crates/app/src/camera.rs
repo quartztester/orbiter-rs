@@ -376,6 +376,131 @@ pub fn scale_key_impulse(camera: &mut OrbitCamera, ev: &InputEvent, k: f64) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Deep-space spawn framing (pure, deterministic: eph + epoch + vessel pos)
+// ---------------------------------------------------------------------------
+
+/// Body disc fills this fraction of the vertical half-FOV in a deep-space
+/// spawn view.
+pub const DEEP_FRAME_FRAC: f64 = 0.35;
+/// A body stops counting as "surface close" past this many mean radii: a
+/// chase frustum (~2000 km world depth) could never show its surface, and
+/// 5 radii keeps LEO (1.08 R_E) firmly "close" while a probe at 21 R_J
+/// (Galileo's Ganymede flyby epoch) is deep.
+pub const DEEP_NEAR_RADII: f64 = 5.0;
+/// Floor on the eye-to-vessel distance of a deep-space view [m], so the
+/// hull mesh is never inside the eye even around a close, huge body.
+pub const DEEP_MIN_DIST: f64 = 200.0;
+
+/// Laplace sphere of influence [m] from the instantaneous parent distance,
+/// `a * (mu/mu_p)^0.4`; `f64::INFINITY` for the star (or if the parent is
+/// not in the ephemeris).
+pub fn sphere_of_influence(eph: &ephem::Ephemeris, mjd: &Mjd, name: &str) -> f64 {
+    let Some(b) = eph.body(name) else {
+        return f64::INFINITY;
+    };
+    let Some(p) = b.parent else {
+        return f64::INFINITY;
+    };
+    match (
+        eph.body(p),
+        eph.heliocentric(b.name, mjd),
+        eph.heliocentric(p, mjd),
+    ) {
+        (Some(pb), Some(bp), Some(pp)) if pb.mu > 0.0 => {
+            (bp - pp).norm() * (b.mu / pb.mu).powf(0.4)
+        }
+        _ => f64::INFINITY,
+    }
+}
+
+/// Deep-space spawn gate: `true` when NO ephemeris body's surface is within
+/// `min(0.5 * SOI, DEEP_NEAR_RADII * radius)` of `pos` — a chase cam aimed
+/// along the nose then films only void, so the opening view aims at the
+/// dominant body instead. Ground/LEO vessels sit far inside Earth's radius
+/// and keep the chase path untouched.
+pub fn deep_space(eph: &ephem::Ephemeris, mjd: &Mjd, pos: Vec3) -> bool {
+    eph.system.bodies.iter().all(|b| {
+        match eph.heliocentric(b.name, mjd) {
+            Some(bp) => {
+                let near =
+                    (0.5 * sphere_of_influence(eph, mjd, b.name)).min(DEEP_NEAR_RADII * b.radius);
+                (pos - bp).norm() - b.radius > near
+            }
+            // Body with no ephemeris position is nowhere near the vessel.
+            None => true,
+        }
+    })
+}
+
+/// Vessel-centred deep-space view aimed at the body with the LARGEST
+/// apparent disc from the vessel (planet > moon > sun falls out of angular
+/// size; the Sun only wins when nothing else is near — the fallback). Eye
+/// on the vessel->away-from-body line, `target` at the vessel like the HUD
+/// chase cam's look-at, distance chosen so the disc fills
+/// [`DEEP_FRAME_FRAC`] of the vertical half-FOV (floored at
+/// [`DEEP_MIN_DIST`] so the hull stays outside the eye).
+pub fn deep_space_view(eph: &ephem::Ephemeris, mjd: &Mjd, pos: Vec3) -> Option<RenderView> {
+    let mut best: Option<(f64, Vec3, f64)> = None; // (angular size, centre, radius)
+    for b in &eph.system.bodies {
+        let Some(bp) = eph.heliocentric(b.name, mjd) else {
+            continue; // no ephemeris position: cannot aim at it
+        };
+        let d = (pos - bp).norm();
+        if d <= b.radius {
+            continue; // inside/behind the body: chase/surface view owns this
+        }
+        let a = b.radius / d;
+        if best.map_or(true, |(ba, _, _)| a > ba) {
+            best = Some((a, bp, b.radius));
+        }
+    }
+    let (_, bp, r) = best?;
+    let d_center = (pos - bp).norm();
+    // Framing: disc fills DEEP_FRAME_FRAC of the vertical half-FOV. When the
+    // body is farther than that distance, pull the eye back to d/7 so the
+    // body sits ~8 render units out — a 200 m eye would put it at 1e7 units
+    // where f32 Depth32Float collapses (planet and starfield dome both
+    // round to depth 1.0 and the dome's Less-test occludes the planet) —
+    // and the FOV zoom below restores the disc fraction.
+    let fov = (DEEP_FRAME_FRAC * 0.5 * BASE_FOV).tan();
+    let dist = (r / fov - d_center).max(d_center / 7.0).max(DEEP_MIN_DIST);
+    let dir = (pos - bp).normalized();
+    let eye = pos + dir * dist;
+    let f = bp - eye;
+    // Roll: ecliptic Z projected into the view plane; degenerate only when
+    // looking exactly along Z, then use X.
+    let up0 = if f.normalized().dot(Vec3::Z).abs() > 0.999 {
+        Vec3::X
+    } else {
+        Vec3::Z
+    };
+    let up = (up0 - f * (f.dot(up0) / f.dot(f))).normalized();
+    // When the dist floor (DEEP_MIN_DIST) or the far-body pull-back keeps
+    // the disc off the wanted fraction, zoom the FOV instead.
+    let ang = (r / (d_center + dist)).atan();
+    let fov_y = (2.0 * ang / DEEP_FRAME_FRAC).clamp(MIN_FOV, MAX_FOV) as f32;
+    Some(RenderView {
+        eye,
+        target: pos,
+        up,
+        scale: 1.0 / dist,
+        // Hull sits at depth ~1 render unit (near 0.5 never clips a <=30 m
+        // hull at these distances); the body's far limb must stay inside
+        // the frustum AND inside the starfield dome (drawn at 0.8 * far)
+        // or the dome occludes the planet.
+        near: 0.5,
+        // Dome (0.8 * far) must sit BEHIND the body's far limb, else it
+        // occludes the planet: 0.8 * 1.6 = 1.28 * (d + r) > d. The cap
+        // bounds the near/far ratio (all branches keep the body at <=11
+        // units, so it only guards the dist-floor corner).
+        far: (1.6 * (d_center + r) / dist).max(2.0).min(32.0) as f32,
+        fov_y,
+        sky: true,
+        min_dot_px: None,
+    })
+}
+
 /// World position (metres, heliocentric ecliptic) of a camera target:
 /// bodies via the ephemeris, vessels via the T16 bridge + `vessel_ecliptic_pos`
 /// (same rule as `scenario_items`, so camera and draws always agree).
@@ -427,6 +552,32 @@ pub fn live_target_pos(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deep-space gate + framing: LEO-ish points keep the chase path, a
+    /// Jovian-crossing probe is deep, and its framed view is finite with
+    /// the dominant body (Jupiter, not the Sun) dead ahead.
+    #[test]
+    fn deep_space_gate_and_framing() {
+        let eph = ephem::Ephemeris::new();
+        let mjd = obcore::Mjd::new(50260.5496752893);
+        let earth = eph.heliocentric("Earth", &mjd).unwrap();
+        assert!(!deep_space(&eph, &mjd, earth)); // on the surface
+        assert!(!deep_space(&eph, &mjd, earth + Vec3::X * 2.0e7)); // high LEO (< 5 R_E)
+        let jup = eph.heliocentric("Jupiter", &mjd).unwrap();
+        let probe = jup + Vec3::X * 2.0e9;
+        assert!(deep_space(&eph, &mjd, probe));
+        let v = deep_space_view(&eph, &mjd, probe).unwrap();
+        let d = (v.eye - v.target).norm();
+        assert!(d >= DEEP_MIN_DIST && d.is_finite());
+        assert!(v.eye.norm().is_finite() && v.up.norm().is_finite() && v.far.is_finite());
+        let fwd = (v.target - v.eye).normalized();
+        let jdir = (jup - v.eye).normalized();
+        assert!(
+            fwd.dot(jdir) > 0.99,
+            "Jupiter not framed: {}",
+            fwd.dot(jdir)
+        );
+    }
 
     fn rv(eye: Vec3, target: Vec3) -> RenderView {
         RenderView {

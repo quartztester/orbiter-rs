@@ -1158,9 +1158,13 @@ fn startup_camera(
     let mut camera = OrbitCamera::new(target.clone());
     if let Some(pos) = camera::resolve_target_pos(eph, mjd, scenario, target) {
         if let Some(ev) = renderer::earth_view(eph, mjd, "Earth", &pos) {
-            camera = OrbitCamera::from_view(target.clone(), &ev);
-            camera.min_distance = 100.0;
-            camera.max_distance = 3.0e11;
+            // NaN guard: a target sitting exactly on the Earth limb basis
+            // (target pos == Earth pos) makes earth_view divide by zero.
+            if (ev.eye - ev.target).norm().is_finite() && ev.up.length().is_finite() {
+                camera = OrbitCamera::from_view(target.clone(), &ev);
+                camera.min_distance = 100.0;
+                camera.max_distance = 3.0e11;
+            }
         }
     }
     camera
@@ -1176,6 +1180,10 @@ fn startup_target(
     let focus = vessel
         .map(str::to_string)
         .or_else(|| summary.focus.clone())
+        // Scenario focus naming a vessel that is not in BEGIN_SHIPS (e.g.
+        // Galileo flyby scns focusing "GL-01" with vessel "Galileo"): fall
+        // back to the first scenario vessel, not a bare body.
+        .or_else(|| scenario.vessels.first().map(|v| v.name.clone()))
         .unwrap_or_else(|| "Earth".into());
     if scenario.vessels.iter().any(|v| v.name == focus) {
         CameraTarget::Vessel(focus)
@@ -4018,7 +4026,16 @@ fn pilot_view(
         renderer::vessel_attitude(v)
     };
     let rot = obcore::Mat3::rotation_x(obliq) * surface;
-    let want = camera::chase_view(target_pos, &rot, scene.chase_dist);
+    // Deep-space spawn framing: with no surface in chase range the nose-
+    // chase films void, so aim the vessel-centred view at the dominant
+    // body instead. Ground/LEO keep the exact chase path below.
+    let want = if !renderer::is_landed(v) && camera::deep_space(&scene.eph, &scene.mjd, target_pos)
+    {
+        camera::deep_space_view(&scene.eph, &scene.mjd, target_pos)
+            .unwrap_or_else(|| camera::chase_view(target_pos, &rot, scene.chase_dist))
+    } else {
+        camera::chase_view(target_pos, &rot, scene.chase_dist)
+    };
     let k = camera::settle_k(dt, camera::CHASE_TAU);
     let (eye, target) = camera::chase_settle(&mut scene.chase, &name, &want, k);
     let d = (eye - target).norm().max(1.0);
