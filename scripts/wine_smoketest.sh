@@ -37,6 +37,11 @@ win() { printf 'Z:\\%s\n' "${1//\//\\}"; }
 # scenario list: explicit paths (names collide across packs; find-based
 # selection picked duplicates and dropped dg_launch)
 scen=()
+if [[ "${SWEEP_ALL:-0}" == 1 ]]; then
+  # every shipped mission against the release exe (SWEEP_ALL=1 FRAMES=2)
+  while IFS= read -r -d '' f; do scen+=("$f"); done \
+    < <(find "$wd/run/Scenarios" -name '*.scn' -print0 | sort -z)
+else
 for p in "Scenarios/dg_launch.scn" \
          "Scenarios/Space Shuttle Vessel/Theoretical missions/STS-61G/Atlantis in orbit.scn" \
          "Scenarios/2024/2024 Edition/Space Shuttle ascent autopilot.scn" \
@@ -45,6 +50,7 @@ for p in "Scenarios/dg_launch.scn" \
          "Scenarios/2024/Shuttle-A/Shuttle-A Launch.scn"; do
   [[ -f "$wd/run/$p" ]] && scen+=("$wd/run/$p")
 done
+fi
 [[ ${#scen[@]} -gt 0 ]] || { echo "FAIL: no scenarios found in zip"; exit 1; }
 
 rc=0
@@ -83,6 +89,8 @@ for s in "${scen[@]}"; do
     grep -iE 'panic|unresolved CLASSNAME|unresolved texture' "$log" 2>/dev/null \
       | grep -v 'monitor.rs:238' | grep -q . && fails=1
     grep -qi 'window/renderer init' "$log" 2>/dev/null && fails=1
+    # anti-silent-zero per run: dead exe/prefix exits 0 with untouched log
+    grep -q 'scenario loaded' "$log" 2>/dev/null || fails=1
     (( code != 0 )) && fails=1
     [[ -f "$shot" && $(stat -c%s "$shot") -gt 20000 ]] || fails=1
     (( fails == 0 )) && break
