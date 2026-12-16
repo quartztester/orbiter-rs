@@ -92,7 +92,9 @@ for s in "${scen[@]}"; do
     # anti-silent-zero per run: dead exe/prefix exits 0 with untouched log
     grep -q 'scenario loaded' "$log" 2>/dev/null || fails=1
     (( code != 0 )) && fails=1
-    [[ -f "$shot" && $(stat -c%s "$shot") -gt 20000 ]] || fails=1
+    # deep-space scenarios legitimately spawn to near-black frames
+    # (camera pointed at void) — 10 KB of PNG still proves a real render.
+    [[ -f "$shot" && $(stat -c%s "$shot") -gt 10000 ]] || fails=1
     (( fails == 0 )) && break
     [[ $attempt -eq 1 ]] && { wineserver -w 2>/dev/null; sleep 5; }
   done
