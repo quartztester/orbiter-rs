@@ -98,7 +98,11 @@ fn run_windowed_env(
 }
 
 /// Run a scenario headless-windowed with a script; returns parsed probes.
-fn scripted(scn: &str, frames: u32, script: &str) -> Vec<Probe> {
+/// `None` = environment cannot run windows (see [`run_windowed_env`]) — the
+/// caller must SKIP, not assert: an empty probe vec from a skipped run is
+/// indistinguishable from a missing probe otherwise (Windows/macOS CI bug:
+/// no xvfb-run -> empty vec -> `at()` panicked "probe at frame N missing").
+fn scripted(scn: &str, frames: u32, script: &str) -> Option<Vec<Probe>> {
     scripted_env(scn, frames, script, &[], None)
 }
 
@@ -109,7 +113,7 @@ fn scripted_env(
     script: &str,
     envs: &[(String, String)],
     cwd: Option<&std::path::Path>,
-) -> Vec<Probe> {
+) -> Option<Vec<Probe>> {
     let Some(r) = run_windowed_env(
         &[
             scn,
@@ -125,10 +129,10 @@ fn scripted_env(
         envs,
         cwd,
     ) else {
-        return Vec::new();
+        return None;
     };
     assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
-    parse_probes(&r.stdout)
+    Some(parse_probes(&r.stdout))
 }
 
 fn parse_probes(stdout: &str) -> Vec<Probe> {
@@ -248,7 +252,9 @@ fn throttle_t_actually_accelerates_the_dg() {
 #[test]
 fn pilot_arrows_rotate_the_vessel_not_the_camera() {
     let scn = repo_root().join("scenarios/dg_launch.scn");
-    let ps = scripted(scn.to_str().unwrap(), 160, "30:Up+150:^Up");
+    let Some(ps) = scripted(scn.to_str().unwrap(), 160, "30:Up+150:^Up") else {
+        return;
+    };
     let (a, b) = (at(&ps, 30, "dg_launch"), at(&ps, 150, "dg_launch"));
     assert_eq!(a.mode, "PILOT");
     assert_eq!(b.mode, "PILOT");
@@ -268,7 +274,9 @@ fn pilot_arrows_rotate_the_vessel_not_the_camera() {
 #[test]
 fn look_mode_arrows_move_camera_not_vessel() {
     let scn = repo_root().join("scenarios/dg_launch.scn");
-    let ps = scripted(scn.to_str().unwrap(), 160, "10:C+30:Up+150:^Up");
+    let Some(ps) = scripted(scn.to_str().unwrap(), 160, "10:C+30:Up+150:^Up") else {
+        return;
+    };
     let (a, b) = (at(&ps, 30, "dg_launch"), at(&ps, 150, "dg_launch"));
     assert_eq!(a.mode, "LOOK");
     assert_eq!(b.mode, "LOOK");
@@ -288,7 +296,9 @@ fn look_mode_arrows_move_camera_not_vessel() {
 #[test]
 fn warp_faster_advances_the_epoch_faster() {
     let scn = repo_root().join("scenarios/dg_launch.scn");
-    let ps = scripted(scn.to_str().unwrap(), 60, "10:Up+20:]+50:Up");
+    let Some(ps) = scripted(scn.to_str().unwrap(), 60, "10:Up+20:]+50:Up") else {
+        return;
+    };
     let (a, w, b) = (
         at(&ps, 10, "dg_launch"),
         at(&ps, 20, "dg_launch"),
@@ -318,8 +328,12 @@ fn ssv_atlantis_throttle_changes_velocity() {
         eprintln!("SKIP: STS-61G scenario not present");
         return;
     }
-    let burn = scripted(scn.to_str().unwrap(), 150, "30:T+40:T+120:G");
-    let coast = scripted(scn.to_str().unwrap(), 150, "30:G+120:G");
+    let Some(burn) = scripted(scn.to_str().unwrap(), 150, "30:T+40:T+120:G") else {
+        return;
+    };
+    let Some(coast) = scripted(scn.to_str().unwrap(), 150, "30:G+120:G") else {
+        return;
+    };
     let d_burn = at(&burn, 120, ATLANTIS).v.unwrap() - at(&burn, 30, ATLANTIS).v.unwrap();
     let d_coast = at(&coast, 120, ATLANTIS).v.unwrap() - at(&coast, 30, ATLANTIS).v.unwrap();
     println!("SSV Atlantis dv: burn {d_burn:.3} m/s, coast {d_coast:.3} m/s");
@@ -390,13 +404,15 @@ fn ssv_atlantis_runs_on_real_caps_not_phantom() {
     let Some((dir, envs)) = ssv_rig("caps") else {
         return;
     };
-    let burn = scripted_env(
+    let Some(burn) = scripted_env(
         scn.to_str().unwrap(),
         150,
         "30:T+40:T+120:G",
         &envs,
         Some(&dir),
-    );
+    ) else {
+        return;
+    };
     let thrn = at(&burn, 40, ATLANTIS).thr_n.unwrap_or(0.0);
     println!("SSV Atlantis thrN at throttle 0.25: {thrn} N (real caps)");
     assert!(
@@ -418,13 +434,15 @@ fn ssv_pilot_arrows_rotate_atlantis_not_the_camera() {
     let Some((dir, envs)) = ssv_rig("arrows") else {
         return;
     };
-    let ps = scripted_env(
+    let Some(ps) = scripted_env(
         scn.to_str().unwrap(),
         160,
         "30:Up+150:^Up",
         &envs,
         Some(&dir),
-    );
+    ) else {
+        return;
+    };
     let (a, b) = (at(&ps, 30, ATLANTIS), at(&ps, 150, ATLANTIS));
     assert_eq!((a.mode.as_str(), b.mode.as_str()), ("PILOT", "PILOT"));
     let dq = quat_angle(&a.q, &b.q);
@@ -454,13 +472,15 @@ fn ssv_look_mode_arrows_orbit_camera() {
     let Some((dir, envs)) = ssv_rig("look") else {
         return;
     };
-    let ps = scripted_env(
+    let Some(ps) = scripted_env(
         scn.to_str().unwrap(),
         160,
         "10:C+30:Up+150:^Up",
         &envs,
         Some(&dir),
-    );
+    ) else {
+        return;
+    };
     let (a, b) = (at(&ps, 30, ATLANTIS), at(&ps, 150, ATLANTIS));
     assert_eq!((a.mode.as_str(), b.mode.as_str()), ("LOOK", "LOOK"));
     let dpitch = (b.pitch - a.pitch).abs();
@@ -484,7 +504,9 @@ fn focus_cycles_time_panel_opens_esc_menu_state() {
     assert_eq!(press_escape(UiState::SimEsc), (UiState::Sim, false));
 
     let scn = repo_root().join("scenarios/iss_rendezvous.scn");
-    let ps = scripted(scn.to_str().unwrap(), 30, "10:F+20:F+25:O");
+    let Some(ps) = scripted(scn.to_str().unwrap(), 30, "10:F+20:F+25:O") else {
+        return;
+    };
     let (f1, f2, o) = (
         at(&ps, 10, "iss_rendezvous"),
         at(&ps, 20, "iss_rendezvous"),
