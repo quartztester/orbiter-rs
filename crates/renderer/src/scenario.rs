@@ -116,6 +116,9 @@ pub struct ClassAssets {
     /// (CLASSNAME, Meshname value) per scanned class file; classes merge
     /// across files (first non-empty Meshname wins).
     pub classes: Vec<(String, Option<String>)>,
+    /// (CLASSNAME, engine spec) for class files carrying an `ENGINE` section
+    /// (see [`parse_engine_cfg`]); first file per class wins.
+    pub engines: Vec<(String, EngineSpec)>,
     /// (lowercase key, path) per `.msh` file: key is the file stem and also
     /// the path suffix under the last `Meshes/` directory (if any).
     meshes: Vec<(String, PathBuf)>,
@@ -156,6 +159,88 @@ fn ext_lower(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Upstream vessel engine section: `ENGINE { MAXTHRUST, SPECIFIC_IMPULSE }`
+/// plus `PROPELLANT { GASGENERATOR { MASS } + TANK { MASS } }` (both drained
+/// as main-engine propellant) and a single-valued top-level `MASS =` (empty
+/// mass) where a class carries one. Only returned when the file declares a
+/// `MAXTHRUST` — upstream `Config/GC/DeltaGlider.cfg` (and every cfg under
+/// `SSV/Config`) carries no ENGINE section at all, so the app keeps a curated
+/// class table as the fallback for those DLL classes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EngineSpec {
+    /// Full-throttle main-engine thrust [N].
+    pub thrust_n: f64,
+    /// Specific impulse [s] (upstream default 300 when the key is absent).
+    pub isp_s: f64,
+    /// Propellant load: GASGENERATOR MASS + TANK MASS [kg].
+    pub fuel_kg: f64,
+    /// Empty (dry) mass from a single-valued top-level `MASS =`, if present.
+    pub empty_kg: Option<f64>,
+}
+
+/// Scan a class-cfg text for the engine sections; brace blocks are matched
+/// case-insensitively along their path (ENGINE/PROPELLANT/GASGENERATOR/TANK).
+/// shortcut: brace form only — GC `BEGIN_*` vessel configs never carry an
+/// ENGINE section upstream; add BEGIN_ENGINE handling if one ever does.
+pub fn parse_engine_cfg(text: &str) -> Option<EngineSpec> {
+    let mut stack: Vec<String> = Vec::new();
+    let mut last = String::new();
+    let mut thrust = None;
+    let mut isp = None;
+    let mut fuel = 0.0;
+    let mut empty = None;
+    // Brace tokens become their own lines so single-line nested blocks
+    // (`GASGENERATOR { MASS = 100 }`) walk the same path as stacked ones.
+    let spaced = text.replace('{', "\n{\n").replace('}', "\n}\n");
+    for raw in spaced.lines() {
+        let mut line = raw.trim();
+        if let Some(i) = line.find(';').or_else(|| line.find("--")) {
+            line = line[..i].trim_end();
+        }
+        if line.is_empty() {
+            continue;
+        }
+        if line == "{" {
+            stack.push(std::mem::take(&mut last));
+            continue;
+        }
+        if line == "}" {
+            stack.pop();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            if let Some(first) = line.split_whitespace().next() {
+                last = first.to_ascii_lowercase();
+            }
+            continue;
+        };
+        let path = format!(
+            "{}/{}",
+            stack.join("/").to_ascii_lowercase(),
+            k.trim().to_ascii_lowercase()
+        );
+        let vals: Vec<&str> = v.trim().split_whitespace().collect();
+        let num = vals.first().and_then(|t| t.parse::<f64>().ok());
+        match (path.as_str(), num) {
+            ("engine/maxthrust", Some(n)) => thrust = Some(n),
+            ("engine/specific_impulse", Some(n)) => isp = Some(n),
+            ("propellant/gasgenerator/mass", Some(n)) => fuel += n,
+            ("propellant/tank/mass", Some(n)) => fuel += n,
+            // a single-valued top-level MASS = empty mass; the upstream
+            // multi-value form is a CoM offset, not a mass. An empty
+            // `MASS =` carries nothing and is skipped.
+            ("/mass", Some(n)) if vals.len() == 1 && n > 0.0 && stack.is_empty() => empty = Some(n),
+            _ => {}
+        }
+    }
+    Some(EngineSpec {
+        thrust_n: thrust?,
+        isp_s: isp.unwrap_or(300.0),
+        fuel_kg: fuel,
+        empty_kg: empty,
+    })
+}
+
 impl ClassAssets {
     /// Recursively scan `roots` (upstream tree roots: cfg/mesh/texture files
     /// are found wherever they live beneath them).
@@ -192,6 +277,15 @@ impl ClassAssets {
                     };
                     if !had_key {
                         no_key_files.push(stem);
+                    }
+                    if let Some(sp) = parse_engine_cfg(&text) {
+                        if !a
+                            .engines
+                            .iter()
+                            .any(|(c, _)| c.eq_ignore_ascii_case(&class))
+                        {
+                            a.engines.push((class.clone(), sp));
+                        }
                     }
                     if let Some((_, m)) = a
                         .classes
@@ -248,6 +342,16 @@ impl ClassAssets {
             ));
         }
         a
+    }
+
+    /// Engine section parsed from this class's cfg, when it carries one
+    /// (ENGINE/MAXTHRUST); DLL classes without an ENGINE section resolve to
+    /// `None` and the caller falls back to its curated class table.
+    pub fn engine_spec(&self, class: &str) -> Option<EngineSpec> {
+        self.engines
+            .iter()
+            .find(|(c, _)| c.eq_ignore_ascii_case(class))
+            .map(|(_, s)| *s)
     }
 
     /// Meshname value registered for a class, or `None` when the class has no
@@ -789,6 +893,11 @@ impl VesselModels {
         &self.fallback
     }
 
+    /// Engine section from the scanned class cfgs (see [`ClassAssets::engine_spec`]).
+    pub fn engine_spec(&self, class: &str) -> Option<EngineSpec> {
+        self.assets.engine_spec(class)
+    }
+
     /// T81 (issue #24): replace (or add) a class's model with a host-side
     /// mesh — the addon's real hull, resolved from its own `AddMesh` keys
     /// through [`crate::host_meshes::resolve_mesh`]. Bucketing + upload run
@@ -1173,5 +1282,41 @@ mod tests {
         // the AROT-only path would NOT satisfy that at KSC's latitude
         assert!((vessel_attitude(v) * Vec3::Y).dot(up) < 0.9);
         assert!(!is_landed(&scn::Vessel::default()));
+    }
+}
+
+#[cfg(test)]
+mod engine_cfg_tests {
+    use super::parse_engine_cfg;
+
+    #[test]
+    fn engine_sections_parse() {
+        let text = "; class cfg\nClassName = X\nMASS = \nENGINE {\n  MAXTHRUST = 3.0e5\n  SPECIFIC_IMPULSE = 301 ; s\n}\nPROPELLANT\n{\n  GASGENERATOR { MASS = 100 }\n  TANK { MASS = 20000 VOLUME = 30 }\n}\nMESH { File = foo.msh }\n";
+        let e = parse_engine_cfg(text).unwrap();
+        assert_eq!(
+            (e.thrust_n as i64, e.isp_s as i64, e.fuel_kg as i64),
+            (300000, 301, 20100)
+        );
+        assert_eq!(e.empty_kg, None); // empty `MASS =` carries nothing
+    }
+
+    #[test]
+    fn spaced_kv_and_top_level_mass() {
+        let text = "MASS = 4461\nENGINE\n{\nMAXTHRUST = 300000\n}\n";
+        let e = parse_engine_cfg(text).unwrap();
+        assert_eq!(e.thrust_n, 300000.0);
+        assert_eq!(e.isp_s, 300.0); // upstream default when the key is absent
+        assert_eq!(e.empty_kg, Some(4461.0));
+    }
+
+    #[test]
+    fn no_engine_section_is_none() {
+        // the real upstream DeltaGlider.cfg shape: GC shader overrides only
+        assert!(parse_engine_cfg(
+            "CONFIG_VERSION 3\nMESH DG\\deltaglider_ns\nMATERIAL 24\nSPECULAR 2.4 2.4 2.4 40.0\n"
+        )
+        .is_none());
+        // multi-value top-level MASS is a CoM offset, not an empty mass
+        assert!(parse_engine_cfg("MASS = 23000 . 0 . 1 . 0\n").is_none());
     }
 }
