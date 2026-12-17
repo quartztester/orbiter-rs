@@ -145,6 +145,9 @@ pub struct ModuleInfo {
 /// Vessel capabilities the addon reported from `clbkSetClassCaps`.
 #[derive(Debug, Clone, Default)]
 pub struct AddonCaps {
+    /// Registered class name this vessel instance was spawned under —
+    /// the physics bridge needs it for per-class fallback specs.
+    pub class: String,
     pub empty_mass_kg: f64,
     pub size_m: f64,
     /// `(dir, max_thrust_n, pos)` per thruster group.
@@ -533,6 +536,7 @@ impl AddonRegistry {
         let lib = &self.libs[v.lib_idx].1;
         let raw = raw_caps(lib, v.obj);
         let mut out = AddonCaps {
+            class: v.class.clone(),
             empty_mass_kg: raw.empty_mass_kg,
             size_m: raw.size_m,
             thrusters: Vec::new(),

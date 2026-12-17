@@ -21,8 +21,16 @@ const OsdkClassDesc *orbitersdk_addon_classes(unsigned *count_out)
 {
     static const OsdkClassDesc desc[] = {
         {OSDK_GLUE_CLASS, +[]() -> void * { return (void *)ovcInit(NULL, 1); }},
+#ifdef OSDK_GLUE_ALIAS
+        /* Second name for the SAME class (SSV): shipped scenarios spawn
+           CLASSNAME SSV_OV (SSV's own registered class name, cf. its
+           Config/Vessels/SSV_OV.cfg), so the glue must answer to it too —
+           otherwise addons.class("SSV_OV") misses and the vessel falls
+           back to the host phantom config (unflyable: "T does nothing"). */
+        {OSDK_GLUE_ALIAS, +[]() -> void * { return (void *)ovcInit(NULL, 1); }},
+#endif
     };
-    *count_out = 1;
+    *count_out = sizeof(desc) / sizeof(desc[0]);
     return desc;
 }
 } // extern "C"

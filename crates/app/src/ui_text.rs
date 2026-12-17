@@ -181,6 +181,10 @@ pub const KEY_HELP: &str = "T/G thr +/- | X cut | P/R/H pro/ret/hold | N ap cycl
 /// OS window title.
 pub const WINDOW_TITLE: &str = "orbiter-rs";
 
+/// One-time startup hint painted in the HUD until the first key press
+/// (launch UX: the four bindings a cold start actually needs).
+pub const STARTUP_HINT: &str = "T/G thrust - arrows pitch (PILOT) - C camera mode - [ ] warp";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +264,7 @@ mod tests {
         (TIME_MET_LABEL, "TIME_MET_LABEL"),
         (TIME_PANEL_HINT, "TIME_PANEL_HINT"),
         (KEY_HELP, "KEY_HELP"),
+        (STARTUP_HINT, "STARTUP_HINT"),
         (WINDOW_TITLE, "WINDOW_TITLE"),
     ];
 

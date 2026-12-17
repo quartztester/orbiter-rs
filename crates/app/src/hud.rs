@@ -79,6 +79,15 @@ pub struct Hud {
     /// Pilot/Look input mode tag appended to the top status line (`[PILOT]`
     /// / `[LOOK]`); mirrors `controls::Controls::mode` every frame.
     pub pilot: bool,
+    /// Startup key-hint line, painted above `KEY_HELP` until the first key
+    /// press dismisses it (issue: launch UX — the bindings must be visible
+    /// before the first flight). `false` default: `Hud::new` stays inert
+    /// (headless tests pin the line set); `build_scene` opts the game in.
+    pub hint: bool,
+    /// PILOT-only attitude readout (pitch, heading [deg], primary-local
+    /// frame): numeric feedback for the attitude arrows, which the chase
+    /// cam otherwise hides (the whole frame rotates with the hull).
+    pub att_deg: Option<(f64, f64)>,
 }
 
 /// Keybinding help line painted verbatim — must mirror `app::key_action`
@@ -116,6 +125,8 @@ impl Hud {
             speed_km_s: None,
             warp: 1.0,
             flight: None,
+            hint: false,
+            att_deg: None,
             ap: None,
             orbit: None,
             notice: None,
@@ -193,6 +204,11 @@ impl Hud {
         if let Some(t) = crate::controls::warp_state_label(self.warp) {
             v.push(t);
         }
+        // Launch-hint line: painted only while undismissed, directly above
+        // the full key map so the two read as intro + reference.
+        if self.hint {
+            v.push(crate::ui_text::STARTUP_HINT.to_string());
+        }
         v.push(KEY_HELP.to_string());
         v
     }
@@ -207,6 +223,15 @@ impl Hud {
             mode,
             self.warp
         )];
+        // PILOT-only persistent attitude line (issue: the chase cam rotates
+        // with the hull, so arrow presses look like "just the camera"; this
+        // gives numeric vessel-rotation feedback). Inserted right after the
+        // header so the orbit block keeps its relative order.
+        if self.pilot {
+            if let Some((pit, hdg)) = self.att_deg {
+                v.insert(1, format!("att pit {pit:+.1}\u{b0} | hdg {hdg:05.1}\u{b0}"));
+            }
+        }
         match &self.orbit {
             Some(o) => {
                 v.push(format!(

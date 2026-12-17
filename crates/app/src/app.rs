@@ -1134,15 +1134,31 @@ fn probe_line(scene: &Scene, frame: u64, tag: &str) {
         "LOOK"
     };
     let thr = scene.controls.throttle;
+    // Playability fields (tests/playability.rs): sim epoch, warp rate, orbit
+    // camera state, focus index, time-panel flag. All `key=value` prefixed so
+    // the playtest.rs parser (which consumes the three bare quat numbers)
+    // ignores them.
+    let extra = format!(
+        " mjd={:.9} warp={:.1} yaw={:.6} pit={:.6} dist={:.1} fi={} panel={}",
+        scene.mjd.0,
+        scene.controls.warp,
+        scene.camera.yaw,
+        scene.camera.pitch,
+        scene.camera.distance,
+        scene.focus_idx.map_or(-1, |i| i as i64),
+        scene.time_panel_open as u8,
+    );
     match focus_sim_index(scene).and_then(|i| scene.sims.get(i)) {
         Some((_, s)) => {
             let q = s.att();
             println!(
-                "probe frame={frame} {tag} mode={mode} thr={thr:.4} q={:.6} {:.6} {:.6} {:.6}",
-                q.s, q.v.x, q.v.y, q.v.z
+                "probe frame={frame} {tag} mode={mode} thr={thr:.4} q={:.6} {:.6} {:.6} {:.6} v={:.3} thrN={:.1}{extra}",
+                q.s, q.v.x, q.v.y, q.v.z,
+                s.state.vel.length(),
+                s.config.thrust_n,
             );
         }
-        None => println!("probe frame={frame} {tag} mode={mode} thr={thr:.4} q=none"),
+        None => println!("probe frame={frame} {tag} mode={mode} thr={thr:.4} q=none{extra}"),
     }
 }
 
@@ -1313,6 +1329,111 @@ pub fn seed_sims(
             Some((vname, sim))
         })
         .collect()
+}
+
+/// Curated real-world main-engine specs for DLL classes whose class .cfg
+/// carries no ENGINE section — verified across the shipped trees: no cfg
+/// under `Config/` (orbiter-ref) or `SSV/Config/Vessels/` mentions
+/// MAXTHRUST, and `Config/GC/DeltaGlider.cfg` is a GC shader override with
+/// no ENGINE block, so a class table is REQUIRED for these to fly. Values
+/// (thrust N, Isp s, empty kg, propellant kg):
+/// - DG family: upstream DeltaGlider docs/source — 300 kN, Isp 300,
+///   4 461 kg empty, 21 000 kg propellant.
+/// - SSV OV: OV lightweight ~78 t, 2x OMD 2 403 N @ Isp 316 s, ~8.3 t OMS
+///   propellant (published Shuttle OV figures; SSME/SRB ascent stack is
+///   ET-docked hardware this point-mass main engine does not model).
+/// - Centaur G/G': 2x RL10 ~66.7 kN @ Isp 444 s, ~2.2 t dry, ~18.2 t
+///   propellant (Centaur G' stage figures).
+fn class_engine_table(class: &str) -> Option<(f64, f64, f64, f64)> {
+    let c = class.to_ascii_lowercase();
+    Some(match c.as_str() {
+        "deltaglider" | "dg" | "dg-s" | "dg-s2" | "deltasonglider" => {
+            (300.0e3, 300.0, 4_461.0, 21_000.0)
+        }
+        "ssv_ov" => (4_806.0, 316.0, 78_000.0, 8_350.0),
+        "ssv_centaurg" | "ssv_centaurgprime" => (133_400.0, 444.0, 2_200.0, 18_200.0),
+        _ => return None,
+    })
+}
+
+/// Wire real engine specs into the seeded sims (issue: "T does nothing"):
+/// the class cfg's ENGINE section when one exists, else the curated class
+/// table; one loud WARN per class that ends on `VesselConfig::default()`.
+/// Addon-backed vessels are skipped — `step_addon_sims` adopts their real
+/// caps from the DLL every frame and must keep that precedence.
+fn apply_engine_specs(
+    sims: &mut [(String, physics::VesselSim)],
+    scenario: &scn::Scenario,
+    models: &renderer::VesselModels,
+    addon_names: &[String],
+) {
+    let mut warned: Vec<String> = Vec::new();
+    for (name, sim) in sims.iter_mut() {
+        if addon_names.iter().any(|a| a == name) {
+            continue;
+        }
+        let class = scenario
+            .vessels
+            .iter()
+            .find(|v| &v.name == name)
+            .and_then(|v| v.class_name.as_deref())
+            .unwrap_or(name.as_str());
+        let spec = models
+            .engine_spec(class)
+            .map(|e| (e.thrust_n, e.isp_s, e.empty_kg, e.fuel_kg))
+            .or_else(|| class_engine_table(class).map(|(t, i, dry, f)| (t, i, Some(dry), f)));
+        match spec {
+            Some((thrust_n, isp_s, empty_kg, fuel_kg)) => {
+                let empty =
+                    empty_kg.unwrap_or_else(|| (sim.config.mass - sim.config.fuel_mass).max(1.0));
+                let total = empty + fuel_kg;
+                sim.config.thrust_n = thrust_n;
+                sim.config.isp_s = isp_s;
+                sim.config.mass = total;
+                sim.config.fuel_mass = fuel_kg;
+                sim.fuel = fuel_kg;
+                // keep the default inertia rule (mass * k^2, k = 10 m) at
+                // the new mass so RCS/AP tuning scales with the vessel.
+                sim.config.inertia_diag =
+                    obcore::Vec3::new(total * 100.0, total * 100.0, total * 100.0);
+            }
+            None => {
+                if !warned.iter().any(|w| w == class) {
+                    warned.push(class.to_string());
+                    crate::applog::warn(format!(
+                        "no engine spec for class '{class}': vessels of this class fly on \
+                         VesselConfig defaults (thrust 10 kN, mass 10 t, fuel 1 t)"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Pitch / heading in degrees of the vessel nose (+Z) in the local frame of
+/// its primary (pitch from the local horizontal, heading clockwise from
+/// local north; inertial ẑ = spin axis). PILOT-mode HUD feedback: the chase
+/// cam rotates with the vessel, so arrow-key attitude changes are otherwise
+/// invisible on screen. Deterministic (pure function of the sim state).
+fn local_pitch_heading(s: &physics::VesselSim) -> (f64, f64) {
+    let nose = s.att().to_mat3() * obcore::Vec3::Z;
+    let up = s.state.pos.normalized();
+    // east vanishes at the poles; heading falls back to 0 there.
+    let east = obcore::Vec3::Z.cross(up);
+    let pitch = nose.dot(up).clamp(-1.0, 1.0).asin().to_degrees();
+    let heading = if east.length_sqr() < 1e-12 {
+        0.0
+    } else {
+        let east = east.normalized();
+        let north = up.cross(east);
+        let h = nose.dot(east).atan2(nose.dot(north)).to_degrees();
+        if h < 0.0 {
+            h + 360.0
+        } else {
+            h
+        }
+    };
+    (pitch, heading)
 }
 
 /// T80: temporarily point a process-global host seam env var at this
@@ -1539,8 +1660,25 @@ pub fn step_addon_sims(
         sim.config.fuel_mass = cfg.fuel_mass;
         sim.config.engine_dir = cfg.engine_dir;
         sim.config.main_lever_arm = cfg.main_lever_arm;
-        if !addon_nominal.iter().any(|(n, _)| n == name) {
-            addon_nominal.push((name.clone(), cfg.thrust_n));
+        sim.config.isp_s = cfg.isp_s;
+        sim.config.rcs_thrust_n = cfg.rcs_thrust_n;
+        sim.config.rcs_arm_m = cfg.rcs_arm_m;
+        // Adopted caps win over any seeded nominal (native spec / class
+        // table value pre-seeded by build_scene): override, do not skip.
+        // Zero guard (windows-ssv-edge "T does nothing"): a caps main
+        // thrust of 0 N used to latch `thrust_n = throttle * 0` forever —
+        // sync_flight has no floor, so a non-positive nominal is never
+        // adopted and a positive one re-adopts every frame.
+        match addon_nominal.iter_mut().find(|(n, _)| n == name) {
+            Some(e) => {
+                if cfg.thrust_n > 0.0 {
+                    e.1 = cfg.thrust_n;
+                }
+            }
+            None if cfg.thrust_n > 0.0 => {
+                addon_nominal.push((name.clone(), cfg.thrust_n));
+            }
+            None => (),
         }
     }
     // T44: docked children re-derive from their (now stepped) partner every
@@ -1612,7 +1750,8 @@ pub fn build_scene(
     let target = startup_target(&scenario, &summary, vessel);
     let camera = startup_camera(&eph, &mjd, &scenario, &target);
     let mut hud = Hud::new(summary);
-    // Bridge-seed one flight sim per simulatable vessel (T20b HUD).
+    hud.hint = true; // game path only (Hud::new default keeps headless tests inert)
+                     // Bridge-seed one flight sim per simulatable vessel (T20b HUD).
     let mut sims = seed_sims(&scenario, &eph, &mjd);
     // T30 wiring for the app path: scenario DOCKINFO joins vessels
     // into a rigid pair (previously only the CLI docked — the app's
@@ -1646,6 +1785,17 @@ pub fn build_scene(
     if let CameraTarget::Vessel(n) = &target {
         hud.focused = Some(n.clone());
     }
+    // Real engine specs (issue: "T does nothing" on launch): parsed cfg
+    // ENGINE sections first, curated DLL class table as fallback, loud WARN
+    // per class still on defaults. The per-vessel nominal for the throttle
+    // model seeds from the same values; addon-backed vessels override their
+    // entry from the DLL caps every frame (step_addon_sims keeps precedence).
+    let addon_names: Vec<String> = addon_vessels.iter().map(|(n, _)| n.clone()).collect();
+    apply_engine_specs(&mut sims, &scenario, &models, &addon_names);
+    let addon_nominal: Vec<(String, f64)> = sims
+        .iter()
+        .map(|(n, s)| (n.clone(), s.config.thrust_n))
+        .collect();
     let focus_idx = hud
         .focused
         .as_ref()
@@ -1670,7 +1820,7 @@ pub fn build_scene(
         anim: Default::default(),
         light_meshes: None,
         addon_vessels,
-        addon_nominal: Vec::new(),
+        addon_nominal,
         chase: None,
         chase_dist: camera::CHASE_DIST0,
         time_panel_open: false,
@@ -2609,6 +2759,10 @@ impl App {
         if cmd == controls::Command::Quit {
             *exit = true;
         }
+        // The startup key hint is one-time: the first key press dismisses it.
+        if matches!(ev, CEvent::Key(_)) {
+            scene.hud.hint = false;
+        }
         // Machine-readable playtest probe (tests/playtest.rs): every routed
         // event reports the focus vessel's attitude + throttle after routing.
         probe_line(scene, *frame_no + 1, &format!("evt={ev:?}"));
@@ -2775,6 +2929,15 @@ impl App {
     fn draw_frame(&mut self) {
         // `--input-script` playtest events fire before this frame steps.
         self.pump_script();
+        // Physical-response playtests (tests/playtest.rs): with `--frames`
+        // every frame reports the focus-vessel probe — gating on a
+        // non-empty script stopped probing once the last event fired, so
+        // post-script Δv/rotation windows had no rows.
+        if self.args.frames.is_some() {
+            if let Some(scene) = self.scene.as_ref() {
+                probe_line(scene, self.frame_no + 1, "tick");
+            }
+        }
         // One destructuring let: disjoint &mut fields, so the renderer,
         // scene, egui state and painter can be used side by side.
         let Self {
@@ -2927,6 +3090,26 @@ impl App {
                 .map(|(_, s)| s);
             scene.hud.alt_km = sim.map(|s| (s.state.distance() - s.primary.radius) / 1.0e3);
             scene.hud.speed_km_s = sim.map(|s| s.state.speed() / 1.0e3);
+            // Live flight readout (issue: 'T does nothing' was invisible —
+            // the T20 throttle-% line existed but nothing ever filled it).
+            scene.hud.flight = sim.map(|s| hud::FlightReadout {
+                alt_m: s.state.distance() - s.primary.radius,
+                vel_ms: s.state.speed(),
+                throttle_pct: scene.controls.throttle * 100.0,
+                mode: if scene.controls.mode == controls::Mode::Pilot {
+                    "PILOT".into()
+                } else {
+                    "LOOK".into()
+                },
+                warp_dt: dt_sim,
+                mjd: scene.mjd.0,
+            });
+            // PILOT-only attitude numbers (chase cam hides hull rotation).
+            scene.hud.att_deg = if scene.controls.mode == controls::Mode::Pilot {
+                sim.map(|s| local_pitch_heading(s))
+            } else {
+                None
+            };
             // T45: active-pad tag ("PAD 1"), omitted when no pad is up.
             scene.hud.pad = pads.active_label().map(str::to_string);
             scene.hud.pilot = scene.controls.mode == controls::Mode::Pilot;

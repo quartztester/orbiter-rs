@@ -85,7 +85,7 @@ done
 "$cxx" -std=c++14 -O1 -fPIC -w -DORBITERSDK_MSVC_MINMAX -I "$inc" \
     -DSSV_MESH_ROOT_DEFAULT="\"$root/SSV/Meshes\"" \
     -c "$root/crates/orbitersdk_shim/src/shim.cpp" -o "$objdir/_shim.o"
-"$cxx" "${CXXFLAGS[@]}" -DOSDK_GLUE_CLASS='"Atlantis"' \
+"$cxx" "${CXXFLAGS[@]}"    -DOSDK_GLUE_CLASS='"Atlantis"' -DOSDK_GLUE_ALIAS='"SSV_OV"' \
     -c "$root/crates/orbitersdk_shim/src/classic_glue.cpp" -o "$objdir/_glue.o" || exit 1
 # Link-time warn-stubs for the 24 declared-but-undefined host fns the SSV
 # OV closure calls (sketchpad/MFD/mesh/XRSound) — see the file header.
