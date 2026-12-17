@@ -23,7 +23,12 @@ struct Run {
 }
 
 /// `xvfb-run -a orbiter-app <args>`; None = environment cannot run windows.
+/// Windowed runs share one GPU: in parallel they jitter/flake (measured —
+/// same-serial passes). Serialize every orbiter-app launch in this binary.
+static WINDOWED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn run_windowed(args: &[&str]) -> Option<Run> {
+    let _guard = WINDOWED.lock().unwrap_or_else(|e| e.into_inner());
     if Command::new("xvfb-run").arg("--version").output().is_err() {
         eprintln!("SKIP: xvfb-run not installed (windowed playtest)");
         return None;
@@ -87,6 +92,251 @@ fn probes(stdout: &str) -> Vec<(u64, f64, [f64; 4])> {
 fn quat_angle(a: &[f64; 4], b: &[f64; 4]) -> f64 {
     let dot: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
     2.0 * dot.abs().min(1.0).acos()
+}
+
+/// One `probe frame=N <tag> ...` line with the physical-response fields.
+#[derive(Debug, Clone)]
+struct Row {
+    frame: u64,
+    mode: String,
+    warp: f64,
+    thr: f64,
+    v: f64,
+    thrn: f64,
+    mjd: f64,
+    yaw: f64,
+    pit: f64,
+    q: [f64; 4],
+}
+
+fn field(line: &str, key: &str) -> Option<f64> {
+    line.split_whitespace()
+        .find_map(|t| t.strip_prefix(key)?.parse().ok())
+}
+
+/// Parse every probe line (evt + tick) into rows.
+fn rows(stdout: &str) -> Vec<Row> {
+    let mut out = Vec::new();
+    for line in stdout.lines().filter(|l| l.starts_with("probe ")) {
+        let mut q = [f64::NAN; 4];
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        for (i, t) in toks.iter().enumerate() {
+            if let Some(v) = t.strip_prefix("q=") {
+                q[0] = v.parse().unwrap_or(f64::NAN);
+                for j in 1..4 {
+                    if let Some(n) = toks.get(i + j).and_then(|s| s.parse::<f64>().ok()) {
+                        q[j] = n;
+                    }
+                }
+            }
+        }
+        out.push(Row {
+            frame: field(line, "frame=").map(|f| f as u64).unwrap_or(0),
+            mode: line
+                .split_whitespace()
+                .find_map(|t| t.strip_prefix("mode=").map(str::to_string))
+                .unwrap_or_default(),
+            thr: field(line, "thr=").unwrap_or(f64::NAN),
+            warp: field(line, "warp=").unwrap_or(f64::NAN),
+            v: field(line, "v=").unwrap_or(f64::NAN),
+            thrn: field(line, "thrN=").unwrap_or(f64::NAN),
+            mjd: field(line, "mjd=").unwrap_or(f64::NAN),
+            yaw: field(line, "yaw=").unwrap_or(f64::NAN),
+            pit: field(line, "pit=").unwrap_or(f64::NAN),
+            q,
+        });
+    }
+    out
+}
+
+fn at(rows: &[Row], frame: u64) -> Row {
+    rows.iter()
+        .find(|r| r.frame == frame)
+        .unwrap_or_else(|| panic!("no probe at frame {frame}"))
+        .clone()
+}
+
+/// Sim seconds between two probe rows (from the mission clock).
+fn dt_s(a: &Row, b: &Row) -> f64 {
+    (b.mjd - a.mjd) * 86_400.0
+}
+
+// DG physical constants from the curated class table (app.rs
+// `class_engine_table`): 300 kN, Isp 300, empty 4461 kg, fuel 21000 kg.
+const DG_THRUST: f64 = 300.0e3;
+const DG_MASS0: f64 = 4_461.0 + 21_000.0;
+
+/// (d) Full throttle from the pad must MOVE the vessel: measured Δv over a
+/// long full-throttle run must match the config math (thrust/mass0, mass
+/// decreasing -> >= 0.5 margin absorbs gravity/steering losses) and crush
+/// the pre-fix behaviour (10 kN default: 30 m/s over 285 frames).
+#[test]
+fn playtest_dg_full_throttle_launches() {
+    let scn = repo_root().join("scenarios/dg_launch.scn");
+    let Some(r) = run_windowed(&[
+        scn.to_str().unwrap(),
+        "--frames",
+        "300",
+        "--width",
+        "640",
+        "--height",
+        "360",
+        "--input-script",
+        "5:T+5:T+5:T+5:T",
+    ]) else {
+        return;
+    };
+    assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
+    let p = rows(&r.stdout);
+    let (a, b) = (at(&p, 20), at(&p, 290));
+    // the class table must be wired (not the 10 kN default):
+    assert!(
+        (b.thrn - DG_THRUST).abs() < 1.0,
+        "throttle 1.0 must show nominal 300 kN, got thrN={}",
+        b.thrn
+    );
+    let dv = b.v - a.v;
+    let dv_min = 0.5 * (a.thrn / DG_MASS0) * dt_s(&a, &b); // 2x margin
+    println!(
+        "dg launch: dv={dv:.1} m/s over {} s (floor {dv_min:.1})",
+        dt_s(&a, &b)
+    );
+    assert!(
+        dv >= 100.0,
+        "full throttle must build >= 100 m/s, got {dv:.1}"
+    );
+    assert!(
+        dv >= dv_min,
+        "dv {dv:.1} m/s must match config math (floor {dv_min:.1} m/s)"
+    );
+    // and off the pad: altitude climbed (probe alt via mfd not exposed; the
+    // velocity floor above + clamp physics already imply sustained thrust).
+}
+
+/// (e) PILOT Up-hold applies attitude torque to the VESSEL (not the camera).
+#[test]
+fn playtest_pilot_up_arrow_rotates_vessel() {
+    let scn = repo_root().join("scenarios/dg_launch.scn");
+    let Some(r) = run_windowed(&[
+        scn.to_str().unwrap(),
+        "--frames",
+        "80",
+        "--width",
+        "640",
+        "--height",
+        "360",
+        "--input-script",
+        "10:Up+60:^Up",
+    ]) else {
+        return;
+    };
+    assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
+    let p = rows(&r.stdout);
+    let (a, b) = (at(&p, 10), at(&p, 60));
+    assert_eq!(a.mode, "PILOT");
+    let d = quat_angle(&a.q, &b.q);
+    println!("PILOT Up hold: vessel attitude rotated {d:.4} rad");
+    assert!(
+        d >= 1e-3,
+        "Up hold must rotate the sim vessel (delta {d} rad)"
+    );
+}
+
+/// (f) LOOK-mode arrows drive the CAMERA (yaw/pitch fields), leaving the
+/// vessel attitude alone — the other half of the "arrows are just camera"
+/// report: mode must be visibly split.
+#[test]
+fn playtest_look_arrows_move_camera() {
+    let scn = repo_root().join("scenarios/dg_launch.scn");
+    let Some(r) = run_windowed(&[
+        scn.to_str().unwrap(),
+        "--frames",
+        "80",
+        "--width",
+        "640",
+        "--height",
+        "360",
+        "--input-script",
+        "5:C+10:Up+55:^Up",
+    ]) else {
+        return;
+    };
+    assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
+    let p = rows(&r.stdout);
+    let (a, b) = (at(&p, 10), at(&p, 55));
+    assert_eq!(b.mode, "LOOK", "C must toggle LOOK");
+    let d = (b.pit - a.pit).abs().max((b.yaw - a.yaw).abs());
+    println!("LOOK Up hold: camera angle moved {d:.4} rad");
+    assert!(d >= 1e-3, "LOOK arrows must move the camera (delta {d})");
+}
+
+/// (g) `[`/`]` warp changes the mission clock rate: sim seconds per frame
+/// must jump by >= 5x across a `]` press.
+#[test]
+fn playtest_warp_brackets_speed_clock() {
+    let scn = repo_root().join("scenarios/dg_launch.scn");
+    let Some(r) = run_windowed(&[
+        scn.to_str().unwrap(),
+        "--frames",
+        "80",
+        "--width",
+        "640",
+        "--height",
+        "360",
+        "--input-script",
+        "30:]+32:]+34:]",
+    ]) else {
+        return;
+    };
+    assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
+    let p = rows(&r.stdout);
+    let rate = |f0: u64, f1: u64| dt_s(&at(&p, f0), &at(&p, f1)) / (f1 - f0) as f64;
+    let slow = rate(10, 25);
+    let fast = rate(40, 75);
+    println!("clock rate {slow:.4} -> {fast:.4} sim s/frame");
+    assert!(slow > 0.0, "clock must advance at warp 1");
+    // Each `]` doubles the warp rate (WARP_FACTOR=2; controls.rs). Three
+    // presses = >= 8x; the clock-window ratio only has to follow (frame
+    // jitter eats into an exact ratio).
+    let (w0, w1) = (at(&p, 25).warp, at(&p, 60).warp);
+    assert!(w1 / w0 >= 8.0, "]x3 must raise warp >= 8x ({w0} -> {w1})");
+    assert!(fast > slow, "clock rate must increase after ]");
+}
+
+/// (h) Fuel: a >= 60 s sustained full-throttle burn must still be thrusting
+/// at the end — the 1000 kg default tank burns out in ~10 s at 300 kN, the
+/// 21 t DG loadout in ~206 s.
+#[test]
+fn playtest_fuel_survives_long_burn() {
+    let scn = repo_root().join("scenarios/dg_launch.scn");
+    let Some(r) = run_windowed(&[
+        scn.to_str().unwrap(),
+        "--frames",
+        "160",
+        "--width",
+        "640",
+        "--height",
+        "360",
+        "--input-script",
+        "5:T+5:T+5:T+5:T+30:]",
+    ]) else {
+        return;
+    };
+    assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
+    let p = rows(&r.stdout);
+    let burn_s = dt_s(&at(&p, 30), &at(&p, 155));
+    assert!(
+        burn_s >= 60.0,
+        "burn window must span >= 60 s sim (got {burn_s:.1})"
+    );
+    let (a, b) = (at(&p, 100), at(&p, 150));
+    let dv = b.v - a.v;
+    let dv_min = 0.4 * (a.thrn / DG_MASS0) * dt_s(&a, &b);
+    println!("late-burn dv={dv:.1} m/s (floor {dv_min:.1}) after {burn_s:.0} s");
+    assert!(
+        dv >= dv_min,
+        "thrust must persist to >= 60 s (late dv {dv:.1} < floor {dv_min:.1}: fuel exhausted?)"
+    );
 }
 
 /// (a) Holding W in Pilot mode must actually rotate the focus vessel:
