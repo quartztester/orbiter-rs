@@ -88,11 +88,7 @@ fn braked_landed_vessel_rides_the_pad_as_the_earth_rotates() {
         );
         scene.mjd = Mjd(scene.mjd.0 + dt / 86400.0);
     }
-    let (_, sim) = scene
-        .sims
-        .iter()
-        .find(|(n, _)| n == "DG1")
-        .unwrap();
+    let (_, sim) = scene.sims.iter().find(|(n, _)| n == "DG1").unwrap();
 
     // Invariant (the pad stays at a fixed lat/lon as the Earth rotates):
     // the sim state at mjd0+dt equals landed_surface_state of the SAME

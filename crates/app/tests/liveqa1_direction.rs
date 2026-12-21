@@ -48,10 +48,7 @@ fn booted_dg() -> (
 fn held_key(key: KeyAction) -> physics::RcsInput {
     let mut c = Controls::default();
     let mut latch = [0.0f64; 3];
-    match c.apply(app::controls::classify(
-        &Event::Key(key),
-        Mode::Pilot,
-    )) {
+    match c.apply(app::controls::classify(&Event::Key(key), Mode::Pilot)) {
         Command::PadAxis { axis, level } => app::app::latch_rcs_axis(&mut latch, axis, level),
         other => panic!("expected PadAxis command for {key:?}, got {other:?}"),
     }
@@ -127,7 +124,10 @@ fn hold(key: KeyAction, secs: usize) -> (f64, f64) {
 fn liveqa1_holding_up_pitches_nose_up() {
     let (dp, dr) = hold(KeyAction::PitchUp, 12);
     println!("Up held 12 s: d(nose·up) = {dp:+.5}, d(bank) = {dr:+.5}");
-    assert!(dp.abs() > 1e-3, "Up must measurably rotate the vessel ({dp})");
+    assert!(
+        dp.abs() > 1e-3,
+        "Up must measurably rotate the vessel ({dp})"
+    );
     assert!(dp > 0.0, "Up must pitch the nose UP, got d(nose·up)={dp}");
     assert!(dr.abs() < dp.abs(), "pure pitch must not out-bank itself");
 }
@@ -137,8 +137,14 @@ fn liveqa1_holding_up_pitches_nose_up() {
 fn liveqa1_holding_down_pitches_nose_down() {
     let (dp, _dr) = hold(KeyAction::PitchDown, 12);
     println!("Down held 12 s: d(nose·up) = {dp:+.5}");
-    assert!(dp.abs() > 1e-3, "Down must measurably rotate the vessel ({dp})");
-    assert!(dp < 0.0, "Down must pitch the nose DOWN, got d(nose·up)={dp}");
+    assert!(
+        dp.abs() > 1e-3,
+        "Down must measurably rotate the vessel ({dp})"
+    );
+    assert!(
+        dp < 0.0,
+        "Down must pitch the nose DOWN, got d(nose·up)={dp}"
+    );
 }
 
 /// Z banks LEFT: body-local-up gains a component along the vessel's left

@@ -32,7 +32,11 @@ fn dg_launch() -> scn::Scenario {
 }
 
 fn temp_scratch(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("orbiter-app-save-att-{}-{}", tag, std::process::id()));
+    let d = std::env::temp_dir().join(format!(
+        "orbiter-app-save-att-{}-{}",
+        tag,
+        std::process::id()
+    ));
     std::fs::create_dir_all(&d).expect("scratch dir");
     d
 }
@@ -47,11 +51,7 @@ fn seed_respects_authored_arot_on_base_state_vessels() {
     let eph = ephem::Ephemeris::new();
     let mjd = sc.environment.date.unwrap();
     let sims = app::app::seed_sims(&sc, &eph, &mjd);
-    let want = Quat::from_euler_arot(Vec3::new(
-        20.0f64.to_radians(),
-        0.0,
-        110.0f64.to_radians(),
-    ));
+    let want = Quat::from_euler_arot(Vec3::new(20.0f64.to_radians(), 0.0, 110.0f64.to_radians()));
     let err = sims
         .iter()
         .map(|(_, s)| quat_angle(want, s.att()))
@@ -89,7 +89,10 @@ fn freeflight_arot_survives_f9_save_and_seed() {
     let file = app::app::save_scenario(&sc, &path, &sims, mjd, Some("DG1"), Some(&dir), &[])
         .expect("F9 save writes");
     let text = std::fs::read_to_string(&file).expect("save readable");
-    assert!(text.contains("AROT"), "save must carry an AROT record:\n{text}");
+    assert!(
+        text.contains("AROT"),
+        "save must carry an AROT record:\n{text}"
+    );
 
     let sc2 = scn::parse_str(&text).expect("save parses back");
     let mjd2 = sc2.environment.date.unwrap();
@@ -185,5 +188,8 @@ fn landed_attitude_roundtrips_and_rides_the_pad() {
         dev < 0.5,
         "restored hull drifted {dev:.1} m off the pad over 180 s"
     );
-    assert!(arc > 1.0e4, "pad must ride the rotation, not freeze (arc {arc:.0} m)");
+    assert!(
+        arc > 1.0e4,
+        "pad must ride the rotation, not freeze (arc {arc:.0} m)"
+    );
 }
