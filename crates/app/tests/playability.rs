@@ -309,13 +309,13 @@ fn look_mode_arrows_move_camera_not_vessel() {
     );
     let dq = quat_angle(&a.q, &b.q);
     assert!(
-        // 1e-4 floor: the probe prints the quat at 10 decimals, so the
-        // norm of a parsed FROZEN quat is 1±~1e-10 and `quat_angle` of two
-        // identical prints bottoms out at ~4e-5 (6-decimal prints bottomed
-        // at ~1e-3 — the old 1e-9 gate only ever passed because the seeded
-        // quat was exactly identity). Real arrow-key RCS motion is >= 1e-2
-        // rad within 120 frames, so the guard keeps its teeth.
-        dq < 1e-4,
+        // 1e-3 floor: a braked hull on the pad legitimately PRECESSES with
+        // the CO-ROTATING ground (world-drift fix): ω_earth * 4 s of hold ≈
+        // 3e-4 rad of quat motion over the probe window. The probe prints at
+        // 10 decimals (identical prints bottom out ~4e-5). Real arrow-key RCS
+        // motion is >= 1e-2 rad within 120 frames, so 1e-3 keeps teeth while
+        // tolerating the physical ground co-rotation.
+        dq < 1e-3,
         "Look-mode Up must not rotate the vessel ({dq}): a={:?} b={:?}",
         a.q,
         b.q

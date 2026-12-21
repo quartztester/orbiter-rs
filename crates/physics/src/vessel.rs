@@ -1242,12 +1242,32 @@ impl VesselSim {
                     };
                     self.state.vel =
                         Vec3::new(-omega * self.state.pos.y, omega * self.state.pos.x, 0.0);
-                    self.omega = Vec3::ZERO;
+                    // Attitude: the pinned hull rides the CO-ROTATING
+                    // ground, so with no control input omega is re-baselined
+                    // to the ground spin expressed in body frame (R^T ω ẑ =
+                    // z-column of the body->inertial matrix) — the kinematic
+                    // integrator then carries the quat with the ground,
+                    // killing the heading creep of a frozen-in-ECI quat.
+                    // While a control input is HELD, omega evolves freely
+                    // (pilot arrows/autopilot behave as in flight); on
+                    // release the next frame re-baselines and any residual
+                    // body rate dies (no ground tumble).
+                    let r = self.att().to_mat3();
+                    let spin = Vec3::new(r.m[0][2], r.m[1][2], r.m[2][2]) * omega;
+                    let levels = if self.attitude.is_some() || self.ap.drives_attitude() {
+                        self.autopilot_levels()
+                    } else {
+                        self.rcs_input.levels()
+                    };
+                    let holding = self.rcs_fuel > 0.0 && levels.length_sqr() > 0.0;
+                    if !holding {
+                        self.omega = spin;
+                    }
                 }
-                // rotational dynamics (T14), torques evaluated at step-start t
-                if !brake_hold {
-                    self.step_rotation(dt);
-                }
+                // rotational dynamics (T14), torques evaluated at step-start t.
+                // Runs under brake_hold too — the omega re-baseline above is
+                // what pins attitude, not skipping the step.
+                self.step_rotation(dt);
                 self.t += dt;
             }
         }

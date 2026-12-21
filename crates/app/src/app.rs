@@ -1074,9 +1074,11 @@ impl EguiPainter {
 // ---------------------------------------------------------------------------
 
 pub struct Scene {
-    eph: ephem::Ephemeris,
-    mjd: obcore::Mjd,
-    scenario: scn::Scenario,
+    // pub trio: the `landed_pad_ride` regression test drives the real
+    // boot + step sequence (same test-access precedent as `scenario_path`).
+    pub eph: ephem::Ephemeris,
+    pub mjd: obcore::Mjd,
+    pub scenario: scn::Scenario,
     /// T27: where the scenario came from (save-dir default + file stem).
     /// pub: the mission-activation test asserts this actually changes on
     /// menu Enter (issue #35 "items don't load").
@@ -1090,7 +1092,7 @@ pub struct Scene {
     controls: Controls,
     /// One bridge-seeded flight sim per simulatable vessel (name -> sim),
     /// stepped each frame at `dt * warp` (T20b HUD telemetry source).
-    sims: Vec<(String, physics::VesselSim)>,
+    pub sims: Vec<(String, physics::VesselSim)>,
     /// Index into `hud.summary.vessels` of the focused vessel.
     focus_idx: Option<usize>,
     /// T44 (issue #5): K-toggle — draw hardpoint frames + capture cones
@@ -1919,6 +1921,24 @@ pub fn build_scene(
     hud.hint = true; // game path only (Hud::new default keeps headless tests inert)
                      // Bridge-seed one flight sim per simulatable vessel (T20b HUD).
     let mut sims = seed_sims(&scenario, &eph, &mjd);
+    // World-drift fix (dg_launch): a scn-landed hull starts with the T43
+    // parking brake engaged so `step`'s ground clamp pins it to the
+    // CO-ROTATING ground (v = ω ẑ×r, slip <= BRAKE_MAX_SLIP). Without it
+    // the hull free-slides inertially at its seed ground speed while the
+    // Earth-anchored scenery tracks `ephem::rotation_angle(mjd)`, so the
+    // pad slid out from under the chase camera (~1 km/18 s at KSC lat).
+    // `seed_sims` itself stays brake-free: `dg_launch_flight` drives it
+    // straight into the full-throttle slide path, which the brake must not
+    // pin. The frame loop releases the brake the moment throttle opens.
+    for (name, sim) in sims.iter_mut() {
+        if scenario
+            .vessels
+            .iter()
+            .any(|v| &v.name == name && physics::persist::vessel_is_landed(v))
+        {
+            sim.parking_brake = true;
+        }
+    }
     // T30 wiring for the app path: scenario DOCKINFO joins vessels
     // into a rigid pair (previously only the CLI docked — the app's
     // "docked" pair drifted apart and F9 saves lost the dock).
@@ -3241,6 +3261,16 @@ impl App {
                     (*pad_throttle * controls::PAD_THROTTLE_RATE * dt.min(0.25)
                         + scene.controls.throttle)
                         .clamp(0.0, 1.0);
+            }
+            // World-drift fix, launch half: opening the throttle means the
+            // pilot wants to move — disengage the seed-time parking brake
+            // (upstream: throttle on wheels overcomes ground hold). Once
+            // released it stays released, so closing the throttle mid-roll
+            // does not re-pin the hull.
+            if scene.controls.throttle > 0.0 {
+                if let Some(i) = focus_sim_index(scene) {
+                    scene.sims[i].1.parking_brake = false;
+                }
             }
             // Latch -> RCS bits every frame (pad sticks AND Pilot keyboard,
             // both via `pad_rcs`). Unconditional: releasing a key/stick must
