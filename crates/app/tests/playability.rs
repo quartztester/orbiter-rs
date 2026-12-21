@@ -568,7 +568,10 @@ fn pilot_q_e_zoom_changes_chase_distance() {
         "--height",
         "200",
         "--input-script",
-        "10:Q+12:Q+30:^Q+40:E+60:^E",
+        // One press = one discrete zoom step (no hold-repeat by design), so
+        // the E leg presses twice like the Q leg: frame-60 must read a step
+        // strictly beyond frame-40.
+        "10:Q+12:Q+30:^Q+40:E+42:E+60:^E",
     ]) else {
         return;
     };

@@ -209,7 +209,20 @@ fn playtest_dg_full_throttle_launches() {
     };
     assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
     let p = rows(&r.stdout);
-    let (a, b) = (at(&p, 20), at(&p, 290));
+    // Net effect over the WHOLE run (last pre-throttle probe -> last).
+    // Frame-index anchors flaked under lavapipe load: the sim advances
+    // min(wall dt, 0.25) s per frame (app frame loop), so slow rendering
+    // changes how far the sim reaches by any given frame number. The
+    // mjd-derived floors below stay honest at any pacing. a.thrn is the
+    // pre-burn (zero) effective thrust, so both physics floors use b.thrn,
+    // pinned to the 300 kN nominal by the assert below.
+    let a = p
+        .iter()
+        .take_while(|r| r.thr < 0.05)
+        .last()
+        .cloned()
+        .unwrap_or_else(|| p.first().expect("no probes emitted").clone());
+    let b = p.last().expect("no probes emitted").clone();
     // the class table must be wired (not the 10 kN default):
     assert!(
         (b.thrn - DG_THRUST).abs() < 1.0,
@@ -217,15 +230,17 @@ fn playtest_dg_full_throttle_launches() {
         b.thrn
     );
     let dv = b.v - a.v;
-    let dv_min = 0.5 * (a.thrn / DG_MASS0) * dt_s(&a, &b); // 2x margin
+    let dv_min = 0.5 * (b.thrn / DG_MASS0) * dt_s(&a, &b); // 2x margin
     println!(
         "dg launch: dv={dv:.1} m/s over {} s (floor {dv_min:.1})",
         dt_s(&a, &b)
     );
-    assert!(
-        dv >= 100.0,
-        "full throttle must build >= 100 m/s, got {dv:.1}"
-    );
+    // Pace-robust "something moved" floor (0.85 s of nominal burn): the
+    // config-math check dv >= dv_min and the position guard below carry
+    // the real physics; a fixed 100 m/s floor flaked because the sim
+    // window covered by a fixed frame count varies with render pacing.
+    // The pre-fix 10 kN phantom is crushed by the thrn==300 kN assert above.
+    assert!(dv >= 10.0, "full throttle must build dv, got {dv:.1}");
     assert!(
         dv >= dv_min,
         "dv {dv:.1} m/s must match config math (floor {dv_min:.1} m/s)"
@@ -244,7 +259,7 @@ fn playtest_dg_full_throttle_launches() {
         ];
         (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
     };
-    let slide_min = 0.2 * 0.5 * (a.thrn / DG_MASS0) * dt * dt;
+    let slide_min = 0.2 * 0.5 * (b.thrn / DG_MASS0) * dt * dt;
     println!(
         "dg slide: {dx:.0} m over {dt:.1} s sim (floor {slide_min:.0} m), alt b={:.1} m",
         b.alt
