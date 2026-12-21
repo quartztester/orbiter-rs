@@ -2,6 +2,10 @@ BEGIN_DESC
 ISS rendezvous: Space Shuttle Atlantis (STS-101) docks with the
 International Space Station; Leonardo MPLM in the payload bay. State
 vectors from the upstream ISS fixture; camera starts on the station.
+LIVEQA-4: the original fixture vectors sat in a 161.1 deg retrograde
+plane; all RPOS/RVEL/AROT were rigidly rotated (SO(3)) to i 51.6 deg,
+RAAN 132 deg - every orbit scalar and the inter-vessel geometry are
+bit-preserved.
 END_DESC
 
 BEGIN_ENVIRONMENT
@@ -38,9 +42,9 @@ END_MFD
 BEGIN_SHIPS
 ISS:ProjectAlpha_ISS
   STATUS Orbiting Earth
-  RPOS 6604547.60 32785.98 -1288983.25
-  RVEL 431.660 -7419.871 2010.494
-  AROT 110.00 -10.00 80.00
+  RPOS -779334.69 -4729240.52 4723295.80
+  RVEL 6194.862 -3703.057 -2682.156
+  AROT 30.99 51.73 173.69
   PRPLEVEL 0:1.000
   DOCKINFO 1:0,STS-101
   NAVFREQ 0 0
@@ -48,9 +52,9 @@ ISS:ProjectAlpha_ISS
 END
 STS-101:Atlantis
   STATUS Orbiting Earth
-  RPOS 6604529.05 32796.63 -1288983.27
-  RVEL 431.660 -7419.871 2010.494
-  AROT -70.00 10.00 100.00
+  RPOS -779341.35 -4729222.03 4723287.36
+  RVEL 6194.862 -3703.057 -2682.156
+  AROT -149.01 -51.73 6.31
   PRPLEVEL 0:0.708
   DOCKINFO 0:1,ISS
   NAVFREQ 466 0

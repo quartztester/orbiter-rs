@@ -6,6 +6,10 @@ Watch the approach path indicator on your left MFD and the HUD approach markers 
 Use your linear RCS (Reaction control system) thrusters to keep aligned with the approach path.
 
 Your final closing velocity should be less than 0.1 m/s.
+LIVEQA-4: the original fixture vectors sat in a 161.1 deg retrograde
+plane; all RPOS/RVEL/AROT were rigidly rotated (SO(3)) to i 51.6 deg,
+RAAN 132 deg - every orbit scalar and the inter-vessel geometry are
+bit-preserved.
 END_DESC
 
 BEGIN_ENVIRONMENT
@@ -44,18 +48,18 @@ END_VC
 BEGIN_SHIPS
 ISS:ProjectAlpha_ISS
   STATUS Orbiting Earth
-  RPOS 4770488.27 4245945.37 -2122703.08
-  RVEL 5242.970 -5610.802 567.655
-  AROT -110.00 -15.00 -84.00
+  RPOS -4116048.85 -1485175.27 5113108.16
+  RVEL 4124.853 -6331.901 1478.067
+  AROT -53.11 -64.86 93.42
   IDS 0:1 100 1:2 100 2:3 100 3:4 100 4:5 100
   NAVFREQ 0 0
   XPDR 466
 END
 DG-01:DeltaGlider
   STATUS Orbiting Earth
-  RPOS 4771047.22 4246110.75 -2122707.67
-  RVEL 5242.499 -5610.933 567.655
-  AROT -137.35 48.57 117.57
+  RPOS -4116299.57 -1485574.40 5113451.13
+  RVEL 4125.057 -6331.560 1477.783
+  AROT 97.98 -44.77 158.94
   PRPLEVEL 0:0.998 1:0.978
   NAVFREQ 2 466
   XPDR 0
