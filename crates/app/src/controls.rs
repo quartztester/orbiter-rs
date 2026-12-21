@@ -191,8 +191,10 @@ pub enum Effect {
 /// Z/V roll to the SAME RCS torque latch as the gamepad, reusing
 /// [`Effect::PadAxis`] verbatim — keyboard becomes just another PadAxis
 /// source, one actuation path, no physics fork. Levels follow the
-/// [`physics::RcsInput`] torque-axis convention (pitch +X, yaw +Y, roll +Z):
-/// W/A/Z press = +1, S/D/V press = -1, release = 0. Zoom (wheel, Q/E) and
+/// [`physics::RcsInput`] torque-axis convention (pitch +X = nose-down,
+/// yaw +Y = nose-left, roll +Z = bank-right — see the LIVEQA-1 note in
+/// `classify`): pitch/roll press -1 for up/left (+1 down/right), yaw keeps
+/// left = +1, release = 0. Zoom (wheel, Q/E) and
 /// mouse remain camera events in BOTH modes — `app.rs::run_command` keeps
 /// only the distance ones live during Pilot (they drive chase distance).
 pub fn classify(ev: &Event, mode: Mode) -> Option<Effect> {
@@ -200,13 +202,19 @@ pub fn classify(ev: &Event, mode: Mode) -> Option<Effect> {
     // release = zero (the app latches levels like the pad axes do).
     let attitude = |k: KeyAction, pressed: bool| -> Option<Effect> {
         use crate::pad_registry::PadAxis as A;
+        // LIVEQA-1: the level IS the signed body torque (`physics::rcs_torque`
+        // applies it verbatim) and the body frame is (left, up, forward), so
+        // by the right-hand rule +X pitches the nose DOWN and +Z banks RIGHT.
+        // Nose-up / bank-left are therefore the NEGATIVE levels; the old
+        // +1-for-Up/+1-for-RollLeft table pitched straight into the runway.
+        // Yaw +Y = nose-left is already correct and unchanged.
         let (axis, sign) = match k {
-            KeyAction::PitchUp => (A::Pitch, 1.0),
-            KeyAction::PitchDown => (A::Pitch, -1.0),
+            KeyAction::PitchUp => (A::Pitch, -1.0),
+            KeyAction::PitchDown => (A::Pitch, 1.0),
             KeyAction::YawLeft => (A::Yaw, 1.0),
             KeyAction::YawRight => (A::Yaw, -1.0),
-            KeyAction::RollLeft => (A::Roll, 1.0),
-            KeyAction::RollRight => (A::Roll, -1.0),
+            KeyAction::RollLeft => (A::Roll, -1.0),
+            KeyAction::RollRight => (A::Roll, 1.0),
             _ => return None,
         };
         Some(Effect::PadAxis {

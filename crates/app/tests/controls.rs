@@ -423,18 +423,20 @@ fn pilot_wasd_produces_attitude_torque_routed_to_rcs_bits() {
         controls::classify(&Event::KeyRelease(a), Mode::Pilot).expect("pilot release")
     };
     use Effect::PadAxis as PA;
+    // LIVEQA-1 signs: levels are signed body torques, so nose-up/bank-left
+    // press at -1 (see the note in `controls::classify`).
     assert_eq!(
         press(KeyCode::KeyW),
         PA {
             axis: PadAxis::Pitch,
-            level: 1.0
+            level: -1.0
         }
     );
     assert_eq!(
         press(KeyCode::ArrowDown),
         PA {
             axis: PadAxis::Pitch,
-            level: -1.0
+            level: 1.0
         }
     );
     assert_eq!(
@@ -455,14 +457,14 @@ fn pilot_wasd_produces_attitude_torque_routed_to_rcs_bits() {
         press(KeyCode::KeyZ),
         PA {
             axis: PadAxis::Roll,
-            level: 1.0
+            level: -1.0
         }
     );
     assert_eq!(
         press(KeyCode::KeyV),
         PA {
             axis: PadAxis::Roll,
-            level: -1.0
+            level: 1.0
         }
     );
     assert_eq!(
@@ -491,8 +493,8 @@ fn pilot_wasd_produces_attitude_torque_routed_to_rcs_bits() {
     let bits = physics::RcsInput::from_levels(obcore::Vec3::new(latch[1], latch[2], latch[0]));
     assert_eq!(
         bits,
-        physics::RcsInput(physics::RcsInput::FORWARD),
-        "W press = pitch +X bit"
+        physics::RcsInput(physics::RcsInput::BACK),
+        "W press = pitch -X bit (nose-up, LIVEQA-1)"
     );
     // release zeroes the latch bit again
     let cmd = c.apply(controls::classify(

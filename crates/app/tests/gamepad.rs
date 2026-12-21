@@ -91,14 +91,15 @@ fn raw_axis_maps_to_thruster_command_with_expected_level() {
             level: -1.0
         }
     );
-    // Now classified: left stick Y full up (raw -1, inverted) = pitch +1.
+    // Now classified: left stick Y full up (raw -1, NOT inverted since
+    // LIVEQA-1: -X torque is nose-up) = pitch -1.
     let ev = reg.axis(&9, 1, -1.0, &tuning(0.12, 1.0)).unwrap();
     let cmd = Controls::default().apply(controls::classify_look(&ev));
     assert_eq!(
         cmd,
         Command::PadAxis {
             axis: PadAxis::Pitch,
-            level: 1.0
+            level: -1.0
         }
     );
     // classify passes the level through untouched (pure passthrough).

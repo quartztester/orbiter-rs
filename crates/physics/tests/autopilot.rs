@@ -275,8 +275,22 @@ fn parking_brake_pins_landed_vessel() {
     let drift = (held.state.pos - p0).norm();
     assert!(drift < 1.0, "braked vessel slid {drift} m");
     assert!(held.state.pos.norm() >= R - 1e-6, "braked vessel sank");
-    assert_eq!(held.omega, Vec3::ZERO, "braked vessel rotates");
+    // fe88a70 semantics: the brake clamps POSITION; a HELD control input
+    // evolves omega freely (the pilot arrows still fly on the pad), and on
+    // release omega re-baselines to the ground spin (residual rate dies).
+    assert!(
+        held.omega.x > 0.0,
+        "braked vessel with held RCS must still rotate (arrows still fly): {:?}",
+        held.omega
+    );
     assert!((held.state.vel).norm() < BRAKE_MAX_SLIP);
+    held.rcs_input = RcsInput::default();
+    run(&mut held, 1.0, 2.0);
+    assert!(
+        held.omega.length() < 1e-3,
+        "released braked vessel must re-baseline, not keep spinning: {:?}",
+        held.omega
+    );
     // controls actually live: the released case does move/spin
     assert!(
         (free.state.pos - p0).norm() > 10.0,

@@ -34,9 +34,9 @@
 //! `Vecmat.cpp:96-105`), applied to our body→inertial quat — see
 //! [`obcore::Quat::to_euler_arot`]. For landed vessels upstream's AROT are
 //! the euler angles of the *horizon-local* `land_rot`; we store them on the
-//! vessel quat verbatim (self-consistent; upstream only interprets them
-//! when the `arot.x <= 4.0` "extended info" flag passes,
-//! `Vesselstatus.cpp:587-590`).
+//! vessel quat verbatim and read them back unconditionally (LIVEQA-3: no
+//! upstream `arot.x <= 4.0` flag check — our landed saves carry the true
+//! attitude there, see [`landed_quat`]).
 //! shortcut: RCS fuel state is not part of the grammar we emit.
 
 use crate::{bridge, vessel::VesselSim};
@@ -59,12 +59,16 @@ pub fn vessel_is_landed(v: &Vessel) -> bool {
         .unwrap_or(false)
 }
 
-/// Landed vessel body→inertial attitude (T56 rules, Vesselstatus.cpp:180-190,
-/// 587-590): a pad `HEADING` (`surf_hdg`) selects local-vertical + compass
-/// heading; else the legacy AROT branch, honoured only for `arot.x <= 4.0`
-/// (upstream's parked default carries `arot.x = 10`, line 147); else identity.
-/// Shared by scn restore below and `app::seed_sims` so a seeded hull sits on
-/// the pad in the pose the restore path would give it.
+/// Landed vessel body→inertial attitude (T56 rules, Vesselstatus.cpp:180-190):
+/// a pad `HEADING` (`surf_hdg`) selects local-vertical + compass heading;
+/// else the vessel's `AROT` euler triple; else identity (genuinely absent).
+/// LIVEQA-3: upstream's `arot.x <= 4.0` "extended info" gate
+/// (`Vesselstatus.cpp:587-590`, parked default `arot.x = 10`) is NOT applied
+/// — our own landed saves write the true attitude as AROT (a pad at heading
+/// 090 has euler x = 90°) and carry no HEADING, so the gate resurrected every
+/// F9-landed reload at identity. Shared by scn restore below and
+/// `app::seed_sims` so a seeded hull sits on the pad in the pose the
+/// restore path would give it.
 pub fn landed_quat(eph: &ephem::Ephemeris, body: &str, v: &Vessel, mjd: &Mjd) -> Quat {
     let (lat, lon, _) = bridge::landed_surface_params(v);
     match bridge::landed_heading_deg(v)
@@ -72,7 +76,7 @@ pub fn landed_quat(eph: &ephem::Ephemeris, body: &str, v: &Vessel, mjd: &Mjd) ->
     {
         Some(rot) => crate::vessel::quat_from_rot(rot),
         None => match v.arot {
-            Some(d) if d[0] <= 4.0 => obcore::Quat::from_euler_arot(obcore::Vec3::new(
+            Some(d) => obcore::Quat::from_euler_arot(obcore::Vec3::new(
                 d[0].to_radians(),
                 d[1].to_radians(),
                 d[2].to_radians(),

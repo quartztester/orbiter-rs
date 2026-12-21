@@ -58,7 +58,7 @@
 //! Vessels with none of the above are skipped.
 
 use ephem::{ground, Ephemeris};
-use obcore::{BodyState, Mat3, Mjd, Vec3};
+use obcore::{BodyState, Mat3, Mjd, Quat, Vec3};
 use planetary::PlanetarySystem;
 use scn::{Scenario, Vessel};
 
@@ -429,7 +429,20 @@ fn vessel_state(v: &Vessel, eph: &Ephemeris, mjd: &Mjd) -> Option<(String, BodyS
     let status = v.status.as_ref()?;
     if let Some(bs) = status.base_state {
         if let (Some(pos), Some(vel)) = (bs.pos, bs.vel) {
-            return Some((v.name.clone(), BodyState::new(pos, vel)));
+            let mut st = BodyState::new(pos, vel);
+            // LIVEQA-3: the `AROT` attitude beside a BASE_STATE block is
+            // part of the vessel state — dropping it resurrected every F9
+            // reload at identity attitude. Same convention as
+            // `persist::from_scn_text` / `renderer::vessel_attitude`;
+            // absent AROT = `None` (point mass, behaviour unchanged).
+            st.quat = v.arot.map(|d| {
+                Quat::from_euler_arot(Vec3::new(
+                    d[0].to_radians(),
+                    d[1].to_radians(),
+                    d[2].to_radians(),
+                ))
+            });
+            return Some((v.name.clone(), st));
         }
     }
     let mut words = status.text.as_deref()?.split_whitespace();

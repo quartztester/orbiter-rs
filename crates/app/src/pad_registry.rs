@@ -68,12 +68,14 @@ pub enum PadButtonAction {
 
 /// Default-axis table: XInput-style axis order (0 = left stick X .. 5 =
 /// right trigger). Joystick axes arrive normalised -1..1 (triggers on X11
-/// as one or two axes); stick Y is inverted (physical up = negative) by
-/// the returned flag so "stick up = nose up".
+/// as one or two axes); the returned flag negates the raw value. Pitch is
+/// NOT inverted: stick-up raw is already negative, and -X torque is nose-up
+/// in the (left, up, forward) body frame (LIVEQA-1 note in
+/// [`crate::controls::classify`]), so "stick up = nose up" holds bare.
 pub fn axis_role(axis: u32) -> Option<(PadAxis, bool)> {
     match axis {
         0 => Some((PadAxis::Roll, false)),
-        1 => Some((PadAxis::Pitch, true)),
+        1 => Some((PadAxis::Pitch, false)),
         2 => Some((PadAxis::Yaw, false)),
         3 => Some((PadAxis::Throttle, true)),
         4 => Some((PadAxis::Throttle, false)), // LT (0..1 pressed)
