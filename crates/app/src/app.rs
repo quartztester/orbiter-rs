@@ -1231,6 +1231,30 @@ fn probe_line(scene: &Scene, frame: u64, tag: &str) {
     }
 }
 
+/// HUD velocity readout pair (LIVEQA-5): `(shown km/s, inertial secondary)`.
+/// While the sim's surface altitude (the SAME metric as the probe line's
+/// `alt=`: `distance − primary radius`) is under a few metres, the shown
+/// value is surface-relative — co-rotation `ω ẑ × pos` subtracted, the pad
+/// convention `VesselSim::advect_surface` seeds — and the inertial speed is
+/// returned as the secondary (`Some`) so it stays visible. In orbit: inertial
+/// shown, no secondary (`None`).
+/// shortcut: altitude-only landed regime; the 10 m threshold covers gear/pad
+/// offsets of the clamped touchdown path. Upgrade to a proper sim contact
+/// flag if surface flight ever adds one.
+pub fn hud_speed_km_s(s: &physics::VesselSim) -> (f64, Option<f64>) {
+    let ins = s.state.speed() / 1.0e3;
+    if s.state.distance() - s.primary.radius > 10.0 {
+        return (ins, None);
+    }
+    let w = if s.primary.rot_period != 0.0 {
+        std::f64::consts::TAU / s.primary.rot_period
+    } else {
+        0.0
+    };
+    let ground = obcore::Vec3::new(-w * s.state.pos.y, w * s.state.pos.x, 0.0);
+    ((s.state.vel - ground).length() / 1.0e3, Some(ins))
+}
+
 /// Startup camera for `target`: the `render --cam earth` 800 km limb framing
 /// when the base body has an ephemeris, else `OrbitCamera` defaults. Shared
 /// by the windowed path and [`shot`] so both draw the same opening frame.
@@ -2986,6 +3010,15 @@ impl App {
         // The startup key hint is one-time: the first key press dismisses it.
         if matches!(ev, CEvent::Key(_)) {
             scene.hud.hint = false;
+            // LIVEQA-7: the first-run "Press Esc for the Menu" hint too —
+            // any control input means the player is playing, not reading
+            // chrome (previously only opening the Esc overlay retired it).
+            if config.first_run_help {
+                config.first_run_help = false;
+                if let Err(e) = config.save() {
+                    eprintln!("warning: settings: {e}");
+                }
+            }
         }
         // Machine-readable playtest probe (tests/playtest.rs): every routed
         // event reports the focus vessel's attitude + throttle after routing.
@@ -3352,7 +3385,12 @@ impl App {
                 .and_then(|n| scene.sims.iter().find(|(s, _)| s == n))
                 .map(|(_, s)| s);
             scene.hud.alt_km = sim.map(|s| (s.state.distance() - s.primary.radius) / 1.0e3);
-            scene.hud.speed_km_s = sim.map(|s| s.state.speed() / 1.0e3);
+            // LIVEQA-5: surface-relative vel + inertial secondary while the
+            // focus sim sits at surface altitude (see `hud_speed_km_s`).
+            let hud_vel = sim.map(hud_speed_km_s);
+            let landed_hud = hud_vel.as_ref().is_some_and(|(_, i)| i.is_some());
+            scene.hud.speed_km_s = hud_vel.as_ref().map(|(v, _)| *v);
+            scene.hud.ins_km_s = hud_vel.and_then(|(_, i)| i);
             // Live flight readout (issue: 'T does nothing' was invisible —
             // the T20 throttle-% line existed but nothing ever filled it).
             scene.hud.flight = sim.map(|s| hud::FlightReadout {
@@ -3381,14 +3419,21 @@ impl App {
             // T25 orbit readout: mu/radius come off the sim's Primary (the
             // bridge seeded it from the planetary registry — no extra sol()
             // lookup needed). Unbound/radial states keep the last None.
-            scene.hud.orbit = sim.and_then(|s| {
-                physics::orbital::kepler_elements(
-                    s.state.pos,
-                    s.state.vel,
-                    s.primary.mu,
-                    s.primary.radius,
-                )
-            });
+            // LIVEQA-5: a landed craft's elements are junk telemetry (an
+            // ellipse burying periapsis inside the planet) — suppressed
+            // while landed, like Orbiter does.
+            scene.hud.orbit = if landed_hud {
+                None
+            } else {
+                sim.and_then(|s| {
+                    physics::orbital::kepler_elements(
+                        s.state.pos,
+                        s.state.vel,
+                        s.primary.mu,
+                        s.primary.radius,
+                    )
+                })
+            };
             // LIVE sim state is the single source for the drawn hulls AND
             // the camera (they must move together — the frozen-pad bug was
             // exactly this split: HUD telemetry read the sim while
@@ -3678,10 +3723,26 @@ impl App {
                 // setting says so (menu/overlays are independent of it).
                 if ui_state.in_sim() && config.show_hud {
                     egui::Panel::top("orbiter-hud").show(root, |ui| {
-                        ui.horizontal(|ui| {
+                        // LIVEQA-6: wrapped flow, not a single horizontal
+                        // row — the row exceeded any window width and the
+                        // trailing cells (mjd … KEY_HELP) clipped off the
+                        // right edge. Wrapped rows keep every cell inside.
+                        ui.horizontal_wrapped(|ui| {
                             for line in &lines {
                                 ui.label(line);
                                 ui.separator();
+                            }
+                            // Regression guard for LIVEQA-6 (pinned by
+                            // tests/hud_readout.rs): a wrapped row can never
+                            // place content past the panel edge; if someone
+                            // reverts to the plain horizontal row, content
+                            // runs off-screen and this names it.
+                            if ui.cursor().min.x >= ui.max_rect().max.x {
+                                eprintln!(
+                                    "hudbar-overflow: content x {:.0} >= panel x {:.0}",
+                                    ui.cursor().min.x,
+                                    ui.max_rect().max.x
+                                );
                             }
                         });
                     });

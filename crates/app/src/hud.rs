@@ -53,8 +53,14 @@ pub struct Hud {
     pub focused: Option<String>,
     /// Focus altitude above its primary's surface [km] (None = no vessel).
     pub alt_km: Option<f64>,
-    /// Focus speed relative to its primary [km/s].
+    /// Focus speed relative to its primary [km/s]; surface-relative while
+    /// the focus sim is at surface altitude (LIVEQA-5, see
+    /// `app::hud_speed_km_s`).
     pub speed_km_s: Option<f64>,
+    /// Secondary inertial speed [km/s], painted next to `speed_km_s` only
+    /// while that one is surface-relative (LIVEQA-5). None = orbital
+    /// regime / no vessel (line 2 renders exactly as before).
+    pub ins_km_s: Option<f64>,
     /// Time-warp factor (sim s per real s), 1..1000.
     pub warp: f64,
     /// Focus-vessel flight telemetry from `VesselSim` (T20; None = no sim).
@@ -123,6 +129,7 @@ impl Hud {
             focused,
             alt_km: None,
             speed_km_s: None,
+            ins_km_s: None,
             warp: 1.0,
             flight: None,
             hint: false,
@@ -159,9 +166,13 @@ impl Hud {
                 s.vessels.join(", ")
             ),
             format!(
-                "alt {} km | vel {} km/s | warp {:.0}x",
+                "alt {} km | vel {} km/s{} | warp {:.0}x",
                 self.alt_km.map_or("-".into(), |v| format!("{v:.1}")),
                 self.speed_km_s.map_or("-".into(), |v| format!("{v:.3}")),
+                // LIVEQA-5: inertial speed as secondary while the primary
+                // readout is surface-relative (empty string elsewhere).
+                self.ins_km_s
+                    .map_or(String::new(), |v| format!(" (ins {v:.3})")),
                 self.warp
             ),
         ];
