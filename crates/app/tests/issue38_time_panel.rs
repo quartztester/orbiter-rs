@@ -289,6 +289,7 @@ fn measured_step_addon_sims_pause_and_reverse_frames() {
         Some("Ship"),
         0.0,
         0.0,
+        59000.0,
     );
     assert_eq!(sims[0].1.state.pos, p0);
     assert_eq!(sims[0].1.t, 0.0);
@@ -301,6 +302,7 @@ fn measured_step_addon_sims_pause_and_reverse_frames() {
         Some("Ship"),
         0.0,
         -250.0,
+        59000.0,
     );
     assert_eq!(sims[0].1.t, -250.0);
     let rev = (sims[0].1.state.pos - p0).norm();
@@ -318,6 +320,7 @@ fn measured_step_addon_sims_pause_and_reverse_frames() {
         Some("Ship"),
         0.0,
         250.0,
+        59000.0,
     );
     let back = (sims[0].1.state.pos - p0).norm();
     assert!(back < 1.0e-3, "reverse/forward frames cancel: {back} m");

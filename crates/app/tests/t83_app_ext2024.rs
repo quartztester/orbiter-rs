@@ -125,6 +125,7 @@ fn t83_game_scan_finds_ext2024_mfd_and_survives_ticks() {
             None,
             0.0,
             0.1,
+            59000.0,
         );
     }
     // Bundle still resident + drivable after the ticks.

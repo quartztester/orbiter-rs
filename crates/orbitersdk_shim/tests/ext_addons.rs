@@ -159,7 +159,7 @@ fn ext_addons_build_load_spawn_and_integrate() {
             let mut sim = physics::VesselSim::orbital(cfg, primary, st);
             let p0 = sim.state.pos;
             for i in 0..50 {
-                reg.pre_step(&v, sim.t, 0.1, 0);
+                reg.pre_step(&v, sim.t, 0.1, 0, 59000.0);
                 sim.step(0.1);
                 assert!(!sim.state.pos.x.is_nan(), "{class} state NaN at {i}");
             }

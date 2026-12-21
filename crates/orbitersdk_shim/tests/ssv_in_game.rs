@@ -307,7 +307,7 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
     // runs SSV's UpdateMassAndCoG -> SetEmptyMass(pMission->GetOrbiterMass()
     // + subsystems + payload), so caps carry real mass right after.
     for i in 0..50 {
-        reg.pre_step(&v, i as f64 * 0.1, 0.1, 0);
+        reg.pre_step(&v, i as f64 * 0.1, 0.1, 0, 59000.0);
         reg.post_step(&v, i as f64 * 0.1, 0.1);
     }
     let caps = reg.caps(&v);
@@ -337,7 +337,7 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
         let mut sim = physics::VesselSim::orbital(cfg, primary, st);
         let p0 = sim.state.pos;
         for i in 0..50 {
-            reg.pre_step(&v, sim.t, 0.1, 0);
+            reg.pre_step(&v, sim.t, 0.1, 0, 59000.0);
             reg.post_step(&v, sim.t, 0.1);
             sim.step(0.1);
             assert!(!sim.state.pos.x.is_nan(), "Atlantis state NaN at {i}");

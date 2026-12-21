@@ -262,6 +262,14 @@ impl Renderer {
         .create_view(&wgpu::TextureViewDescriptor::default());
         s.width = width;
         s.height = height;
+        // Issue: `write_frame_uniform` builds the projection from the
+        // Renderer-level extent (and bodies.rs tessellation / UI scaling
+        // read `extent()`), but this function used to update only the
+        // SurfaceState copy — after any window resize or Settings
+        // resolution change the aspect ratio stayed stale and planets
+        // stretched. Keep both copies in lockstep.
+        self.width = width;
+        self.height = height;
     }
 
     /// Acquire the next swapchain image. `Ok(None)` = skip this frame

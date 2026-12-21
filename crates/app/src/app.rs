@@ -1139,12 +1139,13 @@ fn probe_line(scene: &Scene, frame: u64, tag: &str) {
     // the playtest.rs parser (which consumes the three bare quat numbers)
     // ignores them.
     let extra = format!(
-        " mjd={:.9} warp={:.1} yaw={:.6} pit={:.6} dist={:.1} fi={} panel={}",
+        " mjd={:.9} warp={:.1} yaw={:.6} pit={:.6} dist={:.1} chase={:.1} fi={} panel={}",
         scene.mjd.0,
         scene.controls.warp,
         scene.camera.yaw,
         scene.camera.pitch,
         scene.camera.distance,
+        scene.chase_dist,
         scene.focus_idx.map_or(-1, |i| i as i64),
         scene.time_panel_open as u8,
     );
@@ -1291,7 +1292,10 @@ pub fn save_scenario(
     // physics::persist::to_scn_text (null-focus save guard lives there).
     let text = physics::persist::to_scn_text(&list, mjd, focus);
     let ts = unix_seconds();
-    for n in 0u32.. {
+    // F5 (arch audit): an unbounded probe loop + unreachable!() meant an
+    // unwritable save dir (Settings typo, read-only FS) hung the whole
+    // game at 100% CPU on F9 instead of reporting the failure.
+    for n in 0u32..64 {
         let fname = if n == 0 {
             format!("{stem}_saved_{ts}.scn")
         } else {
@@ -1311,7 +1315,7 @@ pub fn save_scenario(
             return Ok(path);
         }
     }
-    unreachable!()
+    Err(format!("{}: cannot create save file", dir.display()))
 }
 
 /// T80 (issue #24): bridge-seed one flight sim per simulatable vessel —
@@ -1641,13 +1645,20 @@ pub fn step_addon_sims(
     focus_name: Option<&str>,
     throttle: f64,
     dt_sim: f64,
+    mjd: f64,
 ) {
     // Issue #38 measurement: the old `(dt_sim / 10.0).ceil().max(1.0)`
     // degenerated for NEGATIVE dt_sim (reverse time): ceil of a negative
     // ratio is <= 0, max pinned it at 1, so a reverse warp 1000x frame
     // integrated one single -250 s RK4 step. abs() restores the 10 s
     // substep cap for reverse flow; positive frames are byte-identical.
-    let n_sub = (dt_sim.abs() / 10.0).ceil().max(1.0) as usize;
+    let mut n_sub = (dt_sim.abs() / 10.0).ceil().max(1.0) as usize;
+    // Paused frame (dt_sim == 0): do NOT pump clbkPreStep/step at all —
+    // mods that tick internal state per call (not per dt) drifted while
+    // paused, and the RK4 gravity evals were wasted CPU.
+    if dt_sim == 0.0 {
+        n_sub = 0;
+    }
     let dt = dt_sim / n_sub as f64;
     if let Some(i) = focus_name.and_then(|n| sims.iter().position(|(s, _)| s == n)) {
         let nominal = addon_nominal
@@ -1664,7 +1675,22 @@ pub fn step_addon_sims(
             .map(|(_, v)| &*v);
         for _ in 0..n_sub {
             if let Some(v) = av {
-                addons.pre_step(v, sim.t, dt, 0);
+                let cmd = addons.pre_step(v, sim.t, dt, 0, mjd);
+                // F2 (arch audit): the shim's documented contract is that
+                // pre_step RETURNS the addon-commanded throttle; it was
+                // discarded, so oapiSetThrottle from any DLL had zero
+                // effect. 0 = no command (DLL never called SetThrottle, or
+                // cleared) and must not clobber keyboard throttle — only a
+                // positive command takes over, applied AFTER the pre-loop
+                // keyboard sync so the addon's autopilot wins per contract.
+                if cmd > 0.0 {
+                    let nominal = addon_nominal
+                        .iter()
+                        .find(|(an, _)| an == name)
+                        .map(|(_, t)| *t)
+                        .unwrap_or_else(|| physics::VesselConfig::default().thrust_n);
+                    sync_flight(sim, cmd.clamp(0.0, 1.0), nominal);
+                }
             }
             sim.step(dt);
             if let Some(v) = av {
@@ -3035,9 +3061,13 @@ impl App {
             // thruster for any nonzero level; the deadzone already zeroed
             // the near-centre band).
             if *pad_throttle != 0.0 {
-                scene.controls.throttle = (*pad_throttle * controls::PAD_THROTTLE_RATE * dt
-                    + scene.controls.throttle)
-                    .clamp(0.0, 1.0);
+                // dt.min(0.25) like every other per-frame consumer: after a
+                // hitch/OS-sleep a full-deflection axis used to slam the
+                // throttle to 1.0 in one frame.
+                scene.controls.throttle =
+                    (*pad_throttle * controls::PAD_THROTTLE_RATE * dt.min(0.25)
+                        + scene.controls.throttle)
+                        .clamp(0.0, 1.0);
             }
             // Latch -> RCS bits every frame (pad sticks AND Pilot keyboard,
             // both via `pad_rcs`). Unconditional: releasing a key/stick must
@@ -3067,6 +3097,7 @@ impl App {
                 focus_name.as_deref(),
                 throttle,
                 dt_sim,
+                scene.mjd.0,
             );
             // T57 (issue #13): animated groups tick off sim time ONLY —
             // stepped right where docked children were just re-derived, so
@@ -4002,6 +4033,9 @@ impl App {
 
         // T22: count frames + wall ms/frame; on frame N, write the HUD'd
         // capture, report, exit 0 (`--frames`/`--capture`, Xvfb smoke).
+        if frame_ms.len() > 600 {
+            frame_ms.drain(..frame_ms.len() - 600);
+        }
         frame_ms.push(dt * 1.0e3);
         *frame_no += 1;
         if args.frames.is_some_and(|n| *frame_no >= n as u64) {

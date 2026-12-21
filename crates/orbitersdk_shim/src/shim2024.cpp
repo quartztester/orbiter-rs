@@ -396,7 +396,10 @@ struct ShimBody {
     double gm, mass, size, period;
 };
 static ShimBody g_bodies[] = {
-    {"Earth", {0.0, 0.0, 0.0}, 3.986004418e14, 5.9722e24, 6.371e6, 86164.0},
+    // Earth params MUST match planetary::sol() (radius 6.37101e6,
+    // rot 86164.10132) — addons read these via clbkGetPlanetParams and
+    // flew on a 10 m-smaller, 0.1 s-faster Earth than the sim/draw used.
+    {"Earth", {0.0, 0.0, 0.0}, 3.986004418e14, 5.9722e24, 6.37101e6, 86164.10132},
     {"Moon", {3.844e8, 0.0, 0.0}, 4.9048695e12, 7.346e22, 1.7374e6, 2.3606e6},
     {"Sun", {1.496e11, 0.0, 0.0}, 1.32712440018e20, 1.9885e30, 6.957e8, 3.1558e7},
 };

@@ -133,7 +133,7 @@ fn t79_ssv_atlantis_draws_real_meshes() {
     let _ = reg.take_log();
     let v = reg.spawn("Atlantis", 52000.0).expect("Atlantis spawn");
     for i in 0..50 {
-        reg.pre_step(&v, i as f64 * 0.1, 0.1, 0);
+        reg.pre_step(&v, i as f64 * 0.1, 0.1, 0, 59000.0);
         reg.post_step(&v, i as f64 * 0.1, 0.1);
     }
     std::env::remove_var("ORBITER_VESSEL_CFG");

@@ -146,6 +146,7 @@ fn dg_slide_moves_drawn_hull_and_mass_threads() {
             Some("DG1"),
             1.0,
             1.0,
+            59000.0,
         );
     }
     let sim = &sims.iter().find(|(n, _)| n == "DG1").unwrap().1;
@@ -265,6 +266,7 @@ fn dg_slide_moves_drawn_hull_and_mass_threads() {
             Some("DG1"),
             1.0,
             1.0,
+            59000.0,
         );
         if k % 20 == 0 {
             let s = &sims.iter().find(|(n, _)| n == "DG1").unwrap().1;
@@ -306,6 +308,7 @@ fn dg_slide_moves_drawn_hull_and_mass_threads() {
             Some("DG1"),
             1.0,
             1.0,
+            59000.0,
         );
     }
     let s = &sims.iter().find(|(n, _)| n == "DG1").unwrap().1;

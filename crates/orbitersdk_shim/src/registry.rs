@@ -558,9 +558,20 @@ impl AddonRegistry {
 
     /// One host step for the vessel: publish the host clock/navmode, run
     /// `clbkPreStep`, return the throttle the addon commanded.
-    pub fn pre_step(&self, v: &AddonVessel, sim_time: f64, dt: f64, navmode: i32) -> f64 {
+    /// `sim_mjd` is the GLOBAL sim calendar (app `scene.mjd`): `sim_time`
+    /// is per-vessel seconds since bridge-seed, so the shim's own clock
+    /// froze at spawn and every DLL `sim_mjd()` read saw the load date.
+    pub fn pre_step(
+        &self,
+        v: &AddonVessel,
+        sim_time: f64,
+        dt: f64,
+        navmode: i32,
+        sim_mjd: f64,
+    ) -> f64 {
         loader::with_host(|h| {
             h.sim_time = sim_time;
+            h.sim_mjd = sim_mjd;
             h.navmode = navmode;
         });
         (self.libs[v.lib_idx].1.pre_step)(v.obj, sim_time, dt);

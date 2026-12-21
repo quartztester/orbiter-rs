@@ -40,10 +40,21 @@ fn run_windowed(args: &[&str]) -> Option<Run> {
         .current_dir(repo_root());
     let out = cmd.output().expect("spawn xvfb-run + orbiter-app");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if out.status.code() == Some(2) && stdout.is_empty() {
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    // Exit 2 with empty stdout is ALSO the app's arg/script-parse error code
+    // (main.rs) — skipping on it alone let binding-table regressions print
+    // SKIP and pass. Only skip when the harness itself says there is no X.
+    if out.status.code() == Some(2)
+        && stdout.is_empty()
+        && (stderr.contains("xvfb-run") || stderr.contains("Xvfb"))
+    {
         eprintln!("SKIP: no display available for xvfb smoke");
         return None;
     }
+    assert!(
+        out.status.code() != Some(2) || stderr.is_empty() || !stdout.is_empty(),
+        "app exited 2 (arg/script parse failure):\n{stderr}"
+    );
     Some(Run {
         stdout,
         code: out.status.code().unwrap_or(-1),

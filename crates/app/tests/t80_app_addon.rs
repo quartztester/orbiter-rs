@@ -169,6 +169,7 @@ fn t80_app_spawns_and_steps_ssv_atlantis() {
             Some("Atlantis"),
             0.0,
             0.1,
+            59000.0,
         );
         assert!(!sims[0].1.state.pos.x.is_nan(), "Atlantis state NaN");
     }
@@ -251,6 +252,7 @@ fn t80_native_step_bitwise_identical_to_inline_sequence() {
             Some(&focus),
             throttle,
             dt_sim,
+            59000.0,
         );
         // --- pre-T80 inline sequence, verbatim (app.rs @ 8b24e4d) ---
         let nominal_ref = physics::VesselConfig::default().thrust_n;
