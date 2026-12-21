@@ -1152,10 +1152,16 @@ fn probe_line(scene: &Scene, frame: u64, tag: &str) {
         Some((_, s)) => {
             let q = s.att();
             println!(
-                "probe frame={frame} {tag} mode={mode} thr={thr:.4} q={:.6} {:.6} {:.6} {:.6} v={:.3} thrN={:.1}{extra}",
+                "probe frame={frame} {tag} mode={mode} thr={thr:.4} q={:.10} {:.10} {:.10} {:.10} v={:.3} thrN={:.1} posx={:.1} posy={:.1} posz={:.1} alt={:.2}{extra}",
                 q.s, q.v.x, q.v.y, q.v.z,
                 s.state.vel.length(),
                 s.config.thrust_n,
+                s.state.pos.x,
+                s.state.pos.y,
+                s.state.pos.z,
+                // surface altitude above the primary sphere — the frozen-
+                // vessel guards in tests/playtest.rs key on pos*/alt.
+                s.state.distance() - s.primary.radius,
             );
         }
         None => println!("probe frame={frame} {tag} mode={mode} thr={thr:.4} q=none{extra}"),
@@ -1216,9 +1222,18 @@ fn sync_flight(sim: &mut physics::VesselSim, throttle: f64, nominal_thrust: f64)
     if throttle <= 0.0 {
         sim.burn = None;
     } else if sim.burn.is_none() {
+        // On the surface the main engine thrusts along the LIVE hull axis
+        // (`BurnDir::Body`): a `Prograde` snap would pin the thrust to the
+        // horizontal, so `thrust_exceeds_weight` (the clamp-release gate,
+        // thrust_along_normal > g) could never open and the pad could never
+        // be left — pitch-up with the Up arrow now nets the thrust vector
+        // against the ground normal, takeoff at T·sin(pitch)/m > g like any
+        // wingless rocket plane (T/W 1.196 for the DG: clears at ~57°).
+        let grounded = sim.state.pos.norm() <= sim.primary.radius * (1.0 + 1e-6);
         let dir = match sim.attitude {
             Some(physics::AttitudeMode::Retrograde) => physics::BurnDir::Retrograde,
             Some(physics::AttitudeMode::Radial) => physics::BurnDir::Radial,
+            _ if grounded => physics::BurnDir::Body,
             _ => physics::BurnDir::Prograde,
         };
         sim.burn = Some((sim.t, f64::INFINITY, dir));
@@ -1326,6 +1341,14 @@ pub fn seed_sims(
             // T61 (issue #15): scenario-declared touchdown gear (empty
             // unless the vessel records TOUCHDOWN lines = clamp path).
             sim.touchdown_points = physics::bridge::touchdown_points(v);
+            // Pad pose at seed time: `HEADING` → local-vertical + heading,
+            // exactly the pose the scn restore path (persist) gives a landed
+            // hull. Without it the sim starts on identity attitude: a Body-
+            // direction burn from the pad thrusts along inertial +Z and the
+            // live-driven hull pitches oddly off local vertical.
+            if physics::persist::vessel_is_landed(v) {
+                sim.state.quat = Some(physics::persist::landed_quat(eph, &body.name, v, mjd));
+            }
             Some((vname, sim))
         })
         .collect()
@@ -1361,7 +1384,9 @@ fn class_engine_table(class: &str) -> Option<(f64, f64, f64, f64)> {
 /// table; one loud WARN per class that ends on `VesselConfig::default()`.
 /// Addon-backed vessels are skipped — `step_addon_sims` adopts their real
 /// caps from the DLL every frame and must keep that precedence.
-fn apply_engine_specs(
+/// `pub` (test-only consumer): the mass-threading regression test drives
+/// this exact app function without a scenario boot.
+pub fn apply_engine_specs(
     sims: &mut [(String, physics::VesselSim)],
     scenario: &scn::Scenario,
     models: &renderer::VesselModels,
@@ -3126,16 +3151,31 @@ impl App {
                     s.primary.radius,
                 )
             });
-            // Camera target from the SAME state source `scenario_items`
-            // draws from (bridge re-derivation per frame). Do NOT feed the
-            // live sim state here: `scenario_items` ignores `VesselSim`
-            // states, so a live-fed camera aims kilometres off the drawn
-            // vessel (J2/drag vs unperturbed Kepler divergence).
-            let target_pos = camera::resolve_target_pos(
+            // LIVE sim state is the single source for the drawn hulls AND
+            // the camera (they must move together — the frozen-pad bug was
+            // exactly this split: HUD telemetry read the sim while
+            // `resolve_target_pos`/`scenario_items` re-derived the bridge
+            // snapshot, so the pad never left frame no matter how far the
+            // sim flew). Every stepped sim drives its vessel; the camera
+            // follows the focus sim through the SAME live path.
+            let live_draw: Vec<(String, obcore::BodyState)> = scene
+                .sims
+                .iter()
+                .map(|(n, s)| (n.clone(), s.state))
+                .collect();
+            let focus_live = live_draw
+                .iter()
+                .find(|(n, _)| focus_name.as_deref() == Some(n.as_str()))
+                .map(|(_, st)| *st);
+            let target_pos = camera::live_target_pos(
                 &scene.eph,
                 &scene.mjd,
                 &scene.scenario,
                 &scene.camera.target,
+                match (&focus_name, &focus_live) {
+                    (Some(n), Some(st)) => Some((n.as_str(), st)),
+                    _ => None,
+                },
             )
             .unwrap_or(obcore::Vec3::ZERO);
             lines = scene.hud.lines();
@@ -3147,7 +3187,7 @@ impl App {
                 scene.controls.warp,
             );
             let view = if scene.controls.mode == controls::Mode::Pilot {
-                pilot_view(scene, dt.min(0.25), target_pos)
+                pilot_view(scene, dt.min(0.25), target_pos, focus_live)
                     .unwrap_or_else(|| scene.camera.render_view(target_pos))
             } else {
                 scene.chase = None;
@@ -3159,7 +3199,7 @@ impl App {
                     view.eye, view.target, view.up, view.scale, dt,
                 );
             }
-            items = renderer::scenario_items(
+            items = renderer::scenario_items_live(
                 &scene.scene,
                 &scene.models,
                 &scene.eph,
@@ -3170,6 +3210,7 @@ impl App {
                 // No locator floor: draw vessels at true size (a distant
                 // ship is sub-pixel until the camera gets closer).
                 None,
+                &live_draw,
             );
             // T42: KSC launch complex — Earth-anchored points, always valid
             // to draw (they ride the planet like landed vessels do).
@@ -4177,10 +4218,12 @@ pub fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Pilot-mode chase view for the focused scenario vessel. Targets and rolls
-/// with the SAME bridge position + `vessel_attitude` rotation
-/// `renderer::scenario_items` draws the mesh with, so the hull is guaranteed
-/// framed from the first frame (the sim's live state does not drive the mesh
-/// yet — matching the sim here would frame empty space mid-flight).
+/// with the SAME live sim state (`live = Some(state)` from the stepped
+/// `VesselSim`) that `renderer::scenario_items_live` draws the hull with, so
+/// camera and hull can never diverge. With no live sim for the target it
+/// falls back to the bridge pose (surface frame for landed hulls, see
+/// `renderer::landed_attitude` — plain `vessel_attitude` lays the hull into
+/// the ground and buries the chase camera).
 /// Exponentially settles toward the desired pose with time constant
 /// `camera::CHASE_TAU`. `None` when the camera targets something other than
 /// a scenario vessel (orbit camera takes over).
@@ -4188,6 +4231,7 @@ fn pilot_view(
     scene: &mut Scene,
     dt: f64,
     target_pos: obcore::Vec3,
+    live: Option<obcore::BodyState>,
 ) -> Option<renderer::RenderView> {
     let name = match &scene.camera.target {
         CameraTarget::Vessel(n) => n.clone(),
@@ -4200,13 +4244,12 @@ fn pilot_view(
     let fb = physics::bridge::focus_body(&scene.scenario);
     let base = physics::bridge::primary_body(v, fb.as_deref());
     let obliq = scene.eph.body(base).map(|b| b.obliquity).unwrap_or(0.0);
-    // Landed hulls ride the sim's surface frame (local vertical + pad
-    // heading); see renderer::landed_attitude — plain vessel_attitude lays
-    // the hull into the ground and buries the chase camera.
-    let surface = if renderer::is_landed(v) {
-        renderer::landed_attitude(&scene.eph, &scene.mjd, v, base)
-    } else {
-        renderer::vessel_attitude(v)
+    let surface = match live.and_then(|ls| ls.quat) {
+        Some(q) => q.to_mat3(),
+        None if renderer::is_landed(v) => {
+            renderer::landed_attitude(&scene.eph, &scene.mjd, v, base)
+        }
+        None => renderer::vessel_attitude(v),
     };
     let rot = obcore::Mat3::rotation_x(obliq) * surface;
     // Deep-space spawn framing: with no surface in chase range the nose-

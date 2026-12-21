@@ -286,7 +286,18 @@ fn look_mode_arrows_move_camera_not_vessel() {
         "Look-mode Up must orbit the camera (dpitch {dpitch})"
     );
     let dq = quat_angle(&a.q, &b.q);
-    assert!(dq < 1e-9, "Look-mode Up must not rotate the vessel ({dq})");
+    assert!(
+        // 1e-4 floor: the probe prints the quat at 10 decimals, so the
+        // norm of a parsed FROZEN quat is 1±~1e-10 and `quat_angle` of two
+        // identical prints bottoms out at ~4e-5 (6-decimal prints bottomed
+        // at ~1e-3 — the old 1e-9 gate only ever passed because the seeded
+        // quat was exactly identity). Real arrow-key RCS motion is >= 1e-2
+        // rad within 120 frames, so the guard keeps its teeth.
+        dq < 1e-4,
+        "Look-mode Up must not rotate the vessel ({dq}): a={:?} b={:?}",
+        a.q,
+        b.q
+    );
 }
 
 /// 3. `]` doubles the warp rate AND the epoch actually advances faster:
@@ -489,7 +500,8 @@ fn ssv_look_mode_arrows_orbit_camera() {
         "Look-mode Up must orbit the camera on SSV (dpitch {dpitch})"
     );
     let dq = quat_angle(&a.q, &b.q);
-    assert!(dq < 1e-9, "Look-mode Up must not rotate Atlantis ({dq})");
+    // 1e-4 = probe-print rounding floor (see look_mode_arrows… note)
+    assert!(dq < 1e-4, "Look-mode Up must not rotate Atlantis ({dq})");
 }
 
 /// 5. State-level chrome on the shipped 2-vessel iss_rendezvous.scn:

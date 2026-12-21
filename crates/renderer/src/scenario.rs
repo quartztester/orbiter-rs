@@ -33,7 +33,7 @@ use crate::bodies::{RenderView, SolarSystemScene};
 use crate::camera::look_at;
 use crate::texture::{load_rgba, texture_name_for, RgbaImage, TextureSet};
 use crate::{DrawItem, GpuMesh, ModelTransform, Renderer};
-use obcore::{Mat3, Mjd, Vec3};
+use obcore::{BodyState, Mat3, Mjd, Vec3};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -1074,6 +1074,37 @@ pub fn scenario_items<'a>(
     height_px: u32,
     vessel_min_px: Option<f64>,
 ) -> Vec<DrawItem<'a>> {
+    scenario_items_live(
+        scene,
+        models,
+        eph,
+        mjd,
+        scenario,
+        view,
+        height_px,
+        vessel_min_px,
+        &[],
+    )
+}
+
+/// [`scenario_items`] with a LIVE-state override: each `(name, state)` in
+/// `live` (the stepped `VesselSim` states) replaces that vessel's
+/// bridge-seeded static state for position AND attitude, so a flying or
+/// sliding hull draws where the physics says it is — the frozen-on-pad
+/// bug (HUD vel climbing while the drawn vessel stayed at the pad). An
+/// empty `live` is byte-identical to [`scenario_items`]. A live state
+/// without a quat falls back to the static attitude (point-mass states).
+pub fn scenario_items_live<'a>(
+    scene: &'a SolarSystemScene,
+    models: &'a VesselModels,
+    eph: &ephem::Ephemeris,
+    mjd: &Mjd,
+    scenario: &scn::Scenario,
+    view: &RenderView,
+    height_px: u32,
+    vessel_min_px: Option<f64>,
+    live: &[(String, BodyState)],
+) -> Vec<DrawItem<'a>> {
     let focus = physics::bridge::focus_body(scenario);
     let focus = focus.as_deref();
     let states = physics::bridge::initial_states_with(scenario, eph, mjd);
@@ -1100,10 +1131,14 @@ pub fn scenario_items<'a>(
             view.far
         );
     }
-    for (name, st) in &states {
+    for (name, st0) in &states {
         let Some(v) = scenario.vessels.iter().find(|x| &x.name == name) else {
             continue;
         };
+        // Live sim state wins over the bridge-seeded static state (both are
+        // primary-centred, so the same `vessel_ecliptic_pos` applies).
+        let live_st = live.iter().find(|(ln, _)| ln == name).map(|(_, s)| *s);
+        let st = live_st.as_ref().unwrap_or(st0);
         let base = physics::bridge::primary_body(v, focus);
         let Some(pos) = vessel_ecliptic_pos(eph, mjd, base, &st.pos) else {
             eprintln!("warning: vessel {name}: base {base} has no ephemeris position — skipped");
@@ -1112,10 +1147,12 @@ pub fn scenario_items<'a>(
         let class = v.class_name.as_deref().unwrap_or("");
         let obliq = eph.body(base).map(|b| b.obliquity).unwrap_or(0.0);
         let rot = Mat3::rotation_x(obliq)
-            * if is_landed(v) {
-                landed_attitude(eph, mjd, v, base)
-            } else {
-                vessel_attitude(v)
+            * match live_st.and_then(|ls| ls.quat) {
+                // live sim attitude (body->primary-centred-inertial, same
+                // frame `landed_attitude`/`vessel_attitude` produce)
+                Some(q) => q.to_mat3(),
+                None if is_landed(v) => landed_attitude(eph, mjd, v, base),
+                None => vessel_attitude(v),
             };
         let ldir = (Vec3::ZERO - pos).normalized(); // REAL sun (heliocentric render frame)
         let light = [ldir.x as f32, ldir.y as f32, ldir.z as f32];

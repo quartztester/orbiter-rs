@@ -40,9 +40,47 @@
 //! shortcut: RCS fuel state is not part of the grammar we emit.
 
 use crate::{bridge, vessel::VesselSim};
-use obcore::{BodyState, Mjd, Vec3};
+use obcore::{BodyState, Mjd, Quat, Vec3};
 use planetary::PlanetarySystem;
 use scn::{Scenario, ScnError, Vessel};
+
+/// `STATUS Landed <body>` vessel (persist restore + app seeding share this
+/// detection so both arms agree on which hulls get the pad attitude).
+pub fn vessel_is_landed(v: &Vessel) -> bool {
+    v.status
+        .as_ref()
+        .and_then(|s| s.text.clone())
+        .map(|t| {
+            t.split_whitespace()
+                .next()
+                .unwrap_or("")
+                .eq_ignore_ascii_case("Landed")
+        })
+        .unwrap_or(false)
+}
+
+/// Landed vessel body→inertial attitude (T56 rules, Vesselstatus.cpp:180-190,
+/// 587-590): a pad `HEADING` (`surf_hdg`) selects local-vertical + compass
+/// heading; else the legacy AROT branch, honoured only for `arot.x <= 4.0`
+/// (upstream's parked default carries `arot.x = 10`, line 147); else identity.
+/// Shared by scn restore below and `app::seed_sims` so a seeded hull sits on
+/// the pad in the pose the restore path would give it.
+pub fn landed_quat(eph: &ephem::Ephemeris, body: &str, v: &Vessel, mjd: &Mjd) -> Quat {
+    let (lat, lon, _) = bridge::landed_surface_params(v);
+    match bridge::landed_heading_deg(v)
+        .and_then(|hd| bridge::landed_surface_rot(eph, body, lat, lon, hd, mjd))
+    {
+        Some(rot) => crate::vessel::quat_from_rot(rot),
+        None => match v.arot {
+            Some(d) if d[0] <= 4.0 => obcore::Quat::from_euler_arot(obcore::Vec3::new(
+                d[0].to_radians(),
+                d[1].to_radians(),
+                d[2].to_radians(),
+            )),
+            _ => Quat::IDENTITY,
+        },
+    }
+}
 
 /// One vessel for [`to_scn_text`]: `(name, frame-body name, sim)`.
 pub type ScnVessel<'a> = (&'a str, &'a str, &'a VesselSim);
@@ -236,17 +274,7 @@ pub fn from_scn_text(
                 .vrot
                 .map(|d| Vec3::new(d[0].to_radians(), d[1].to_radians(), d[2].to_radians()));
             let quat = arot.map(obcore::Quat::from_euler_arot).unwrap_or_default();
-            let landed = v
-                .status
-                .as_ref()
-                .and_then(|s| s.text.clone())
-                .map(|t| {
-                    t.split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .eq_ignore_ascii_case("Landed")
-                })
-                .unwrap_or(false);
+            let landed = vessel_is_landed(v);
             let mut s = if landed {
                 let (lat, lon, alt) = bridge::landed_surface_params(v);
                 let rot0 = eph.rotation_angle(&body_name, &mjd).unwrap_or(0.0);
@@ -263,27 +291,11 @@ pub fn from_scn_text(
                 s.state = BodyState {
                     pos: state.pos,
                     vel: state.vel,
-                    // T56 (issue #14): a pad `HEADING` (upstream
-                    // `surf_hdg`, Vesselstatus.cpp:184-186) sets the
-                    // surface attitude — local vertical + compass heading —
-                    // replacing the inertial AROT that legacy stock files
-                    // carry (upstream too: landed AROT only honoured with
-                    // the extended-info flag, Vesselstatus.cpp:587-590;
-                    // unset legacy files carry arot.x = 10, line 147).
-                    // Our own saves write no HEADING (to_scn_text), so the
-                    // AROT branch below keeps save→load→save a fixed point.
-                    quat: Some(
-                        match bridge::landed_heading_deg(v).and_then(|hd| {
-                            bridge::landed_surface_rot(&eph, &body_name, lat, lon, hd, &mjd)
-                                .map(crate::vessel::quat_from_rot)
-                        }) {
-                            Some(q) => q,
-                            None => match arot {
-                                Some(a) if a.x <= 4.0 => obcore::Quat::from_euler_arot(a),
-                                _ => obcore::Quat::IDENTITY,
-                            },
-                        },
-                    ),
+                    // T56 (issue #14): pad `HEADING` → local vertical +
+                    // compass heading (see `landed_quat`); our own saves
+                    // write no HEADING (to_scn_text), so the AROT branch
+                    // there keeps save→load→save a fixed point.
+                    quat: Some(landed_quat(&eph, &body_name, v, &mjd)),
                 };
                 // T43: our landed PARKING_BRAKE record (see to_scn_text);
                 // absent = landed default (ON, Orbiter #508 semantics —

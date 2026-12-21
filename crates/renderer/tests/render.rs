@@ -37,6 +37,17 @@ fn fixture_sphere() -> Mesh {
 
 /// Renderer or graceful skip (no GPU/driver on this CI leg -> Err, not panic;
 /// see renderer::tests::headless_absent_adapter_is_err_not_panic).
+/// The NVIDIA driver serializes device work on one internal mutex and can
+/// deadlock thread teardown when several tests drive GPUs in parallel
+/// (observed: two test threads + wgpu snapshot writers stuck in
+/// libnvidia-eglcore). Serialize every adapter acquisition in this binary.
+static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Held for the whole test body: `let _g = gpu_lock();`.
+fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+    GPU.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn headless_or_skip(w: u32, h: u32) -> Option<Renderer> {
     match Renderer::headless(w, h) {
         Ok(r) => Some(r),
@@ -50,6 +61,7 @@ fn headless_or_skip(w: u32, h: u32) -> Option<Renderer> {
 /// (a) 64x64 sphere: non-uniform, more lit than dark, center > corner.
 #[test]
 fn sphere_renders_lit_offscreen() {
+    let _g = gpu_lock();
     let Some(mut r) = headless_or_skip(64, 64) else {
         return;
     };
@@ -79,6 +91,7 @@ fn sphere_renders_lit_offscreen() {
 /// (b) two meshes at different x offsets: >=2 distinct horizontal lit regions.
 #[test]
 fn two_meshes_give_two_lit_regions() {
+    let _g = gpu_lock();
     let Some(mut r) = headless_or_skip(64, 64) else {
         return;
     };
@@ -114,6 +127,7 @@ fn two_meshes_give_two_lit_regions() {
 /// (c) perspective coverage: identical mesh 100x farther covers fewer pixels.
 #[test]
 fn farther_mesh_covers_fewer_pixels() {
+    let _g = gpu_lock();
     let Some(mut r) = headless_or_skip(128, 128) else {
         return;
     };
@@ -145,6 +159,7 @@ fn farther_mesh_covers_fewer_pixels() {
 /// (d) PNG snapshot: magic bytes + plausible size.
 #[test]
 fn png_snapshot_written() {
+    let _g = gpu_lock();
     let Some(mut r) = headless_or_skip(32, 32) else {
         return;
     };
@@ -163,6 +178,7 @@ fn png_snapshot_written() {
 /// upload_mesh handles groups without indices by generating sequential ones.
 #[test]
 fn indexless_mesh_gets_generated_indices() {
+    let _g = gpu_lock();
     let Some(r) = headless_or_skip(32, 32) else {
         return;
     };

@@ -107,6 +107,10 @@ struct Row {
     yaw: f64,
     pit: f64,
     q: [f64; 4],
+    /// Primary-centred sim position [m] (frozen-vessel guard input).
+    pos: [f64; 3],
+    /// Surface altitude above the primary sphere [m].
+    alt: f64,
 }
 
 fn field(line: &str, key: &str) -> Option<f64> {
@@ -144,6 +148,12 @@ fn rows(stdout: &str) -> Vec<Row> {
             yaw: field(line, "yaw=").unwrap_or(f64::NAN),
             pit: field(line, "pit=").unwrap_or(f64::NAN),
             q,
+            pos: [
+                field(line, "posx=").unwrap_or(f64::NAN),
+                field(line, "posy=").unwrap_or(f64::NAN),
+                field(line, "posz=").unwrap_or(f64::NAN),
+            ],
+            alt: field(line, "alt=").unwrap_or(f64::NAN),
         });
     }
     out
@@ -209,8 +219,38 @@ fn playtest_dg_full_throttle_launches() {
         dv >= dv_min,
         "dv {dv:.1} m/s must match config math (floor {dv_min:.1} m/s)"
     );
-    // and off the pad: altitude climbed (probe alt via mfd not exposed; the
-    // velocity floor above + clamp physics already imply sustained thrust).
+    // POSITION guard (frozen-vessel class of bug: HUD vel climbed while the
+    // vessel never moved and the pad stayed in frame). The sim clock says
+    // how long the burn ran; a body-axis slide at T/m must cover ~½at² —
+    // with a 5x margin that is still kilometres. A still pad-frame vessel
+    // sits at ~0 m and fails.
+    let dt = dt_s(&a, &b);
+    let dx = {
+        let d = [
+            b.pos[0] - a.pos[0],
+            b.pos[1] - a.pos[1],
+            b.pos[2] - a.pos[2],
+        ];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    let slide_min = 0.2 * 0.5 * (a.thrn / DG_MASS0) * dt * dt;
+    println!(
+        "dg slide: {dx:.0} m over {dt:.1} s sim (floor {slide_min:.0} m), alt b={:.1} m",
+        b.alt
+    );
+    assert!(
+        dx >= slide_min.min(1.0e3),
+        "full throttle must MOVE the vessel: slid {dx:.0} m in {dt:.1} s \
+         (floor {:.0} m) — a frozen vessel is back",
+        slide_min
+    );
+    // level thrust on a sphere: still ON the ground (clamp honest, no
+    // silent altitude cheat to pass the slide check)
+    assert!(
+        b.alt.abs() < 10.0,
+        "grounded slide must keep |alt| < 10 m, got {:.1}",
+        b.alt
+    );
 }
 
 /// (e) PILOT Up-hold applies attitude torque to the VESSEL (not the camera).
