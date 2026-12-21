@@ -378,7 +378,7 @@ fn playtest_fuel_survives_long_burn() {
     let Some(r) = run_windowed(&[
         scn.to_str().unwrap(),
         "--frames",
-        "160",
+        "200",
         "--width",
         "640",
         "--height",
@@ -390,7 +390,7 @@ fn playtest_fuel_survives_long_burn() {
     };
     assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
     let p = rows(&r.stdout);
-    let burn_s = dt_s(&at(&p, 30), &at(&p, 155));
+    let burn_s = dt_s(&at(&p, 30), &at(&p, 195));
     assert!(
         burn_s >= 60.0,
         "burn window must span >= 60 s sim (got {burn_s:.1})"
