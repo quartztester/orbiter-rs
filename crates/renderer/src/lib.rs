@@ -88,6 +88,67 @@ const FAR: f32 = 5000.0;
 const DEFAULT_EYE_Z: f64 = 2.2;
 const COPY_ALIGN: usize = 256; // wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
 
+/// `MeshUniform` in shader.wgsl: model(64) + color(16) + light_dir(16) + lit(16).
+const MESH_UNIFORM_BYTES: u64 = 112;
+
+/// F2 audit counters (AUDIT_RENDERER_FIX.md): GPU objects ever created for
+/// mesh-group uniforms. Before the ring these grew by ~2 per group per frame.
+static MESH_UNIFORM_BUFFERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MESH_BIND_GROUPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Lifetime totals of mesh-uniform GPU object creations:
+/// `(uniform ring buffers, mesh bind groups)`. A steady frame should add 0/0.
+pub fn mesh_uniform_creations() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        MESH_UNIFORM_BUFFERS.load(Relaxed),
+        MESH_BIND_GROUPS.load(Relaxed),
+    )
+}
+
+/// F2: one persistent per-renderer uniform ring buffer + a bind-group cache
+/// keyed by `(day texture id, night texture id)`, replacing the per-group
+/// `create_buffer` + `create_bind_group` pair of the old encode path. Groups
+/// share one bind group per texture pair via dynamic offsets (slot-aligned).
+pub(crate) struct MeshRing {
+    buffer: wgpu::Buffer,
+    slot_bytes: u64,
+    slots: u32,
+    next: u32,
+    binds: std::collections::HashMap<(u64, u64), wgpu::BindGroup>,
+}
+
+impl MeshRing {
+    fn new(device: &wgpu::Device, slots: u32) -> MeshRing {
+        let align = device.limits().min_uniform_buffer_offset_alignment.max(16) as u64;
+        let slot_bytes = MESH_UNIFORM_BYTES.next_multiple_of(align);
+        MESH_UNIFORM_BUFFERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh-uniform-ring"),
+            size: slot_bytes * slots as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        MeshRing {
+            buffer,
+            slot_bytes,
+            slots,
+            next: 0,
+            binds: std::collections::HashMap::new(),
+        }
+    }
+    /// Next slot byte offset for this frame; grows the ring (doubling) when
+    /// full — the cached bind groups bind the OLD buffer, so they are dropped.
+    fn next_slot(&mut self, device: &wgpu::Device) -> u64 {
+        if self.next >= self.slots {
+            *self = MeshRing::new(device, self.slots * 2);
+        }
+        let off = self.next as u64 * self.slot_bytes;
+        self.next += 1;
+        off
+    }
+}
+
 #[derive(Debug)]
 pub enum RendererError {
     NoAdapter(String),
@@ -273,6 +334,10 @@ pub struct Renderer {
     /// Background (starfield dome) pipeline: no depth test, no depth write.
     pub(crate) dome_pipeline: wgpu::RenderPipeline,
     pub(crate) dome_offscreen_pipeline: Option<wgpu::RenderPipeline>,
+    /// F2: per-frame mesh-uniform ring + bind-group cache (lazy, first draw).
+    pub(crate) mesh_ring: std::cell::RefCell<Option<MeshRing>>,
+    /// F1: persistent sky-dome texture (created once, rewritten per key change).
+    pub(crate) sky_gpu: std::cell::RefCell<Option<sky::SkyGpu>>,
 }
 
 impl Renderer {
@@ -349,6 +414,8 @@ impl Renderer {
             far: FAR,
             fov_y: FOV_Y,
             surface: None,
+            mesh_ring: std::cell::RefCell::new(None),
+            sky_gpu: std::cell::RefCell::new(None),
         })
     }
     /// Name/backend of the adapter actually chosen (report from tests).
@@ -633,6 +700,10 @@ impl Renderer {
         blend_pipeline: &wgpu::RenderPipeline,
         dome_pipeline: &wgpu::RenderPipeline,
     ) {
+        // F2: ring slots are a per-encode-pass arena (offsets restart at 0).
+        if let Some(ring) = self.mesh_ring.borrow_mut().as_mut() {
+            ring.next = 0;
+        }
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         // Issue #27: one f64 view basis per frame, folded into every item's
         // model matrix (see `encode_item`) so no absolute render coordinate
@@ -772,32 +843,79 @@ impl Renderer {
                 0.0,
             ]);
             let bytes: Vec<u8> = mu.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let uniform = self.make_buffer("mesh uniform", &bytes, wgpu::BufferUsages::UNIFORM);
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("mesh"),
-                layout: &self.mesh_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&tex.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&night_tex.view),
-                    },
-                ],
-            });
-            pass.set_bind_group(1, &bind, &[]);
+            // F2: one persistent ring uniform buffer + bind groups cached per
+            // (day, night) texture pair, consumed with dynamic offsets — the
+            // old path created a buffer + bind group per group per frame.
+            let (buffer, off, bind) = self.group_uniform(&bytes, tex, night_tex);
+            self.queue.write_buffer(&buffer, off, &bytes);
+            pass.set_bind_group(1, &bind, &[off as wgpu::DynamicOffset]);
             pass.draw_indexed(start..start + len, 0, 0..1);
         }
+    }
+
+    /// Allocate the next ring slot for one group uniform and return the
+    /// (buffer, byte offset, bind group) triple. The bind group binds slot 0
+    /// of the ring only; the dynamic offset picks this group's slot, so one
+    /// bind group serves every group that shares a texture pair, forever
+    /// (keyed by `GpuTexture` id: a re-upload gets a fresh id, never a stale
+    /// bind group).
+    fn group_uniform(
+        &self,
+        bytes: &[u8],
+        tex: &GpuTexture,
+        night: &GpuTexture,
+    ) -> (wgpu::Buffer, u64, wgpu::BindGroup) {
+        debug_assert_eq!(bytes.len() as u64, MESH_UNIFORM_BYTES);
+        let key = (tex.id, night.id);
+        let (buffer, off, slot_bytes, cached) = {
+            let mut slot = self.mesh_ring.borrow_mut();
+            let ring = slot.get_or_insert_with(|| MeshRing::new(&self.device, 64));
+            let off = ring.next_slot(&self.device);
+            (
+                ring.buffer.clone(),
+                off,
+                ring.slot_bytes,
+                ring.binds.get(&key).cloned(),
+            )
+        };
+        if let Some(bind) = cached {
+            return (buffer, off, bind);
+        }
+        MESH_BIND_GROUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mesh"),
+            layout: &self.mesh_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(
+                        buffer
+                            .slice(0..slot_bytes)
+                            .try_into()
+                            .expect("sized ring slice"),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&tex.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&night.view),
+                },
+            ],
+        });
+        self.mesh_ring
+            .borrow_mut()
+            .as_mut()
+            .expect("ring live")
+            .binds
+            .insert(key, bind.clone());
+        (buffer, off, bind)
     }
 
     fn read_back(&self, staging: &wgpu::Buffer) -> Result<Vec<u8>, RendererError> {
@@ -901,7 +1019,17 @@ pub(crate) fn make_core(
     let mesh_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("mesh"),
         entries: &[
-            uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT),
+            // F2: dynamic-offset uniform (per-group slot in the ring buffer).
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -938,6 +1066,9 @@ pub(crate) fn make_core(
         address_mode_w: wgpu::AddressMode::ClampToEdge,
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
+        // Mip-trilinear: textures carry a full CPU mip chain (AUDIT_MIPLOD §1);
+        // on 1-level textures (1x1 fallbacks) LOD clamps to 0, pixels unchanged.
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
         ..Default::default()
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1103,8 +1234,7 @@ pub(crate) fn make_core(
                 depth_or_array_layers: 1,
             },
         );
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        GpuTexture { texture: tex, view }
+        GpuTexture::new(tex)
     };
     let default_texture = solid("white", [255, 255, 255, 255]);
     // T49: black night fallback — invisible even if a flag mistake let a

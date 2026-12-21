@@ -234,6 +234,8 @@ impl Renderer {
                 width: config.width,
                 height: config.height,
             }),
+            mesh_ring: std::cell::RefCell::new(None),
+            sky_gpu: std::cell::RefCell::new(None),
         })
     }
 

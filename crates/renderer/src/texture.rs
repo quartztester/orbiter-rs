@@ -73,12 +73,29 @@ fn dds_raw_bgra(b: &[u8]) -> Option<RgbaImage> {
     RgbaImage::from_raw(w as u32, h as u32, rgba)
 }
 
-/// A texture uploaded to the GPU, ready to bind.
+/// Process-wide counter for bind-group cache keys: every `GpuTexture` gets a
+/// fresh id, so a re-upload never reuses a bind group bound to old pixels.
+static NEXT_TEXTURE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A texture uploaded to the GPU, ready to bind. Handle-like: cloning shares
+/// the same GPU resource (cheap wgpu refcount handles).
+#[derive(Clone)]
 pub struct GpuTexture {
     pub(crate) view: wgpu::TextureView,
     // Kept alive; the view borrows it.
     #[allow(dead_code)]
     pub(crate) texture: wgpu::Texture,
+    /// Bind-group cache key (see `NEXT_TEXTURE_ID`).
+    pub(crate) id: u64,
+}
+
+impl GpuTexture {
+    /// Wrap a freshly created texture: full-chain default view + unique id.
+    pub(crate) fn new(texture: wgpu::Texture) -> GpuTexture {
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let id = NEXT_TEXTURE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        GpuTexture { view, texture, id }
+    }
 }
 
 /// GPU textures resolved from one mesh's texture table, per group.
@@ -129,42 +146,72 @@ pub fn texture_name_for<'a>(mesh: &'a msh::Mesh, group: &msh::MeshGroup) -> Opti
     mesh.textures.get(idx)?.as_deref()
 }
 
-impl Renderer {
-    /// Upload RGBA8 pixels (row-major, tightly packed) as a bindable
-    /// `Rgba8Unorm` texture. No mips; the shared sampler is linear+clamp.
-    pub fn upload_texture(&self, rgba: &[u8], width: u32, height: u32) -> GpuTexture {
-        assert!(
-            rgba.len() >= (width * height * 4) as usize,
-            "upload_texture: need {width}x{height} RGBA ({} bytes, got {})",
-            width * height * 4,
-            rgba.len()
-        );
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("albedo"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        // wgpu requires an explicit 256-aligned row stride for multi-row copies.
-        let stride = (width as usize * 4).next_multiple_of(COPY_ALIGN);
-        let mut staging = vec![0u8; stride * height as usize];
-        for y in 0..height as usize {
-            let src = &rgba[y * width as usize * 4..(y + 1) * width as usize * 4];
-            staging[y * stride..y * stride + src.len()].copy_from_slice(src);
+/// Mip chain level dims for a `w x h` base: integer halving clamped to 1
+/// (NPOT-safe), terminating at 1x1.
+fn mip_levels(w: u32, h: u32) -> Vec<(u32, u32)> {
+    let mut levels = vec![(w, h)];
+    while let Some(&(w, h)) = levels.last() {
+        if w == 1 && h == 1 {
+            break;
         }
-        self.queue.write_texture(
+        levels.push(((w / 2).max(1), (h / 2).max(1)));
+    }
+    levels
+}
+
+/// Box-downsample an RGBA8 image 2x (clamping at odd edges) for the mip chain.
+fn box_down(src: &[u8], w: u32, h: u32, nw: u32, nh: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (nw * nh * 4) as usize];
+    for y in 0..nh {
+        for x in 0..nw {
+            let mut acc = [0u32; 4];
+            let mut n = 0u32;
+            for dy in 0..2 {
+                let sy = (y * 2 + dy).min(h - 1);
+                for dx in 0..2 {
+                    let sx = (x * 2 + dx).min(w - 1);
+                    let p = &src[((sy * w + sx) * 4) as usize..][..4];
+                    for c in 0..4 {
+                        acc[c] += p[c] as u32;
+                    }
+                    n += 1;
+                }
+            }
+            let o = ((y * nw + x) * 4) as usize;
+            for c in 0..4 {
+                out[o + c] = (acc[c] / n) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Write the full mip chain of a `w x h` RGBA8 image into `texture` (created
+/// with `mip_levels(w, h).len()` levels): level 0 verbatim, higher levels CPU
+/// 2x box averages. Public path for F1 sky reuse: re-upload pixels into an
+/// existing texture instead of creating a new one.
+pub(crate) fn write_mip_chain(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) {
+    let levels = mip_levels(width, height);
+    // wgpu requires an explicit 256-aligned row stride for multi-row copies.
+    let mut cur: Vec<u8> = Vec::new();
+    for (lvl, &(w, h)) in levels.iter().enumerate() {
+        let src: &[u8] = if lvl == 0 { rgba } else { &cur };
+        let stride = (w as usize * 4).next_multiple_of(COPY_ALIGN);
+        let mut staging = vec![0u8; stride * h as usize];
+        for y in 0..h as usize {
+            let row = &src[y * w as usize * 4..(y + 1) * w as usize * 4];
+            staging[y * stride..y * stride + row.len()].copy_from_slice(row);
+        }
+        queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
+                texture,
+                mip_level: lvl as u32,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
@@ -172,16 +219,50 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(stride as u32),
-                rows_per_image: Some(height),
+                rows_per_image: Some(h),
             },
             wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        if lvl + 1 < levels.len() {
+            let (nw, nh) = levels[lvl + 1];
+            cur = box_down(src, w, h, nw, nh);
+        }
+    }
+}
+
+impl Renderer {
+    /// Upload RGBA8 pixels (row-major, tightly packed) as a bindable
+    /// `Rgba8Unorm` texture with a full CPU mip chain (kills minification
+    /// shimmer; the shared sampler is trilinear — see AUDIT_MIPLOD §1).
+    pub fn upload_texture(&self, rgba: &[u8], width: u32, height: u32) -> GpuTexture {
+        assert!(
+            rgba.len() >= (width * height * 4) as usize,
+            "upload_texture: need {width}x{height} RGBA ({} bytes, got {})",
+            width * height * 4,
+            rgba.len()
+        );
+        let levels = mip_levels(width, height);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("albedo"),
+            size: wgpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             },
-        );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        GpuTexture { texture, view }
+            mip_level_count: levels.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        write_mip_chain(&self.queue, &texture, rgba, width, height);
+        GpuTexture::new(texture)
     }
 
     /// Upload an [`RgbaImage`] (e.g. from [`load_rgba`]).

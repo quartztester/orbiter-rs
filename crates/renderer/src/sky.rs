@@ -143,13 +143,29 @@ fn dome_texture(e: f32, sa: f32, af: f32) -> crate::RgbaImage {
     img
 }
 
-// Process-wide CPU texture cache: rebuild the 1024x512 image only when the
-// quantised inputs change (steady flight and multi-frame captures then pay
-// one build); the small GPU upload still happens per frame, so no
-// GpuTexture outlives its device. Single-renderer process assumption.
-std::thread_local! {
-    static SKY_CACHE: std::cell::RefCell<Option<(i64, i64, crate::RgbaImage)>> =
-        const { std::cell::RefCell::new(None) };
+/// F1: persistent GPU sky dome, cached on the `Renderer` (dies with the
+/// device, so a `GpuTexture` never outlives its device). The 1024x512 texture
+/// is CREATED once and rewritten in place (`write_mip_chain`) only when the
+/// quantised key changes — steady frames pay zero uploads, fast camera/warp
+/// motion pays one write_texture instead of a create + upload per frame.
+pub(crate) struct SkyGpu {
+    ke: i64,
+    ka: i64,
+    tex: crate::GpuTexture,
+}
+
+/// Audit counters (AUDIT_RENDERER_FIX.md): sky-dome texture creates (before:
+/// 1/frame; after: 1/renderer) and in-place re-uploads (only on key change).
+static SKY_TEX_CREATES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SKY_TEX_REWRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Lifetime totals `(create_texture calls, in-place mip-chain rewrites)`.
+pub fn sky_gpu_creations() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        SKY_TEX_CREATES.load(Relaxed),
+        SKY_TEX_REWRITES.load(Relaxed),
+    )
 }
 
 /// Built once per frame by the caller (app draw path); owns the texture the
@@ -217,22 +233,45 @@ impl Atmosphere {
         // while making steady runs reuse one CPU build.
         let ke = (e * 256.0).round() as i64;
         let ka = (af * 50.0).round() as i64;
-        let img = SKY_CACHE.with(|c| {
-            let mut c = c.borrow_mut();
-            match c.as_ref() {
-                Some((ke0, ka0, img)) if *ke0 == ke && *ka0 == ka => img.clone(),
-                _ => {
-                    // Rebuild from the QUANTISED values so same-key frames
-                    // are bit-identical textures (deterministic captures).
+        // Reuse the persistent dome texture: cache hit = handle clone (no CPU
+        // rebuild, no upload); key change = rebuild from the QUANTISED values
+        // (same-key frames stay bit-identical, deterministic captures) and
+        // rewrite the SAME texture in place.
+        let tex = {
+            let mut slot = renderer.sky_gpu.borrow_mut();
+            match slot.as_mut() {
+                Some(s) if s.ke == ke && s.ka == ka => s.tex.clone(),
+                Some(s) => {
                     let eq = ke as f32 / 256.0;
                     let img = dome_texture(eq, smoothstep(-0.02, 0.03, eq), ka as f32 / 50.0);
-                    *c = Some((ke, ka, img.clone()));
-                    img
+                    crate::texture::write_mip_chain(
+                        &renderer.queue,
+                        &s.tex.texture,
+                        img.as_raw(),
+                        DOME_W as u32,
+                        DOME_H as u32,
+                    );
+                    s.ke = ke;
+                    s.ka = ka;
+                    SKY_TEX_REWRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    s.tex.clone()
+                }
+                None => {
+                    let eq = ke as f32 / 256.0;
+                    let img = dome_texture(eq, smoothstep(-0.02, 0.03, eq), ka as f32 / 50.0);
+                    SKY_TEX_CREATES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let t = renderer.upload_image(&img);
+                    *slot = Some(SkyGpu {
+                        ke,
+                        ka,
+                        tex: t.clone(),
+                    });
+                    t
                 }
             }
-        });
+        };
         let set = TextureSet {
-            textures: vec![renderer.upload_image(&img)],
+            textures: vec![tex],
             group_texture: vec![Some(0)],
             group_night: vec![None],
         };
