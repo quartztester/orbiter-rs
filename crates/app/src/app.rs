@@ -622,6 +622,10 @@ struct EguiPainter {
     textures: std::collections::HashMap<egui::TextureId, EguiTexture>,
     uniform: wgpu::Buffer,
     uniform_bind: wgpu::BindGroup,
+    /// AUDIT_PERF F3: grow-only per-frame mesh buffers, reused across
+    /// frames (recreated only when the frame needs more bytes than ever).
+    vbuf: Option<wgpu::Buffer>,
+    ibuf: Option<wgpu::Buffer>,
 }
 
 const COPY_ALIGN: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -768,7 +772,33 @@ impl EguiPainter {
             textures: Default::default(),
             uniform,
             uniform_bind,
+            vbuf: None,
+            ibuf: None,
         }
+    }
+
+    /// AUDIT_PERF F3: keep one VERTEX/INDEX buffer per painter, grow-only;
+    /// the frame's payload is written in place otherwise. (write_buffer
+    /// lands at submit time, so primitives pack into disjoint offsets
+    /// within the frame instead of sharing offset 0.)
+    fn reuse_buf(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        slot: &mut Option<wgpu::Buffer>,
+        data: &[u8],
+        usage: wgpu::BufferUsages,
+        label: &str,
+    ) {
+        let need = data.len().max(4) as u64;
+        if slot.as_ref().map_or(0, |b| b.size()) < need {
+            *slot = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: need,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        queue.write_buffer(slot.as_ref().unwrap(), 0, data);
     }
 
     fn make_bind(
@@ -959,6 +989,10 @@ impl EguiPainter {
         queue.write_buffer(&self.uniform, 0, &bytes);
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.uniform_bind, &[]);
+        // AUDIT_PERF F3: collect the visible meshes, pack every primitive
+        // into ONE vertex + ONE index buffer write, draw with
+        // mesh-relative slices. Buffers are retained across frames.
+        let mut vis: Vec<(&egui::epaint::Mesh, u32, u32, u32, u32)> = Vec::new();
         for cp in primitives {
             let egui::epaint::Primitive::Mesh(mesh) = &cp.primitive else {
                 continue; // Clear/Callback: unused by the panel HUD
@@ -983,39 +1017,53 @@ impl EguiPainter {
             if x1 <= x0 || y1 <= y0 {
                 continue;
             }
-            pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-            let vbytes: Vec<u8> = mesh
-                .vertices
-                .iter()
-                .flat_map(|v| {
-                    [v.pos.x, v.pos.y, v.uv.x, v.uv.y]
-                        .into_iter()
-                        .flat_map(|f| f.to_le_bytes())
-                        .chain(v.color.to_array())
-                })
-                .collect();
-            let ibytes: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-            let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("egui-vertices"),
-                size: vbytes.len().max(4) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            queue.write_buffer(&vbuf, 0, &vbytes);
-            let ibuf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("egui-indices"),
-                size: ibytes.len().max(4) as u64,
-                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            queue.write_buffer(&ibuf, 0, &ibytes);
+            vis.push((mesh, x0, y0, x1 - x0, y1 - y0));
+        }
+        let mut vdata: Vec<u8> = Vec::new();
+        let mut idata: Vec<u8> = Vec::new();
+        // (v_off, i_off, n_idx) per visible primitive.
+        let mut spans: Vec<(u64, u64, u32)> = Vec::with_capacity(vis.len());
+        for (mesh, ..) in &vis {
+            let v_off = vdata.len() as u64;
+            let i_off = idata.len() as u64;
+            vdata.extend(mesh.vertices.iter().flat_map(|v| {
+                [v.pos.x, v.pos.y, v.uv.x, v.uv.y]
+                    .into_iter()
+                    .flat_map(|f| f.to_le_bytes())
+                    .chain(v.color.to_array())
+            }));
+            idata.extend(mesh.indices.iter().flat_map(|i| i.to_le_bytes()));
+            spans.push((v_off, i_off, mesh.indices.len() as u32));
+        }
+        Self::reuse_buf(
+            device,
+            queue,
+            &mut self.vbuf,
+            &vdata,
+            wgpu::BufferUsages::VERTEX,
+            "egui-vertices",
+        );
+        Self::reuse_buf(
+            device,
+            queue,
+            &mut self.ibuf,
+            &idata,
+            wgpu::BufferUsages::INDEX,
+            "egui-indices",
+        );
+        let (vb, ib) = (self.vbuf.as_ref().unwrap(), self.ibuf.as_ref().unwrap());
+        for ((mesh, x0, y0, sw, sh), (v_off, i_off, n_idx)) in vis.into_iter().zip(spans) {
+            pass.set_scissor_rect(x0, y0, sw, sh);
             let tex = self.textures.get(&mesh.texture_id).unwrap_or(&self.white);
             pass.set_bind_group(1, &tex.bind, &[]);
-            pass.set_vertex_buffer(0, vbuf.slice(..));
-            pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
+            pass.set_vertex_buffer(0, vb.slice(v_off..v_off + mesh.vertices.len() as u64 * 20));
+            pass.set_index_buffer(
+                ib.slice(i_off..i_off + n_idx as u64 * 4),
+                wgpu::IndexFormat::Uint32,
+            );
+            pass.draw_indexed(0..n_idx, 0, 0..1);
             stats.0 += 1;
-            stats.1 += mesh.indices.len() / 3;
+            stats.1 += n_idx as usize / 3;
         }
         stats
     }

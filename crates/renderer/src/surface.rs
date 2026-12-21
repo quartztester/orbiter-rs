@@ -49,6 +49,15 @@ pub struct SurfaceFrame {
     encoder: Option<wgpu::CommandEncoder>,
 }
 
+/// True only when `next` is a non-zero extent that differs from the
+/// currently-configured one `cur`. Some WMs / hiDPI jitter fire duplicate
+/// `Resized` events at the current size; reconfiguring the swapchain for
+/// those frees its buffers-for-recreate every event and can starve present.
+/// `Renderer::resize_surface` short-circuits on this (t91 pins the table).
+pub fn needs_reconfigure(cur: (u32, u32), next: (u32, u32)) -> bool {
+    next.0 != 0 && next.1 != 0 && next != cur
+}
+
 impl Renderer {
     /// Windowed renderer: instance+surface on `window`, adapter chosen
     /// compatible with it, then the identical device/pipeline setup as
@@ -252,7 +261,7 @@ impl Renderer {
         let Some(s) = surface.as_mut() else {
             return;
         };
-        if width == 0 || height == 0 || (width == s.width && height == s.height) {
+        if !needs_reconfigure((s.width, s.height), (width, height)) {
             return;
         }
         // The surface must not be reconfigured while a surface texture is
