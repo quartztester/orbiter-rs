@@ -388,7 +388,7 @@ pub const VESSEL_ENGINE_MOUNTS: &[VesselEngineMount] = &[
         class: "DG-S",
         offset: Vec3::new(0.0, -0.6, -9.0),
         dir_body: Vec3::new(0.0, 0.0, -1.0),
-        length_m: 18.0,
+        length_m: 70.0,
         provenance: "authored: DG single aft main engine (no upstream plume rig)",
     },
     // ShuttleA: orbiter OMS/SSME cluster stand-in at the tail (tail light
@@ -397,21 +397,21 @@ pub const VESSEL_ENGINE_MOUNTS: &[VesselEngineMount] = &[
         class: "ShuttleA",
         offset: Vec3::new(-1.8, 0.4, -17.5),
         dir_body: Vec3::new(0.0, 0.0, -1.0),
-        length_m: 30.0,
+        length_m: 140.0,
         provenance: "authored: ShuttleA tail engine port",
     },
     VesselEngineMount {
         class: "ShuttleA",
         offset: Vec3::new(0.0, 1.2, -17.5),
         dir_body: Vec3::new(0.0, 0.0, -1.0),
-        length_m: 30.0,
+        length_m: 140.0,
         provenance: "authored: ShuttleA tail engine centre",
     },
     VesselEngineMount {
         class: "ShuttleA",
         offset: Vec3::new(1.8, 0.4, -17.5),
         dir_body: Vec3::new(0.0, 0.0, -1.0),
-        length_m: 30.0,
+        length_m: 140.0,
         provenance: "authored: ShuttleA tail engine starboard",
     },
 ];
@@ -490,7 +490,7 @@ pub fn plume_items<'a>(
 
 /// Plume cone half-angle [rad]: narrow hot jet, matches the mesh the app
 /// should upload once via `plume_mesh()`.
-pub const PLUME_HALF_ANGLE: f64 = 9f64.to_radians();
+pub const PLUME_HALF_ANGLE: f64 = 13f64.to_radians();
 
 /// The cone mesh `plume_items` expects (upload once per renderer).
 pub fn plume_mesh() -> msh::Mesh {

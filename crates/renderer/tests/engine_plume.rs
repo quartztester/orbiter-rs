@@ -124,18 +124,21 @@ fn plume_pixels_appear_at_full_throttle_and_vanish_at_zero() {
         return;
     };
     let cone = r.upload_mesh(&plume_mesh());
-    // DG-S at the origin, identity attitude, viewed broadside at 30 m:
-    // the aft plume (-Z from the (0,-0.6,-9) nozzle, 18 m long at full
-    // throttle) lands mid-frame.
-    let nozzle = engine_mounts_for_class("DG-S")[0].offset;
-    let axis_mid = nozzle + Vec3::new(0.0, 0.0, -0.5 * 18.0);
+    // DG-S at the origin, identity attitude, viewed broadside: the aft
+    // plume (-Z from the registry nozzle, length_m at full throttle)
+    // lands mid-frame. Distances derive from the registry length so the
+    // gate is invariant to plume-rig tuning.
+    let m0 = engine_mounts_for_class("DG-S")[0];
+    let nozzle = m0.offset;
+    let axis_mid = nozzle + Vec3::new(0.0, 0.0, -0.5 * m0.length_m);
+    let eye_dist = 0.75 * m0.length_m;
     let view = RenderView {
-        eye: axis_mid + Vec3::new(0.0, -30.0, 0.0),
+        eye: axis_mid + Vec3::new(0.0, -eye_dist, 0.0),
         target: axis_mid,
         up: Vec3::Z,
         scale: 1.0,
         near: 0.1,
-        far: 200.0,
+        far: (4.0 * m0.length_m) as f32,
         fov_y: 1.0,
         sky: false,
         min_dot_px: None,

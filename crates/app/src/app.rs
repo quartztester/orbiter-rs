@@ -1111,6 +1111,9 @@ pub struct Scene {
     /// T48: uploaded glow meshes (sphere in `node`, beam cone in `cone`;
     /// `axis` unused here — the T44 struct fits, reuse over duplication).
     light_meshes: Option<DebugDockMeshes>,
+    /// Engine-plume cone (uploaded once; renderer::emitters::plume_items
+    /// draws one per vessel per frame, throttle-scaled, always on).
+    plume_mesh: Option<renderer::GpuMesh>,
     /// T57 (issue #13): native animation clock (module: `renderer::animation`).
     /// Stepped unconditionally in the frame step section — dock state is not
     /// an input anywhere on this type (the upstream #227 regression gate).
@@ -2005,6 +2008,7 @@ pub fn build_scene(
         lights_on: false,
         anim: Default::default(),
         light_meshes: None,
+        plume_mesh: None,
         addon_vessels,
         addon_nominal,
         chase: None,
@@ -3514,6 +3518,46 @@ impl App {
                             &lm.node, class, rot, wpos, true, &view,
                         ));
                     }
+                }
+            }
+            // Engine exhaust plumes (user report: rockets fired with no
+            // effect). One throttle-scaled cone per main engine per vessel,
+            // on the SAME blend pipeline; independent of lights_on. Empty
+            // builder at throttle ~0 -> burn-off frame identical to pre-
+            // plume frames (golden-safe, T48 rule).
+            if scene.sims.iter().any(|(_, s)| s.throttle > 0.01) {
+                if scene.plume_mesh.is_none() {
+                    scene.plume_mesh =
+                        Some(renderer.upload_mesh(&renderer::emitters::plume_mesh()));
+                }
+            }
+            if let Some(pm) = scene.plume_mesh.as_ref() {
+                let fb = physics::bridge::focus_body(&scene.scenario);
+                for (nm, sim) in scene.sims.iter() {
+                    if sim.throttle <= 0.01 {
+                        continue;
+                    }
+                    let Some(v) = scene.scenario.vessels.iter().find(|x| &x.name == nm) else {
+                        continue;
+                    };
+                    let class = v.class_name.as_deref().unwrap_or(&v.name);
+                    let base = physics::bridge::primary_body(v, fb.as_deref());
+                    let Some(wpos) =
+                        renderer::vessel_ecliptic_pos(&scene.eph, &scene.mjd, base, &sim.state.pos)
+                    else {
+                        continue;
+                    };
+                    let obliq = scene.eph.body(base).map(|b| b.obliquity).unwrap_or(0.0);
+                    let rot = obcore::Mat3::rotation_x(obliq) * sim.att().to_mat3();
+                    items.extend(renderer::emitters::plume_items(
+                        pm,
+                        class,
+                        sim.throttle,
+                        Some(sim.config.engine_dir),
+                        rot,
+                        wpos,
+                        &view,
+                    ));
                 }
             }
             // T44 (issue #5, K): docking debug draw — hardpoint node,
