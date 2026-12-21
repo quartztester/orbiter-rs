@@ -381,10 +381,10 @@ fn f_focus_command_preserves_camera_orbit_state() {
     cam.apply(&InputEvent::KeyPress(Key::YawLeft));
     cam.apply(&InputEvent::Scroll(2.0));
     cam.update(1.0 / 60.0);
-    let (yaw, pitch, dist, zoom, vel_yaw) =
-        (cam.yaw, cam.pitch, cam.distance, cam.zoom, cam.vel_yaw);
+    let (yaw, pitch, dist, zoom, level_yaw) =
+        (cam.yaw, cam.pitch, cam.distance, cam.zoom, cam.level_yaw);
     assert!(
-        vel_yaw != 0.0 && dist != 1.0e7,
+        level_yaw != 0.0 && dist != 1.0e7,
         "preset state is non-default"
     );
 
@@ -394,8 +394,8 @@ fn f_focus_command_preserves_camera_orbit_state() {
 
     assert_eq!(cam.target, CameraTarget::Vessel("Ares".into()));
     assert_eq!(
-        (cam.yaw, cam.pitch, cam.distance, cam.zoom, cam.vel_yaw),
-        (yaw, pitch, dist, zoom, vel_yaw),
+        (cam.yaw, cam.pitch, cam.distance, cam.zoom, cam.level_yaw),
+        (yaw, pitch, dist, zoom, level_yaw),
         "orbit state reset by focus transition"
     );
 }
@@ -524,14 +524,17 @@ fn c_toggles_pilot_look_and_wasd_follows_mode() {
             app::camera::Key::PitchUp
         )))
     );
-    // roll keys are pilot-only no-ops in Look; releases too
+    // roll keys are pilot-only no-ops in Look. Look rotation-key
+    // releases DO route (F6 level latch zeroes on release).
     assert_eq!(
         controls::classify(&Event::Key(KeyAction::RollLeft), Mode::Look),
         None
     );
     assert_eq!(
         controls::classify(&Event::KeyRelease(KeyAction::PitchUp), Mode::Look),
-        None
+        Some(Effect::Camera(app::camera::InputEvent::KeyRelease(
+            app::camera::Key::PitchUp
+        )))
     );
     // toggle back
     let cmd = c.apply(controls::classify(

@@ -60,6 +60,8 @@ pub enum InputEvent {
     /// Scroll wheel step (positive = zoom in), line or pixel-normalised.
     Scroll(f64),
     KeyPress(Key),
+    /// F6: key release — zeroes the held rotation level (Look mode).
+    KeyRelease(Key),
 }
 
 /// Default vertical FOV (radians) — matches the renderer's `FOV_Y`.
@@ -88,6 +90,13 @@ pub struct OrbitCamera {
     /// Angular velocity, rad/s (damped by `update`).
     pub vel_yaw: f64,
     pub vel_pitch: f64,
+    /// F6: held rotation-key level (press = ±1 scaled by camera_speed,
+    /// release = 0). Look-mode rotation is LEVEL-driven like Pilot's
+    /// attitude latch: `vel_*`-only impulses made held-key speed depend
+    /// on the per-OS key-repeat rate (different on every machine — the
+    /// canonical "input feels unreliable").
+    pub level_yaw: f64,
+    pub level_pitch: f64,
     /// FOV scale: `fov_y = BASE_FOV / zoom`, clamped to MIN_FOV..MAX_FOV.
     pub zoom: f64,
     /// Orbit pole. Ecliptic scenes use `Vec3::Z`; `from_view` stores the
@@ -112,6 +121,8 @@ impl OrbitCamera {
             pitch: 0.3,
             vel_yaw: 0.0,
             vel_pitch: 0.0,
+            level_yaw: 0.0,
+            level_pitch: 0.0,
             zoom: 1.0,
             up: Vec3::Z,
             // 0.001 (was 0.02): near is in render units (1 unit = orbit
@@ -165,6 +176,8 @@ impl OrbitCamera {
             pitch,
             vel_yaw: 0.0,
             vel_pitch: 0.0,
+            level_yaw: 0.0,
+            level_pitch: 0.0,
             // fov_y() clamps to MIN_FOV..MAX_FOV — zoom must clamp to the
             // SAME window (BASE_FOV/fov bounds) or the from_view/render_view
             // round trip silently snaps the FOV for any view seeded outside
@@ -202,12 +215,19 @@ impl OrbitCamera {
                 self.set_distance(self.distance * (-amount * SCROLL_GAIN).exp());
             }
             InputEvent::KeyPress(key) => match key {
-                Key::YawLeft => self.vel_yaw += KEY_GAIN,
-                Key::YawRight => self.vel_yaw -= KEY_GAIN,
-                Key::PitchUp => self.vel_pitch += KEY_GAIN,
-                Key::PitchDown => self.vel_pitch -= KEY_GAIN,
+                // F6: rotation keys LATCH a level (release zeroes it);
+                // held-key speed is then OS-repeat independent.
+                Key::YawLeft => self.level_yaw = 1.0,
+                Key::YawRight => self.level_yaw = -1.0,
+                Key::PitchUp => self.level_pitch = 1.0,
+                Key::PitchDown => self.level_pitch = -1.0,
                 Key::ZoomIn => self.set_distance(self.distance * (-SCROLL_GAIN).exp()),
                 Key::ZoomOut => self.set_distance(self.distance * SCROLL_GAIN.exp()),
+            },
+            InputEvent::KeyRelease(key) => match key {
+                Key::YawLeft | Key::YawRight => self.level_yaw = 0.0,
+                Key::PitchUp | Key::PitchDown => self.level_pitch = 0.0,
+                Key::ZoomIn | Key::ZoomOut => {}
             },
         }
     }
@@ -224,8 +244,8 @@ impl OrbitCamera {
         if !(dt.is_finite() && dt > 0.0) {
             return;
         }
-        self.yaw += self.vel_yaw * dt;
-        self.pitch += self.vel_pitch * dt;
+        self.yaw += (self.vel_yaw + self.level_yaw * KEY_GAIN) * dt;
+        self.pitch += (self.vel_pitch + self.level_pitch * KEY_GAIN) * dt;
         if self.pitch > PITCH_LIMIT {
             self.pitch = PITCH_LIMIT;
             self.vel_pitch = self.vel_pitch.min(0.0);
@@ -363,7 +383,7 @@ pub fn scale_event(ev: &InputEvent, k: f64) -> InputEvent {
             dy: dy * k,
         },
         InputEvent::Scroll(a) => InputEvent::Scroll(a * k),
-        InputEvent::KeyPress(_) => *ev,
+        InputEvent::KeyPress(_) | InputEvent::KeyRelease(_) => *ev,
     }
 }
 
@@ -379,6 +399,10 @@ pub fn scale_key_impulse(camera: &mut OrbitCamera, ev: &InputEvent, k: f64) {
     camera.apply(ev);
     camera.vel_yaw = by + (camera.vel_yaw - by) * k;
     camera.vel_pitch = bp + (camera.vel_pitch - bp) * k;
+    // F6: rotation keys now latch a level instead of an impulse — scale
+    // the hold RATE (level) by the same multiplier.
+    camera.level_yaw *= k;
+    camera.level_pitch *= k;
     if camera.distance != bdist && camera.distance > 0.0 && bdist > 0.0 {
         let ratio = (camera.distance / bdist).clamp(1e-9, 1e9).powf(k);
         camera.set_distance(bdist * ratio);

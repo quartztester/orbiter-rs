@@ -943,9 +943,20 @@ pub fn vessel_attitude(v: &scn::Vessel) -> Mat3 {
             .filter_map(|s| s.parse().ok())
             .collect();
         if w.len() >= 3 {
-            return Mat3::rotation_z(w[2].to_radians())
-                * Mat3::rotation_y(w[1].to_radians())
-                * Mat3::rotation_x(w[0].to_radians());
+            // Upstream AROT triple is NOT the positive-angle Rz·Ry·Rx
+            // product: the upstream AROT->rotation matrix is
+            // Rx(-x)·Ry(-y)·Rz(-z) (== transpose(RzRyRx), obcore
+            // Quat::from_euler_arot, verified vs Util.h EulerAngles). The
+            // old positive-angle product was its transpose -> every scn
+            // vessel with an `AROT x y z` line sat in the INVERSE attitude.
+            // Route through obcore so scn and persist/state-files share one
+            // AROT convention.
+            return obcore::Quat::from_euler_arot(obcore::Vec3::new(
+                w[0].to_radians(),
+                w[1].to_radians(),
+                w[2].to_radians(),
+            ))
+            .to_mat3();
         }
     }
     Mat3::IDENTITY

@@ -2279,6 +2279,13 @@ impl App {
     /// Apply a UiState transition, dropping the scene + rescanning menu
     /// entries when leaving any sim state for the plain menu.
     fn apply_ui(&mut self, next: UiState) {
+        // F3 (input audit): pad axis events are dropped while ui != Sim, so
+        // a stick/trigger released under the Esc/settings overlay left its
+        // latch running the sim (throttle ramped to full behind the menu).
+        // Clear the latches on EVERY state transition; held keys re-latch
+        // with their next event.
+        self.pad_rcs = [0.0; 3];
+        self.pad_throttle = 0.0;
         if !next.in_sim() && self.scene.is_some() {
             self.scene = None;
         }
@@ -2459,12 +2466,19 @@ impl App {
         use winit::event::DeviceEvent as DE;
         match event {
             DE::MouseMotion { delta } => {
+                // F2 (input audit): on X11 winit forwards EVERY XInput2
+                // analog valuator as MouseMotion ("we assume every device
+                // with analog axes is a pointing device" — winit
+                // event_processor.rs:1448), so a gamepad's first left-stick
+                // move used to permanently block its own DeviceId via
+                // note_non_pad. Registration stays gated on axis >= 2 (a
+                // mouse never emits Motion there), and a device that is
+                // already a registered pad must not also drive the camera
+                // through this pointer path (X11 double-feed).
                 // T36: camera input only reaches the camera in the plain
                 // sim state (menu/overlays own the mouse — egui already
-                // received the event). A device producing pointer motion is
-                // never a pad (T45 classification).
-                self.pads.note_non_pad(&device_id);
-                if self.ui != UiState::Sim {
+                // received the event).
+                if self.pads.is_pad(&device_id) || self.ui != UiState::Sim {
                     return;
                 }
                 let dir = self.effective_save_dir();
@@ -2743,17 +2757,25 @@ impl App {
                     }
                     return;
                 }
-                UiState::Sim => {
-                    if code == KeyCode::KeyQ && self.egui_ctx.memory(|m| m.focused().is_some()) {
-                        return;
-                    }
-                }
+                // F7 (input audit): this guard blocked Q/E camera zoom
+                // whenever a time-panel button kept egui focus (one click
+                // = the key "randomly stopped working"). No text field
+                // exists in UiState::Sim, so there is nothing to protect.
+                UiState::Sim => {}
             }
         }
         match event {
             // Ctrl+wheel is the UI zoom gesture (draw_frame ->
-            // apply_zoom_delta); keep it out of the camera.
-            WindowEvent::MouseWheel { delta, .. } if !self.mods.state().control_key() => {
+            // apply_zoom_delta); keep it out of the camera. F5 (input
+            // audit): wheel also reached the hidden camera whenever egui
+            // owned the pointer (time-panel/Esc-overlay scrolling zoomed
+            // the scene at the same time) — gate to plain Sim + no egui
+            // pointer grab.
+            WindowEvent::MouseWheel { delta, .. }
+                if !self.mods.state().control_key()
+                    && self.ui == UiState::Sim
+                    && !self.egui_ctx.egui_wants_pointer_input() =>
+            {
                 let d = match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y as f64,
                     MouseScrollDelta::PixelDelta(p) => p.y / 50.0,
@@ -2765,6 +2787,7 @@ impl App {
                     winit::event::KeyEvent {
                         physical_key,
                         state,
+                        repeat,
                         ..
                     },
                 ..
@@ -2773,6 +2796,16 @@ impl App {
                 // attitude latch (see `controls::classify`).
                 if let Some(action) = key_action(physical_key) {
                     let pressed = matches!(state, ElementState::Pressed);
+                    // F4 (input audit): OS auto-repeat (~30 Hz) used to
+                    // reach every action in Sim — held C/O/F/X toggles
+                    // thrashed modes/panels/focus and re-snapped the chase
+                    // cam every 33 ms. Repeats only help actions that
+                    // accumulate per event (throttle ramp); Look rotation
+                    // is level-latched (F6) and needs none.
+                    if *repeat && !matches!(action, KeyAction::ThrottleUp | KeyAction::ThrottleDown)
+                    {
+                        return;
+                    }
                     self.route_key(action, pressed);
                 }
             }
@@ -2855,8 +2888,8 @@ impl App {
                     // offset, no re-settle logic).
                     let steps = match &ev {
                         camera::InputEvent::Scroll(a) => Some(*a * camera_speed),
-                        camera::InputEvent::KeyPress(camera::Key::ZoomIn) => Some(1.0),
-                        camera::InputEvent::KeyPress(camera::Key::ZoomOut) => Some(-1.0),
+                        camera::InputEvent::KeyPress(camera::Key::ZoomIn) => Some(camera_speed),
+                        camera::InputEvent::KeyPress(camera::Key::ZoomOut) => Some(-camera_speed),
                         _ => None,
                     };
                     if let Some(a) = steps {
@@ -2967,7 +3000,14 @@ impl App {
                     }
                 }
             }
-            controls::Command::ModeChanged(_) => scene.chase = None,
+            controls::Command::ModeChanged(_) => {
+                scene.chase = None;
+                // F6: the release of a held Look key routes through Pilot
+                // classify (Pilot attitude) and never reaches the camera —
+                // drop the levels on mode switch so they can't stick.
+                scene.camera.level_yaw = 0.0;
+                scene.camera.level_pitch = 0.0;
+            }
             controls::Command::Quit | controls::Command::None => (),
             // T45: pad axis levels and the Start-menu transition are owned
             // by `App::apply_pad_command` / `on_device_event` — they never
@@ -4221,6 +4261,19 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            // F1 (input audit): X11/Wayland do NOT deliver key-releases for
+            // keys held when the window loses focus, and winit synthesizes
+            // none — a held W + Alt-Tab left the RCS latch driving the
+            // vessel forever. Zero the pad latches on blur.
+            WindowEvent::Focused(false) => {
+                self.pad_rcs = [0.0; 3];
+                self.pad_throttle = 0.0;
+                if let Some(scene) = self.scene.as_mut() {
+                    scene.camera.level_yaw = 0.0;
+                    scene.camera.level_pitch = 0.0;
+                }
+                self.on_window_event(&event);
+            }
             WindowEvent::Resized(size) => {
                 // draw_frame resizes the surface itself each frame.
                 let _ = size;
