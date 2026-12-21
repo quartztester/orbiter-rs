@@ -1224,6 +1224,35 @@ pub fn scenario_items_live<'a>(
             ),
             None => 1.0,
         };
+        // While the locator floor is ACTIVE the true hull silhouette is below
+        // the floor: draw the class-tinted fallback sphere (flat class colour,
+        // untextured) at the floor size instead of an inflated mesh. An
+        // inflated textured hull at chase-clamp distances rendered as a
+        // terrain-coloured smear indistinguishable from the ground beneath it
+        // (LIVEQA-2 "ship vanishes at max zoom-out"); a class-colour speck is
+        // unambiguous and can never balloon (locator_scale caps it). The
+        // fallback is unit-radius, so its scale uses radius 1.0 (the ≤20 m
+        // fallback bound, ~4 px at CHASE_MAX). Only for MILD lifts (<=4x):
+        // deep-space callers (min_px 30) rely on the legacy capped mesh
+        // inflation for their multi-hundred-metre locator silhouettes.
+        let (parts, metre_scale, dot_lift_m) = match (vessel_min_px, models.model(class).is_some())
+        {
+            (Some(px), true) if metre_scale > 1.0 && metre_scale <= 4.0 => {
+                let s = locator_scale(
+                    (pos - view.eye).norm(),
+                    1.0,
+                    height_px,
+                    f64::from(view.fov_y),
+                    px,
+                );
+                // Rest the sphere on the vessel: its centre sits one dot
+                // radius above the hull origin, so the lower limb never
+                // depth-ties into the ground plane the vessel stands on
+                // (that tie ate half the dot at the chase clamp).
+                (vec![(models.fallback(), class_tint(class), None)], s, s)
+            }
+            _ => (parts, metre_scale, 0.0),
+        };
         if dbg {
             // eye/target are metres; render-space like every translation.
             let s = view.scale;
@@ -1258,7 +1287,11 @@ pub fn scenario_items_live<'a>(
         for (mesh, albedo, textures) in parts {
             items.push(DrawItem {
                 mesh,
-                transform: ModelTransform::scaled(rot, pos * view.scale, metre_scale * view.scale),
+                transform: ModelTransform::scaled(
+                    rot,
+                    (pos + rot * Vec3::Y * dot_lift_m) * view.scale,
+                    metre_scale * view.scale,
+                ),
                 albedo,
                 textures,
                 light_dir: light,

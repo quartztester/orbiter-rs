@@ -103,6 +103,7 @@ dependencies = [
  "egui",
  "egui-winit",
  "ephem",
+ "image",
  "obcore",
  "orbitersdk_shim",
  "physics",

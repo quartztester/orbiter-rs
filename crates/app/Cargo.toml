@@ -25,3 +25,8 @@ egui = { workspace = true }
 # paints egui's tessellated output itself (app.rs EguiPainter).
 egui-winit = { workspace = true }
 orbitersdk_shim = { path = "../orbitersdk_shim" }
+
+[dev-dependencies]
+# PNG decode in windowed pixel regression tests (same idiom as
+# renderer/tests/golden_pixels.rs).
+image = { workspace = true }

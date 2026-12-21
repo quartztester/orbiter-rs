@@ -3453,9 +3453,13 @@ impl App {
                 &scene.scenario,
                 &view,
                 h.max(1),
-                // No locator floor: draw vessels at true size (a distant
-                // ship is sub-pixel until the camera gets closer).
-                None,
+                // Pilot chase clamps at CHASE_MAX (5 km), where a 17 m hull
+                // projects ~2 px and the ship visually vanishes at full
+                // zoom-out (LIVEQA-2). Floor hulls with the existing
+                // locator_scale convention (min_px 2.0 -> ~4 px speck); it
+                // floors at 1.0 so true scale holds whenever it projects
+                // larger. Free orbit views keep true scale (planet overviews).
+                (scene.controls.mode == controls::Mode::Pilot).then_some(2.0),
                 &live_draw,
             );
             // T42: KSC launch complex — Earth-anchored points, always valid
@@ -3534,7 +3538,11 @@ impl App {
             if let Some(pm) = scene.plume_mesh.as_ref() {
                 let fb = physics::bridge::focus_body(&scene.scenario);
                 for (nm, sim) in scene.sims.iter() {
-                    if sim.throttle <= 0.01 {
+                    // A cut engine (thrust_n zeroed, sim throttle stale at
+                    // its last value) must not draw a full-length flame: at
+                    // the chase max clamp that flame painted over the hull
+                    // and read as a ballooned vessel (LIVEQA-2).
+                    if sim.throttle <= 0.01 || sim.config.thrust_n <= 0.0 {
                         continue;
                     }
                     let Some(v) = scene.scenario.vessels.iter().find(|x| &x.name == nm) else {
