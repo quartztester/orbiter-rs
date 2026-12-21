@@ -290,6 +290,12 @@ pub struct AddonLib {
     /// T78 OPTIONAL scenario-load drive (`orbitersdk_addon_load_state` ->
     /// clbkLoadStateEx over a shim line queue): `None` on an older `.so`.
     pub load_state: Option<extern "C" fn(*mut std::os::raw::c_void, *const c_char) -> i32>,
+    /// A1 (AUDIT_TODOS) OPTIONAL save-state drive
+    /// (`orbitersdk_addon_save_state` -> clbkSaveState over a shim capture
+    /// stream). Protocol: `(obj, null, 0)` drives the capture and returns
+    /// the byte count; `(obj, buf, len)` with `len > count` copies +
+    /// NUL-terminates and returns the count. `None` on an older `.so`.
+    pub save_state: Option<extern "C" fn(*mut std::os::raw::c_void, *mut c_char, i32) -> i32>,
     /// T78 OPTIONAL classic frame close (`orbitersdk_addon_post_step` ->
     /// clbkPostStep; SSV's firstStep mass wiring lives there).
     pub post_step: Option<extern "C" fn(*mut std::os::raw::c_void, f64, f64, f64)>,
@@ -464,6 +470,19 @@ pub fn load_addon(path: &std::path::Path) -> Result<AddonLib, LoaderError> {
                     std::mem::transmute::<
                         *mut std::os::raw::c_void,
                         extern "C" fn(*mut std::os::raw::c_void, *const c_char) -> i32,
+                    >(p)
+                })
+        },
+        // OPTIONAL (A1): null symbol = no clbkSaveState capture drive.
+        save_state: {
+            let name = CString::new("orbitersdk_addon_save_state").unwrap();
+            let p = sym_raw(handle, name.as_ptr());
+            (!p.is_null())
+                // SAFETY group 4 repeat: abi comment freezes the signature.
+                .then(|| unsafe {
+                    std::mem::transmute::<
+                        *mut std::os::raw::c_void,
+                        extern "C" fn(*mut std::os::raw::c_void, *mut c_char, i32) -> i32,
                     >(p)
                 })
         },

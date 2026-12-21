@@ -767,6 +767,14 @@ struct ScnStream {
     std::string line; // nextline payload; stable until next nextline
 };
 
+// A1 (AUDIT_TODOS): clbkSaveState capture sink. The save_state drive below
+// hands the addon this string's address as FILEHANDLE; the oapiWrite*
+// hosts recognise it and append instead of hitting the file/warn paths.
+// shortcut: ONE global pending-capture slot; hosts drive probe->read
+// back-to-back (single-thread host contract). Upgrade if saves ever
+// run concurrently.
+static std::string g_save_capture;
+
 bool oapiReadScenario_nextline(FILEHANDLE scn, char *&line)
 {
     line = nullptr;
@@ -785,6 +793,11 @@ bool oapiReadScenario_nextline(FILEHANDLE scn, char *&line)
 }
 void oapiWriteLine(FILEHANDLE scn, char *line)
 {
+    if ((void *)&g_save_capture == (void *)scn) { // A1 capture stream
+        g_save_capture += line ? line : "";
+        g_save_capture += '\n';
+        return;
+    }
     if (ScnStream *s = (ScnStream *)scn) {
         if (s->f) {
             fprintf(s->f, "%s\n", line ? line : "");
@@ -796,6 +809,13 @@ void oapiWriteLine(FILEHANDLE scn, char *line)
 }
 void oapiWriteScenario_string(FILEHANDLE scn, char *item, char *s)
 {
+    if ((void *)&g_save_capture == (void *)scn) { // A1 capture stream
+        g_save_capture += item ? item : "";
+        g_save_capture += ' ';
+        g_save_capture += s ? s : "";
+        g_save_capture += '\n';
+        return;
+    }
     ScnStream *st = (ScnStream *)scn;
     if (!st || !st->f) {
         warn_once("oapiWriteScenario_string(no scenario stream)");
@@ -806,6 +826,12 @@ void oapiWriteScenario_string(FILEHANDLE scn, char *item, char *s)
 }
 void oapiWriteScenario_int(FILEHANDLE scn, char *item, int i)
 {
+    if ((void *)&g_save_capture == (void *)scn) { // A1 capture stream
+        char rec[320];
+        snprintf(rec, sizeof(rec), "%s %i\n", item ? item : "", i);
+        g_save_capture += rec;
+        return;
+    }
     ScnStream *st = (ScnStream *)scn;
     if (!st || !st->f) {
         warn_once("oapiWriteScenario_int(no scenario stream)");
@@ -1077,6 +1103,24 @@ const OsdkClassDesc *orbitersdk_addon_classes(unsigned *count_out)
 void orbitersdk_addon_set_caps(void *v)
 {
     static_cast<VESSEL4 *>(v)->clbkSetClassCaps((FILEHANDLE)nullptr);
+}
+
+// A1 (AUDIT_TODOS): clbkSaveState drive against the capture stream above.
+// OPTIONAL export; protocol frozen with the Rust loader: (v, NULL, 0)
+// drives the capture and returns the byte count, then (v, buf, len) with
+// len > count copies + NUL-terminates and returns the count.
+int orbitersdk_addon_save_state(void *v, char *buf, int buflen)
+{
+    if (!buf || buflen <= 0) {
+        g_save_capture.clear();
+        static_cast<VESSEL4 *>(v)->clbkSaveState((FILEHANDLE)&g_save_capture);
+        return (int)g_save_capture.size();
+    }
+    if (buflen <= (int)g_save_capture.size())
+        return (int)g_save_capture.size(); // caller retries with room
+    memcpy(buf, g_save_capture.data(), g_save_capture.size());
+    buf[g_save_capture.size()] = '\0';
+    return (int)g_save_capture.size();
 }
 
 void orbitersdk_addon_pre_step(void *v, double simt, double simdt)

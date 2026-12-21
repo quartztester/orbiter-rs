@@ -177,6 +177,32 @@ extern "C" int orbitersdk_addon_load_state(void *v, const char *block)
     return (int)q.lines.size();
 }
 
+// A1 (AUDIT_TODOS): clbkSaveState drive — the mirror of
+// orbitersdk_addon_load_state. The virtual clbkSaveState runs against a
+// CAPTURE stream: the oapiWrite* hosts below append the addon's scenario
+// writes to g_save_capture instead of warn-dropping them. OPTIONAL export;
+// protocol (frozen with the Rust loader): (1) call (v, NULL, 0) to drive
+// the capture and get the byte count, (2) call (v, buf, len) with
+// len > count to copy + NUL-terminate the pending capture, returns count.
+// shortcut: ONE global pending-capture slot; hosts drive probe->read
+// back-to-back (same single-thread invariant as the app's EnvSeam).
+// Upgrade to per-vessel slots if saves ever run concurrently.
+static std::string g_save_capture;
+
+extern "C" int orbitersdk_addon_save_state(void *v, char *buf, int buflen)
+{
+    if (!buf || buflen <= 0) {
+        g_save_capture.clear();
+        static_cast<VESSEL4 *>(v)->clbkSaveState((FILEHANDLE)&g_save_capture);
+        return (int)g_save_capture.size();
+    }
+    if (buflen <= (int)g_save_capture.size())
+        return (int)g_save_capture.size(); // caller retries with room
+    memcpy(buf, g_save_capture.data(), g_save_capture.size());
+    buf[g_save_capture.size()] = '\0';
+    return (int)g_save_capture.size();
+}
+
 extern "C" void orbitersdk_addon_pre_step(void *v, double simt, double simdt)
 {
     static_cast<VESSEL4 *>(v)->DrivePreStep(simt, simdt);
@@ -511,7 +537,11 @@ extern "C" void oapiWriteLogV(const char *fmt, ...)
 
 extern "C" void oapiWriteLine(FILEHANDLE scn, const char *line)
 {
-    (void)scn; (void)line;
+    if (scn == &g_save_capture) { // A1 capture stream (save_state drive)
+        g_save_capture += line ? line : "";
+        g_save_capture += '\n';
+        return;
+    }
     warn_once("oapiWriteLine"); // scenario-stream writer: not host-backed yet
 }
 
@@ -551,14 +581,25 @@ extern "C" int oapiReadScenario_nextline(FILEHANDLE scn, char *&line)
 extern "C" void oapiWriteScenario_string(FILEHANDLE scn, const char *label,
                                          const char *val)
 {
-    (void)scn; (void)label; (void)val;
+    if (scn == &g_save_capture) { // A1 capture stream
+        g_save_capture += label ? label : "";
+        g_save_capture += ' ';
+        g_save_capture += val ? val : "";
+        g_save_capture += '\n';
+        return;
+    }
     warn_once("oapiWriteScenario_string");
 }
 
 extern "C" void oapiWriteScenario_float(FILEHANDLE scn, const char *label,
                                         double val)
 {
-    (void)scn; (void)label; (void)val;
+    if (scn == &g_save_capture) { // A1 capture stream
+        char rec[576];
+        snprintf(rec, sizeof(rec), "%s %.15g\n", label ? label : "", val);
+        g_save_capture += rec;
+        return;
+    }
     warn_once("oapiWriteScenario_float");
 }
 

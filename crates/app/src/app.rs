@@ -1328,6 +1328,7 @@ pub fn save_scenario(
     mjd: obcore::Mjd,
     focus: Option<&str>,
     save_dir: Option<&std::path::Path>,
+    addon_state: &[(&str, &str)],
 ) -> Result<std::path::PathBuf, String> {
     let dir = match save_dir {
         Some(d) => d.to_path_buf(),
@@ -1354,9 +1355,23 @@ pub fn save_scenario(
             (name.as_str(), body, sim)
         })
         .collect();
+    // CLASSNAME records ride along so a reload keeps class-owned behavior
+    // (addon class lookup, engine-spec table); vessels without a declared
+    // class save none, exactly like the original block.
+    let classes: Vec<(&str, &str)> = sims
+        .iter()
+        .filter_map(|(name, _)| {
+            scenario
+                .vessels
+                .iter()
+                .find(|v| v.name == *name)
+                .and_then(|v| v.class_name.as_deref())
+                .map(|c| (name.as_str(), c))
+        })
+        .collect();
     // Issue #4: a focus that no longer names a live vessel is dropped by
     // physics::persist::to_scn_text (null-focus save guard lives there).
-    let text = physics::persist::to_scn_text(&list, mjd, focus);
+    let text = physics::persist::to_scn_text_addon(&list, mjd, focus, addon_state, &classes);
     let ts = unix_seconds();
     // F5 (arch audit): an unbounded probe loop + unreachable!() meant an
     // unwritable save dir (Settings typo, read-only FS) hung the whole
@@ -1503,6 +1518,22 @@ pub fn apply_engine_specs(
             }
         }
     }
+    // A2 (AUDIT_TODOS): an F9 save carries each vessel's CURRENT propellant
+    // mass as a `FUEL` record (physics::persist::to_scn_text). The spec fill
+    // above is the fresh-scenario full tank; on a reload the saved value
+    // wins, so a partially-burned vessel does not come back with full
+    // tanks. Runs after the fill (it must) and also for addon-backed
+    // vessels, whose sim.fuel is never adopted from DLL caps.
+    for (name, sim) in sims.iter_mut() {
+        if let Some(f) = scenario
+            .vessels
+            .iter()
+            .find(|x| &x.name == name)
+            .and_then(physics::persist::saved_fuel_kg)
+        {
+            sim.fuel = f;
+        }
+    }
 }
 
 /// Pitch / heading in degrees of the vessel nose (+Z) in the local frame of
@@ -1637,7 +1668,25 @@ pub fn spawn_addon_vessels(
         .into_iter()
         .find(|p| p.is_file());
         let _seam = EnvSeam::set("ORBITER_VESSEL_CFG", cfg.as_deref());
-        let spawned = match vessel_block(scn_text, &v.name) {
+        // A1 (AUDIT_TODOS): a save written by this app stores the vessel's
+        // clbkSaveState capture as an `ADDON_STATE` record — feed that
+        // decoded block into clbkLoadStateEx so the DLL restores its own
+        // state (classic reload). A classic BEGIN_SHIPS block, when both
+        // exist, is fed first and the saved state overrides it line-wise.
+        let mut block = vessel_block(scn_text, &v.name);
+        if let Some((_, payload)) = v
+            .unknown
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("ADDON_STATE"))
+        {
+            if let Some(saved) = physics::persist::decode_addon_block(payload) {
+                block = Some(match block {
+                    Some(b) => b + &saved,
+                    None => saved,
+                });
+            }
+        }
+        let spawned = match block {
             Some(block) => addons.spawn_from_block(class, mjd.0, &block),
             None => addons.spawn(class, mjd.0),
         };
@@ -3030,6 +3079,22 @@ impl App {
             }
             controls::Command::Save => {
                 let focus = scene.hud.focused.clone();
+                // A1 (AUDIT_TODOS): capture each addon vessel's DLL state
+                // (clbkSaveState through the shim capture stream) and write
+                // it into the save as a versioned one-line ADDON_STATE
+                // record; spawn_addon_vessels feeds it back on reload.
+                let addon_blobs: Vec<(String, String)> = scene
+                    .addon_vessels
+                    .iter()
+                    .filter_map(|(n, v)| {
+                        v.save_state()
+                            .map(|b| (n.clone(), physics::persist::encode_addon_block(&b)))
+                    })
+                    .collect();
+                let addon_state: Vec<(&str, &str)> = addon_blobs
+                    .iter()
+                    .map(|(n, p)| (n.as_str(), p.as_str()))
+                    .collect();
                 match save_scenario(
                     &scene.scenario,
                     &scene.scenario_path,
@@ -3037,6 +3102,7 @@ impl App {
                     scene.mjd,
                     focus.as_deref(),
                     save_dir,
+                    &addon_state,
                 ) {
                     Ok(p) => println!("saved scenario: {}", p.display()),
                     Err(e) => eprintln!("error: save: {e}"),

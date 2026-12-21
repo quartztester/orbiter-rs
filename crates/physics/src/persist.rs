@@ -95,6 +95,27 @@ pub type ScnVessel<'a> = (&'a str, &'a str, &'a VesselSim);
 /// message); OUR decision is to save normally WITHOUT the focus field, so
 /// every written scenario reloads cleanly.
 pub fn to_scn_text(vessels: &[ScnVessel<'_>], mjd: Mjd, focus: Option<&str>) -> String {
+    to_scn_text_addon(vessels, mjd, focus, &[], &[])
+}
+
+/// [`to_scn_text`] plus per-vessel addon state: `addon_state` entries
+/// `(vessel name, payload)` are emitted inside the vessel block as a
+/// versioned one-line `ADDON_STATE` record (payload from
+/// [`encode_addon_block`]) — the A1 (AUDIT_TODOS) save path for DLL-owned
+/// state captured through the shim's clbkSaveState drive. The `scn`
+/// parser's unknown-key tolerance (PARKING_BRAKE precedent) keeps the
+/// file grammar-legal; the app feeds the payload back on reload.
+/// `classes` entries `(vessel name, class)` emit the upstream
+/// `CLASSNAME` record — without it a saved vessel reloads with
+/// class = name and loses class-owned behavior (addon class lookup,
+/// engine-spec table).
+pub fn to_scn_text_addon(
+    vessels: &[ScnVessel<'_>],
+    mjd: Mjd,
+    focus: Option<&str>,
+    addon_state: &[(&str, &str)],
+    classes: &[(&str, &str)],
+) -> String {
     let focus = focus.filter(|f| vessels.iter().any(|(n, _, _)| n == f));
     let mut out = String::new();
     out.push_str("BEGIN_DESC\nSaved by orbiter-rs physics::persist (T14)\nEND_DESC\n");
@@ -122,6 +143,9 @@ pub fn to_scn_text(vessels: &[ScnVessel<'_>], mjd: Mjd, focus: Option<&str>) -> 
         .collect();
     for (name, body, sim) in vessels {
         out.push_str(&format!("BEGIN_VESSEL {name}\n"));
+        if let Some((_, class)) = classes.iter().find(|(n, _)| n == name) {
+            out.push_str(&format!("  CLASSNAME {class}\n"));
+        }
         match (sim.nav, sim.anchor) {
             (crate::vessel::NavMode::Surface, Some((lat, lon, alt, _))) => {
                 // legacy surface grammar: POS is "lng lat" in degrees
@@ -197,6 +221,17 @@ pub fn to_scn_text(vessels: &[ScnVessel<'_>], mjd: Mjd, focus: Option<&str>) -> 
         if let Some((_, line)) = reciprocal.iter().find(|(p, _)| p == name) {
             out.push_str(line);
         }
+        // A2 (AUDIT_TODOS): current propellant mass [kg], one record per
+        // vessel (both status arms). Reload (from_scn_text below and the
+        // app's apply_engine_specs) reseeds `VesselSim::fuel` from it; a
+        // scenario without the record keeps full tanks from the class
+        // spec — fresh-load semantics unchanged. Unknown-key tolerance:
+        // PARKING_BRAKE precedent above.
+        out.push_str(&format!("  FUEL {:.6}\n", sim.fuel));
+        // A1 (AUDIT_TODOS): addon DLL state (see to_scn_text_addon).
+        if let Some((_, payload)) = addon_state.iter().find(|(n, _)| n == name) {
+            out.push_str(&format!("  ADDON_STATE {payload}\n"));
+        }
         out.push_str("END_VESSEL\n");
     }
     out
@@ -237,6 +272,49 @@ fn vessel_body_name(v: &Vessel) -> Option<String> {
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("BASE"))
         .map(|(_, val)| val.trim().to_string())
+}
+
+/// A2 (AUDIT_TODOS): the saved `FUEL <kg>` record of a parsed vessel
+/// (written by [`to_scn_text`]), if present. Callers keep their full-tank
+/// seed when this is `None` (fresh scenarios). The scn crate models the
+/// upstream `FUEL` key into `Vessel::fuel` (index:level records never
+/// parse as a bare kg value, so they simply yield `None` here); our
+/// record lands in `fields`, and `unknown` covers a permissive parser.
+pub fn saved_fuel_kg(v: &Vessel) -> Option<f64> {
+    v.unknown
+        .iter()
+        .chain(v.fuel.iter().flat_map(|f| f.fields.iter()))
+        .find(|(k, _)| k.eq_ignore_ascii_case("FUEL"))
+        .and_then(|(_, rest)| rest.trim().parse::<f64>().ok())
+        .filter(|f| f.is_finite() && *f >= 0.0)
+}
+
+/// A1 (AUDIT_TODOS): payload for the one-line `ADDON_STATE` record —
+/// version `1`, then the addon's clbkSaveState block hex-encoded (hex
+/// keeps ANY block content on a single scn line). Paired with
+/// [`decode_addon_block`].
+pub fn encode_addon_block(block: &str) -> String {
+    let mut s = String::with_capacity(2 + block.len() * 2);
+    s.push_str("1 ");
+    for b in block.bytes() {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// Inverse of [`encode_addon_block`]; `None` on unknown version, odd
+/// length, non-hex or non-UTF-8 payload (a corrupt record behaves like no
+/// saved addon state — the vessel loads from its class defaults).
+pub fn decode_addon_block(payload: &str) -> Option<String> {
+    let hex = payload.trim().strip_prefix("1 ")?.trim();
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+        .collect();
+    String::from_utf8(bytes?).ok()
 }
 
 /// Rebuild simulatable vessels from `.scn` text: parse with `scn`, take
@@ -329,6 +407,11 @@ pub fn from_scn_text(
                     stiffness: t.stiffness,
                     damping: t.damping,
                 });
+            }
+            // A2 (AUDIT_TODOS): saved propellant mass wins over the
+            // config's full tank; absent (fresh scenario) = unchanged.
+            if let Some(f) = saved_fuel_kg(v) {
+                s.fuel = f;
             }
             Some(s)
         };
