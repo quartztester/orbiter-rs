@@ -22,7 +22,7 @@ use renderer::{
     VesselModels,
 };
 
-const EPOCH: &str = "2016-04-14T16:00Z";
+const EPOCH: &str = "2016-04-14T19:40Z";
 const W: u32 = 1024;
 const H: u32 = 1024;
 

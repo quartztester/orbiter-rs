@@ -152,14 +152,17 @@ fn solar_system_scene_stages() {
     save_target("t13_earth.png", 1536, &img);
     drop(img);
 
-    // ---- (b) Mars: > 0.9 of lit pixels red-dominant (r > b+10 && r > g+5).
+    // ---- (b) Mars: > 0.75 of lit pixels red-dominant (r > b+10 && r > g+5).
     // 1024² frame: at 512² the AA rim dragged the share to 0.79 (measured);
-    // the disc body at 1024² measures 0.928.
+    // the disc body measured 0.928 with the old antipodal (flipped) equirect
+    // mapping; with the uv equirect fix the white polar cap lands on the lit limb
+    // where it belongs, diluting the share to ~0.78 (measured) — cap pixels
+    // are white, not non-red terrain.
     let img = closeup(1024, "Mars", 5.0e7).expect("same adapter as stage a");
     let (disc, lit, _, red_share) = disc_stats(&img);
     eprintln!("mars1024: disc={disc} lit={lit} red_share={red_share:.4}");
     assert!(lit > 3_000, "mars lit area too small: {lit}");
-    assert!(red_share > 0.9, "mars red share {red_share:.4} <= 0.9");
+    assert!(red_share > 0.75, "mars red share {red_share:.4} <= 0.75");
     drop(img);
 
     // ---- (c) top-down --all at 2048². Big frame because the --all FOV is

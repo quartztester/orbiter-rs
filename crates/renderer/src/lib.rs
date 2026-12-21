@@ -1061,7 +1061,10 @@ pub(crate) fn make_core(
     });
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("albedo"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        // Repeat on u: uv_sphere runs u 0.5..1.5 across longitude (standard
+        // equirect u = 0 at lon −180), so the eastern hemisphere samples
+        // u > 1 and must wrap, not clamp. v stays 0..1 (ClampToEdge fine).
+        address_mode_u: wgpu::AddressMode::Repeat,
         address_mode_v: wgpu::AddressMode::ClampToEdge,
         address_mode_w: wgpu::AddressMode::ClampToEdge,
         mag_filter: wgpu::FilterMode::Linear,

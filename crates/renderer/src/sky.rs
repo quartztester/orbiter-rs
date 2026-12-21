@@ -91,7 +91,10 @@ fn dome_texture(e: f32, sa: f32, af: f32) -> crate::RgbaImage {
     let tw = tw_of(e);
     let mut ct = Vec::with_capacity(DOME_W); // cos(azimuth from sun) per column
     for x in 0..DOME_W {
-        ct.push((2.0 * std::f32::consts::PI * ((x as f32 + 0.5) / DOME_W as f32)).cos());
+        // uv_sphere u now carries a +0.5 equirect offset; negating the cos
+        // moves the u = 0 sun feature to column W/2 so it still lands on
+        // the sun azimuth after that offset.
+        ct.push(-(2.0 * std::f32::consts::PI * ((x as f32 + 0.5) / DOME_W as f32)).cos());
     }
     let es = e.clamp(-1.0, 1.0).asin();
     let (ses, ces) = (es.sin(), es.cos());
@@ -101,7 +104,10 @@ fn dome_texture(e: f32, sa: f32, af: f32) -> crate::RgbaImage {
         let x = i % DOME_W;
         let y = i / DOME_W;
         let v = (y as f32 + 0.5) / DOME_H as f32;
-        let el = (2.0 * v - 1.0) * std::f32::consts::FRAC_PI_2;
+        // uv_sphere v flipped to standard equirect (v = 0 at the +Z pole):
+        // row 0 now lands on the dome's local-up pole, so latitude runs
+        // +90 -> -90 with v.
+        let el = (1.0 - 2.0 * v) * std::f32::consts::FRAC_PI_2;
         let (sel, cel) = (el.sin(), el.cos()); // cel >= 0 over -90..90
         let hzt = 1.0 - smoothstep(0.0, 0.5, sel.abs()); // ~28 deg horizon band
         let sky_col = mix3(ZENITH, PALE, hzt);

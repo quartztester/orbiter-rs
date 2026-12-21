@@ -54,9 +54,11 @@ pub const RING_SEGMENTS: usize = 128;
 
 /// Canonical latitude/longitude UV sphere (unit radius), promoted from the
 /// T8 example/test copies (single source of truth). Rows `i` = latitude
-/// bands (pole-to-pole, v = 0 at the north pole), columns `j` = longitude
-/// (u = 0..1 eastward), matching standard equirectangular map orientation.
-/// Poles sit at ±Z.
+/// bands (pole-to-pole), columns `j` = longitude eastward from +X, matching
+/// standard equirectangular map orientation: v = 0 at the north pole (+Z,
+/// first texture row), u = 0 at longitude −180 so Greenwich (th = 0) reads
+/// u = 0.5. u runs 0.5..1.5 across the columns — the albedo sampler wraps
+/// it (AddressMode::Repeat). Poles sit at ±Z.
 pub fn uv_sphere(stacks: usize, slices: usize) -> msh::Mesh {
     let mut vertices = Vec::new();
     for i in 0..=stacks {
@@ -69,7 +71,10 @@ pub fn uv_sphere(stacks: usize, slices: usize) -> msh::Mesh {
             vertices.push(msh::Vertex {
                 pos: p,
                 norm: p,
-                uv: (j as f32 / slices as f32, i as f32 / stacks as f32),
+                uv: (
+                    j as f32 / slices as f32 + 0.5,
+                    1.0 - i as f32 / stacks as f32,
+                ),
             });
         }
     }
