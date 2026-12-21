@@ -1141,8 +1141,13 @@ fn probe_line(scene: &Scene, frame: u64, tag: &str) {
     // camera state, focus index, time-panel flag. All `key=value` prefixed so
     // the playtest.rs parser (which consumes the three bare quat numbers)
     // ignores them.
+    // dock=1 while the focus vessel is docked (T: docking assertion for the
+    // windowed tests, replacing log heuristics on the DOCK notice).
+    let docked = focus_sim_index(scene)
+        .and_then(|i| scene.sims.get(i))
+        .is_some_and(|(_, s)| s.is_docked());
     let extra = format!(
-        " mjd={:.9} warp={:.1} yaw={:.6} pit={:.6} dist={:.1} chase={:.1} fi={} panel={}",
+        " mjd={:.9} warp={:.1} yaw={:.6} pit={:.6} dist={:.1} chase={:.1} fi={} panel={} dock={}",
         scene.mjd.0,
         scene.controls.warp,
         scene.camera.yaw,
@@ -1151,6 +1156,7 @@ fn probe_line(scene: &Scene, frame: u64, tag: &str) {
         scene.chase_dist,
         scene.focus_idx.map_or(-1, |i| i as i64),
         scene.time_panel_open as u8,
+        docked as u8,
     );
     match focus_sim_index(scene).and_then(|i| scene.sims.get(i)) {
         Some((_, s)) => {
@@ -3282,7 +3288,9 @@ impl App {
                 scene.camera.render_view(target_pos)
             };
             // F1 (renderer audit): never let the eye sit inside a body.
-            view.eye = camera::raise_out_of_bodies(&scene.eph, &scene.mjd, view.eye);
+            // F2 (windowed audit): refit scale/near/far to the raised eye —
+            // flight_view/pilot_view sized them from the pre-raise distance.
+            camera::raise_view(&scene.eph, &scene.mjd, &mut view);
             if std::env::var("ORBITER_DEBUG_DRAW").is_ok() {
                 eprintln!(
                     "[cam] view eye={:?} target={:?} up={:?} scale={:?} dt={:.2}",

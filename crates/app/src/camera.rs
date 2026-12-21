@@ -496,6 +496,25 @@ pub fn raise_out_of_bodies(eph: &ephem::Ephemeris, mjd: &Mjd, eye: Vec3) -> Vec3
     e
 }
 
+/// F2 (windowed audit): the draw path raised the eye AFTER the view's
+/// scale/near/far were computed from the pre-raise distance, leaving the
+/// projection basis stale by the teleport ratio (misprojected scene).
+/// Raise the eye and re-derive `scale = 1/|raised_eye - target|`. near/far
+/// need NO rescale: they are already eye-target-relative render units (the
+/// chase/orbit constants are designed around the target sitting at exactly
+/// 1 RU), so this is exactly what the view would have computed had the eye
+/// been raised BEFORE flight_view sized the basis — and rescaling them by
+/// the teleport ratio instead would push near past the target (clipping it
+/// behind the near plane) for any large push-out.
+pub fn raise_view(eph: &ephem::Ephemeris, mjd: &Mjd, view: &mut RenderView) {
+    let raised = raise_out_of_bodies(eph, mjd, view.eye);
+    if raised == view.eye {
+        return;
+    }
+    view.eye = raised;
+    view.scale = 1.0 / (raised - view.target).norm().max(1e-9);
+}
+
 /// Vessel-centred deep-space view aimed at the body with the LARGEST
 /// apparent disc from the vessel (planet > moon > sun falls out of angular
 /// size; the Sun only wins when nothing else is near — the fallback). Eye
@@ -640,6 +659,60 @@ mod tests {
             "Jupiter not framed: {}",
             fwd.dot(jdir)
         );
+    }
+
+    /// F2 regression: raising the eye out of a body must leave the view's
+    /// projection basis consistent with the FINAL eye — scale = 1/|eye-target|
+    /// and the target at 1 render unit inside the (eye-relative) near/far.
+    /// A view whose eye is in free space must be untouched, bit-for-bit.
+    #[test]
+    fn raise_view_refits_scale_near_far_to_final_eye() {
+        let eph = ephem::Ephemeris::new();
+        let mjd = obcore::Mjd::new(51545.0);
+        let earth = eph.heliocentric("Earth", &mjd).unwrap();
+        let r = eph.body("Earth").unwrap().radius;
+
+        // Eye buried 100 m from the geocentre, target at the geocentre:
+        // pre-raise basis built from d_old = 100 m (the flight_view rule).
+        let d_old = 100.0;
+        let eye_old = earth + Vec3::X * d_old;
+        let mut v = rv(eye_old, earth);
+        v.scale = 1.0 / d_old;
+        let (near0, far0) = (v.near, v.far);
+        raise_view(&eph, &mjd, &mut v);
+
+        let d_new = (v.eye - v.target).norm();
+        assert!(
+            (d_new - (r + 10.0)).abs() < 1e-6,
+            "eye not on the 10 m skin: {}",
+            d_new - r
+        );
+        assert!(
+            (v.scale - 1.0 / d_new).abs() <= v.scale * 1e-12,
+            "scale stale"
+        );
+        // scale matches the FINAL eye distance, and the target projects at
+        // exactly 1 render unit inside the untouched (eye-relative) near/far
+        // — the same basis flight_view would have produced for the raised
+        // eye. A proportional near/far rescale by this 6.5e4 teleport would
+        // instead clip the target behind near (323 RU > 1 RU).
+        let depth = d_new * v.scale;
+        assert!(
+            f64::from(v.near) < depth && depth < f64::from(v.far),
+            "target depth {depth} outside refit frustum"
+        );
+        assert_eq!((v.near, v.far), (near0, far0));
+
+        // Free-space eye: pure no-op, every field bit-identical.
+        let free = rv(earth + Vec3::X * (r + 1.0e7), earth);
+        let mut v2 = rv(free.eye, earth);
+        v2.scale = free.scale;
+        v2.near = free.near;
+        v2.far = free.far;
+        raise_view(&eph, &mjd, &mut v2);
+        assert_eq!(v2.eye, free.eye);
+        assert_eq!(v2.scale, free.scale);
+        assert_eq!((v2.near, v2.far), (free.near, free.far));
     }
 
     fn rv(eye: Vec3, target: Vec3) -> RenderView {

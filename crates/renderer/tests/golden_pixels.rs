@@ -59,7 +59,7 @@ fn headless_or_skip(w: u32, h: u32) -> Option<Renderer> {
     match Renderer::headless(w, h) {
         Ok(r) => Some(r),
         Err(e) => {
-            eprintln!("SKIP golden_pixels: no GPU adapter on this leg (and headless capture needs no xvfb): {e}");
+            eprintln!("SKIP: golden_pixels no GPU adapter on this leg (and headless capture needs no xvfb): {e}");
             None
         }
     }
