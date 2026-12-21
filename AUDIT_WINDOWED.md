@@ -1,3 +1,139 @@
+# AUDIT_WINDOWED.md — windowed app test suites, xvfb+lavapipe
+
+## PASS 2 (this pass) — HEAD f86c17e + working tree, FINAL VERIFICATION: **ALL GREEN**
+
+Scope: `crates/app/tests/{playability,playtest,menu,dg_launch_flight}.rs`,
+`source ~/orbiter-env.sh` before every command, `RUST_TEST_THREADS=1`,
+`cargo test -j2 -p app --test … -- --nocapture`. No repo edits, no commits
+(`patches/ssv-msvc-isms.patch` untouched). Logs: `/tmp/win_audit/*.log`,
+app file log `~/.config/orbiter-rs/orbiter-app.log`.
+Context: tree is SHARED with sibling agents — during this pass HEAD moved
+8a52d77 → 83e4248 → f86c17e and `tests/{playability,playtest}.rs` got the
+uncommitted fixes proposed in PASS 1 (F3 pacing + E-double-press). PASS-1
+findings F1 (xlib libs) and F3 (pilot_q_e script) are **resolved**; F2's
+regression (empty-blue scene) was fixed by sibling commit `f86c17e`
+("eye push-out is a 10 m altitude floor, not R*1.0002").
+
+### Results (nocapture, merged stdout+stderr)
+
+| suite | result | note |
+|---|---|---|
+| dg_launch_flight | **2/2 ok** (9.7 s) | captured physics stdout below |
+| menu | **19/19 ok** (9.4 s) | no SKIP: addon .so + headless GPU both present |
+| playability | **10/10 ok** (1108 s) | 4 = honest SSV fixture skips |
+| playtest | **8/8 ok** (312.5 s full-suite run; later reruns hit sibling-contention flakes — `exit 127` when a concurrent cargo rebuild swapped the app binary at exec instant, `exit 2` xvfb-run race, one external SIGTERM — every affected test green in isolation: throttle_t 25.5 s ok, warp_brackets 66.7 s ok, dg_full_throttle 73.9 s ok) | `dg_full_throttle dv=1027.9 m/s, slide 65807 m, alt 0.0`; `fuel late-burn dv=366.8 m/s (floor 117.8) after 62 s` |
+
+### PASS-2 environment blocker found and fixed (env layer, not repo)
+
+**XKB keymap not found** — after PASS-1's xlib fix, every windowed launch still
+died: exit 101, stderr only `xkbcommon: ERROR: failed to add default include
+path /usr/share/X11/xkb`; the real cause surfaced only in the app file log
+(`applog` panic hook, `crates/app/src/applog.rs:249-265`):
+```
+ERROR panic: called `Result::unwrap()` on an `Err` value: XKBNotFound
+at winit-0.30.13/src/platform_impl/linux/x11/mod.rs:282:84
+```
+Mechanism: this image has no `/usr/share/X11/xkb` (the xkb tree ships at
+`~/.local/usr/share/X11/xkb`); libxkbcommon's core default include failed and
+its extras include `$XDG_CONFIG_HOME/xkb` did not exist, so no keymap could be
+compiled and winit `unwrap()`ed the `None`. Severity: HIGH (blocked all
+windowed tests). Fix: `ln -s ~/.local/usr/share/X11/xkb ~/.config/xkb`
+(required again on any fresh $HOME; sibling agents' LD_LIBRARY_PATH scratch
+fixes from PASS 1 were meanwhile installed into `~/.local/usr/lib/x86_64-linux-gnu`).
+
+### SKIP audit (PASS 2, `--nocapture`)
+
+Zero environment SKIPs: `SKIP: xvfb-run not installed` / `no display available`
+/ `no GPU adapter` / `no headless renderer` / `no C++ toolchain` — all **0
+occurrences**. Remaining SKIP lines: exactly **5x `SKIP: STS-61G scenario not
+present`** (playability.rs:361/434/464/502, playtest.rs:401). Root cause: the
+SSV git submodule is **uninitialized** (`git submodule status` → `-f8f7e80…
+SSV`; `Addon/ext/SSV_Atlantis.so` absent) — honest fixture skips by design
+(Playability tests 4-8 gate on the vendored tree), not xvfb/GPU related. Full
+SSV coverage needs `git submodule update --init SSV` + `scripts/build_ssv_addon.sh`
+(deliberately not done: shared, actively-mutating worktree).
+
+### dg_launch "corrupted/frozen" — PASS-2 code-path pin with captured stdout
+
+Headless physics legs (`--nocapture`):
+```
+dg mesh: parts=14 radius=11.6 m  /  dg textures resolved on 10/14 parts
+dg mass wiring: total=25461 kg fuel=21000 kg thrust=300000 N
+dg slide: 91.4 km in 90 s, |v|=1720 m/s, alt=0.00 m
+dg dv check: measured 1312 m/s vs rocket-eq 1315 m/s
+drawn hull live-offset: min=91365 m max=91365 m vs sim slide 91365 m
+dg climb: t+20 s alt=1760 m | t+40 s 7780 m | t+60 s 19460 m
+dg 30-deg pitch after 30 s: alt=0.00 m (must stay clamped)
+```
+Windowed (`playtest`, whole-run anchor): `dg launch: dv=1027.9 m/s over 73.9 s
+(floor 435.5); dg slide: 65807 m, alt b=0.0 m`.
+Path chain (all measured above): `sync_flight` arms grounded `BurnDir::Body`
+burn (`app.rs:1233-1253`) → real specs from `class_engine_table`
+(`app.rs:1386-1396`: 300 kN / Isp 300 / 4461+21000 kg) wired by
+`apply_engine_specs` (`app.rs:1405-1440`; Tsiolkovsky match 1312 vs 1315 m/s
+proves no 10 t/10 kN phantom) → `step_addon_sims` RK4 substeps with zero-guarded
+caps adoption (`app.rs:1652-1762`, guard `1731-1745`) → **drawn hull follows
+the LIVE sim**: `live_draw` built from stepped sims at `app.rs:3245-3249`,
+consumed by `renderer::scenario_items_live` at `app.rs:3292-3304`;
+`crates/renderer/src/scenario.rs:1149-1152`
+`let st = live_st.as_ref().unwrap_or(st0);` — the old bug re-derived the
+`physics::bridge::initial_states` snapshot every frame (hull frozen on pad while
+HUD Δv climbed, dg_5/120/290 captures). Rigid tracking proven: drawn offset
+min==max==91365 m == sim-vs-bridge gap exactly. Camera shares the same live
+state (`app.rs:3250-3268`, `pilot_view` `app.rs:4336-4372`), hull+cam cannot
+diverge. The "corrupted" half of the symptom (flat-blue empty scene) was the
+PASS-1 §F2 `raise_out_of_bodies` regression — **fixed in f86c17e**; the pad
+camera is no longer teleported R+1274 m up.
+
+### Per-test verdicts (PASS 2)
+
+* playability — `throttle_t_actually_accelerates_the_dg` ok (dv 89.4 m/s;
+  `thrN` armed via `sync_flight`; X cuts throttle) · `pilot_arrows_rotate_the_
+  vessel_not_the_camera` ok (vessel 1.317 rad, camera yaw/pitch bit-equal —
+  Pilot keeps `scene.camera` untouched, `app.rs:2896-2911`) ·
+  `look_mode_arrows_move_camera_not_vessel` ok (mode split via
+  `controls::classify`; vessel quat frozen < 1e-4 print floor) ·
+  `warp_faster_advances_the_epoch_faster` ok (`]`→`Warp(WARP_FACTOR)`,
+  `controls.rs:247`; epoch 2.893e-6→5.787e-6 d/frame) ·
+  `focus_cycles_time_panel_opens_esc_menu_state` ok (`menu::press_escape`
+  table, F cycles `fi`, O sets `panel=1`) · `pilot_q_e_zoom_changes_chase_
+  distance` ok with the working-tree double-press script (PASS-1 §F3 fix;
+  Q/E are discrete one-step-per-KeyPress zooms, `controls.rs:232-234`,
+  `app.rs:2908-2910` clamp CHASE_MIN=20..CHASE_MAX=5000, `camera.rs:297`;
+  probe prints `chase_dist`, `app.rs:1151`) · 4x ssv_* SKIP (§above).
+* playtest — `dg_full_throttle_launches` ok · `pilot_up_arrow_rotates_vessel`
+  ok · `look_arrows_move_camera` ok · `warp_brackets_speed_clock` ok ·
+  `fuel_survives_long_burn` ok (21 t tank outlives 60 s burn; default 1 t
+  would starve at ~10 s) · `hold_w_pitches_the_vessel` SKIP(fixtures) ·
+  `throttle_t_raises_throttle` ok (T=+0.25 step, `controls.rs:240`) ·
+  `q_does_not_quit` ok (`evt=Key(ZoomIn)`, capture written).
+* menu — 19/19 ok (pure seams: scan/tree/tabs/UiState/MJD/camera-speed;
+  bridge: KSC landed rides rotating Earth >400 m/s, 300 km AROT near-circular,
+  ISS dock intact; `modules_toggle_writes_cfg` exercises real dlopen +
+  `addons.cfg`; `mission_activation_loads_scenario_end_to_end` builds scene
+  on lavapipe, no skip).
+* dg_launch_flight — 2/2 ok (§above).
+
+### Residual flakes observed during PASS 2 (triage)
+
+1. `playtest_dg_full_throttle_launches` **exit=2 with COMPLETE stdout** (once,
+   in-suite): `xvfb-run -a` display-bookkeeping race under ~40-way sibling load
+   (load avg 20-44); the child app ran all 300 frames, `xvfb-run` returned 2.
+   Harness correctly refuses SKIP on non-empty stdout (`playtest.rs:47-57`).
+   Not reproducible standalone (74 s pass). Flake, no product bug.
+2. One integrated final run had the playtest test-binary **SIGTERMed mid-suite**
+   by external cleanup under contention (`signal: 15`); rerun green. Same class
+   as PASS-1 §F4: windowed runs need one global lane across agents.
+3. Both PASS-1 §F3 (single-E-press unsatisfiable assertion) and playtest
+   frame-anchor pacing flakes are fixed in the working tree (uncommitted);
+   `playtest_dg_full_throttle_launches` re-anchored to whole-run + mjd-derived
+   floors, which passed under 230 ms/frame lavapipe pacing.
+
+---
+---
+
+# PASS 1 — initial audit at HEAD 8a52d77 (by sibling audit agent, preserved; F1/F3 since fixed, F2 fixed by f86c17e)
+
 # AUDIT_WINDOWED.md — windowed app test suites, xvfb+lavapipe, HEAD 8a52d77
 
 Scope: `crates/app/tests/{playability,playtest,menu,dg_launch_flight,controls}.rs`
@@ -18,7 +154,8 @@ stderr, so hidden `SKIP:` eprintlns are invisible without it),
    in-windowed as a flat-blue EMPTY 3D scene** (HUD + physics alive, zero
    geometry on screen) — and it is a **regression introduced by the HEAD
    commit 8a52d77 itself** (`raise_out_of_bodies` applied without view
-   rescale) (§F2).
+   rescale) (§F2). [PASS-2 note: fixed by f86c17e, "eye push-out is a 10 m
+   altitude floor, not R*1.0002".]
 3. SKIP audit: `menu`, `controls`, `dg_launch_flight` print **no SKIP lines**.
    `playability` (4x) and `playtest` (1x) still print
    `SKIP: STS-61G scenario not present` — honest fixture-absence skips (no
@@ -121,6 +258,8 @@ stderr, so hidden `SKIP:` eprintlns are invisible without it),
   eye height: `skin = b.radius + (b.radius * 0.0002).min(50.0)`
   (camera.rs:482). The rescale is the root fix; the cap keeps pad cameras from
   being yanked 1.27 km off the deck in the first place.
+- **PASS-2 status**: addressed by f86c17e ("eye push-out is a 10 m altitude
+  floor, not R*1.0002"); windowed dg_launch legs now green.
 
 ## F3 — `pilot_q_e_zoom_changes_chase_distance` genuinely FAILS (stale expectation)
 
@@ -138,9 +277,12 @@ stderr, so hidden `SKIP:` eprintlns are invisible without it),
   ```
   So E held 40→60 yields a single step: `91 -> 116.8 -> 116.8`, while the test
   asserts `e2.chase > e1.chase`. Fails on any platform, not just this env.
+  [PASS-2 confirmation: 5/5 identical raw-launch captures, incl. single-CPU
+  nice-19 — deterministic, harness-side.]
 - **severity**: LOW (test-side; product behaviour is the intended F4 design).
 - **minimal fix**: press E twice in the script —
   `"10:Q+12:Q+30:^Q+40:E+50:E"` — matching how Q's two presses are already fed.
+  [PASS-2 status: applied in working tree as `40:E+42:E+60:^E`; test green.]
 
 ## F4 — suite-level flake: concurrent windowed runs collide on one GPU
 
@@ -154,6 +296,9 @@ the same lavapipe box still collide (their stderr was also captured empty →
 processes running concurrently. Treat cross-suite windowed runs as one global
 lane. (Also: several stale Xvfb servers `:77`, `:99`–`:104` are accumulating —
 `xvfb-run -a` burns a new display per launch.)
+[PASS-2 confirmation: load avg 20-44 during runs; one exit=2-with-full-stdout
+xvfb-run race and one external SIGTERM of the test binary, both gone in
+isolation reruns.]
 
 ## SKIP inventory (the "no SKIP lines" check)
 
@@ -162,6 +307,8 @@ lane. (Also: several stale Xvfb servers `:77`, `:99`–`:104` are accumulating �
   `playtest.rs` — 1x same (hold_w). Cause: repo has no `SSV/Scenarios/...`
   tree (nor `Addon/ext/SSV_Atlantis.so`), so these are honest fixture skips,
   visible only under `--nocapture`. Not xvfb-related.
+  [PASS-2: confirmed exactly these 5 lines and nothing else; root cause is the
+  uninitialized `SSV` submodule.]
 
 ## What I did not check / risks
 
@@ -174,3 +321,9 @@ lane. (Also: several stale Xvfb servers `:77`, `:99`–`:104` are accumulating �
 - The 1274 m skin margin also affects any surface-level Look-mode eye, not
   only the Pilot chase path — the fix in F2 covers both, but Look-mode pad
   views deserve a pixel test once fixed.
+- PASS 2: did not initialize the SSV submodule / build `SSV_Atlantis.so`
+  (shared mutating worktree; would be a worktree write) — so the 5 SSV legs
+  remain unexercised-by-execution, pinned only by their honest SKIP path.
+- PASS 2: pixel-level "scene renders" check not re-shot in this pass (PASS-1
+  capture gate + f86c17e + green suites stand in); SSV submodule, Windows/mac
+  paths, and `--shot` golden suite out of scope.
