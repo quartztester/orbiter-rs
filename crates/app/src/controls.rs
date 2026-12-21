@@ -257,14 +257,28 @@ pub fn classify(ev: &Event, mode: Mode) -> Option<Effect> {
         },
         Event::MouseDelta { dx, dy } => Effect::Camera(camera::InputEvent::MouseDelta { dx, dy }),
         Event::Scroll(amount) => Effect::Camera(camera::InputEvent::Scroll(amount)),
-        // Releases only zero a latched Pilot attitude key; every other
-        // release is unhandled (press-time semantics elsewhere).
+        // Releases zero latched state: Pilot attitude levels, and (F6) the
+        // Look-mode camera rotation levels.
         Event::KeyRelease(k) => {
-            return if mode == Mode::Pilot {
-                attitude(k, false)
-            } else {
-                None
+            if mode == Mode::Pilot {
+                return attitude(k, false);
             }
+            use camera::Key as CK;
+            return match k {
+                KeyAction::YawLeft => {
+                    Some(Effect::Camera(camera::InputEvent::KeyRelease(CK::YawLeft)))
+                }
+                KeyAction::YawRight => {
+                    Some(Effect::Camera(camera::InputEvent::KeyRelease(CK::YawRight)))
+                }
+                KeyAction::PitchUp => {
+                    Some(Effect::Camera(camera::InputEvent::KeyRelease(CK::PitchUp)))
+                }
+                KeyAction::PitchDown => Some(Effect::Camera(camera::InputEvent::KeyRelease(
+                    CK::PitchDown,
+                ))),
+                _ => None,
+            };
         }
         // T45: pad axes/buttons arrive pre-mapped and pre-curved (see
         // `crate::pad_registry`); button effects are the SAME Effect

@@ -161,6 +161,11 @@ pub struct AddonVessel {
     lib_idx: usize,
     obj: *mut std::os::raw::c_void,
     destroy: extern "C" fn(*mut std::os::raw::c_void),
+    /// A1 (AUDIT_TODOS): clbkSaveState capture entry captured at spawn
+    /// (same self-sufficiency as `destroy`); `None` = `.so` predates the
+    /// OPTIONAL `orbitersdk_addon_save_state` export.
+    save_state:
+        Option<extern "C" fn(*mut std::os::raw::c_void, *mut std::os::raw::c_char, i32) -> i32>,
     #[allow(dead_code)]
     class: String,
     // Raw pointer marker: v0 is single-threaded by contract (same rule as
@@ -455,6 +460,7 @@ impl AddonRegistry {
             lib_idx: idx,
             obj,
             destroy: lib.destroy,
+            save_state: lib.save_state,
             class: class.to_string(),
             _marker: std::marker::PhantomData,
         })
@@ -502,6 +508,7 @@ impl AddonRegistry {
             lib_idx: idx,
             obj,
             destroy: lib.destroy,
+            save_state: lib.save_state,
             class: class.to_string(),
             _marker: std::marker::PhantomData,
         })
@@ -558,9 +565,20 @@ impl AddonRegistry {
 
     /// One host step for the vessel: publish the host clock/navmode, run
     /// `clbkPreStep`, return the throttle the addon commanded.
-    pub fn pre_step(&self, v: &AddonVessel, sim_time: f64, dt: f64, navmode: i32) -> f64 {
+    /// `sim_mjd` is the GLOBAL sim calendar (app `scene.mjd`): `sim_time`
+    /// is per-vessel seconds since bridge-seed, so the shim's own clock
+    /// froze at spawn and every DLL `sim_mjd()` read saw the load date.
+    pub fn pre_step(
+        &self,
+        v: &AddonVessel,
+        sim_time: f64,
+        dt: f64,
+        navmode: i32,
+        sim_mjd: f64,
+    ) -> f64 {
         loader::with_host(|h| {
             h.sim_time = sim_time;
+            h.sim_mjd = sim_mjd;
             h.navmode = navmode;
         });
         (self.libs[v.lib_idx].1.pre_step)(v.obj, sim_time, dt);
@@ -635,6 +653,22 @@ fn raw_mesh_names(lib: &AddonLib, obj: *mut std::os::raw::c_void) -> Vec<String>
         }
     }
     out
+}
+
+impl AddonVessel {
+    /// A1 (AUDIT_TODOS): serialise this vessel's DLL-owned state through
+    /// the shim's clbkSaveState capture (see loader docs for the
+    /// probe->read protocol). `None` = the `.so` predates the OPTIONAL
+    /// export, the capture contains a NUL, or it is not valid UTF-8.
+    pub fn save_state(&self) -> Option<String> {
+        let f = self.save_state?;
+        let n = (f)(self.obj, std::ptr::null_mut(), 0).max(0) as usize;
+        let mut buf = vec![0u8; n + 1];
+        if (f)(self.obj, buf.as_mut_ptr().cast(), buf.len() as i32) != n as i32 {
+            return None;
+        }
+        String::from_utf8(buf[..n].to_vec()).ok()
+    }
 }
 
 impl Drop for AddonVessel {

@@ -98,6 +98,7 @@ fn item<'a>(
         lit: false, // emissive: fragment = albedo, exact arithmetic
         light_override: false,
         transparent,
+        dome: false,
     }
 }
 
@@ -216,6 +217,7 @@ fn ring_occluded_by_opaque_planet() {
         lit: false,
         light_override: false,
         transparent: false,
+        dome: false,
     };
     let ring_item = || DrawItem {
         mesh: &ring,
@@ -226,6 +228,7 @@ fn ring_occluded_by_opaque_planet() {
         lit: false,
         light_override: false,
         transparent: true,
+        dome: false,
     };
     let img_p = r.render_items(&[planet_item()], CLEAR);
     let img_r = r.render_items(&[ring_item()], CLEAR);

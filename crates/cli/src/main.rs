@@ -1317,6 +1317,7 @@ fn cmd_render_msh(args: &[String]) -> i32 {
         lit: true,
         light_override: false,
         transparent: false,
+        dome: false,
     };
     let img = r.render_items(&[item], [0.01, 0.01, 0.02, 1.0]);
     if let Err(e) = renderer::save_png(&opts.out, opts.width, opts.height, &img) {

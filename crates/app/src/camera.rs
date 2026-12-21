@@ -60,6 +60,8 @@ pub enum InputEvent {
     /// Scroll wheel step (positive = zoom in), line or pixel-normalised.
     Scroll(f64),
     KeyPress(Key),
+    /// F6: key release — zeroes the held rotation level (Look mode).
+    KeyRelease(Key),
 }
 
 /// Default vertical FOV (radians) — matches the renderer's `FOV_Y`.
@@ -88,6 +90,13 @@ pub struct OrbitCamera {
     /// Angular velocity, rad/s (damped by `update`).
     pub vel_yaw: f64,
     pub vel_pitch: f64,
+    /// F6: held rotation-key level (press = ±1 scaled by camera_speed,
+    /// release = 0). Look-mode rotation is LEVEL-driven like Pilot's
+    /// attitude latch: `vel_*`-only impulses made held-key speed depend
+    /// on the per-OS key-repeat rate (different on every machine — the
+    /// canonical "input feels unreliable").
+    pub level_yaw: f64,
+    pub level_pitch: f64,
     /// FOV scale: `fov_y = BASE_FOV / zoom`, clamped to MIN_FOV..MAX_FOV.
     pub zoom: f64,
     /// Orbit pole. Ecliptic scenes use `Vec3::Z`; `from_view` stores the
@@ -112,9 +121,16 @@ impl OrbitCamera {
             pitch: 0.3,
             vel_yaw: 0.0,
             vel_pitch: 0.0,
+            level_yaw: 0.0,
+            level_pitch: 0.0,
             zoom: 1.0,
             up: Vec3::Z,
-            near: 0.02,
+            // 0.001 (was 0.02): near is in render units (1 unit = orbit
+            // distance), so 0.02 punched a growing near-clip hole in the
+            // target planet's front cap while dollying in (Earth clipped
+            // within ~130 km altitude). Depth32Float keeps precision at
+            // the near end, the ratio to far=500 is harmless.
+            near: 0.001,
             far: 500.0,
             sky: true,
             min_dot_px: None,
@@ -160,7 +176,13 @@ impl OrbitCamera {
             pitch,
             vel_yaw: 0.0,
             vel_pitch: 0.0,
-            zoom: (BASE_FOV / f64::from(view.fov_y)).clamp(0.375, 7.2),
+            level_yaw: 0.0,
+            level_pitch: 0.0,
+            // fov_y() clamps to MIN_FOV..MAX_FOV — zoom must clamp to the
+            // SAME window (BASE_FOV/fov bounds) or the from_view/render_view
+            // round trip silently snaps the FOV for any view seeded outside
+            // it (old 7.2 allowed 6.25°, below MIN_FOV's 10°).
+            zoom: (BASE_FOV / f64::from(view.fov_y)).clamp(BASE_FOV / MAX_FOV, BASE_FOV / MIN_FOV),
             up,
             near: view.near,
             far: view.far,
@@ -193,12 +215,19 @@ impl OrbitCamera {
                 self.set_distance(self.distance * (-amount * SCROLL_GAIN).exp());
             }
             InputEvent::KeyPress(key) => match key {
-                Key::YawLeft => self.vel_yaw += KEY_GAIN,
-                Key::YawRight => self.vel_yaw -= KEY_GAIN,
-                Key::PitchUp => self.vel_pitch += KEY_GAIN,
-                Key::PitchDown => self.vel_pitch -= KEY_GAIN,
+                // F6: rotation keys LATCH a level (release zeroes it);
+                // held-key speed is then OS-repeat independent.
+                Key::YawLeft => self.level_yaw = 1.0,
+                Key::YawRight => self.level_yaw = -1.0,
+                Key::PitchUp => self.level_pitch = 1.0,
+                Key::PitchDown => self.level_pitch = -1.0,
                 Key::ZoomIn => self.set_distance(self.distance * (-SCROLL_GAIN).exp()),
                 Key::ZoomOut => self.set_distance(self.distance * SCROLL_GAIN.exp()),
+            },
+            InputEvent::KeyRelease(key) => match key {
+                Key::YawLeft | Key::YawRight => self.level_yaw = 0.0,
+                Key::PitchUp | Key::PitchDown => self.level_pitch = 0.0,
+                Key::ZoomIn | Key::ZoomOut => {}
             },
         }
     }
@@ -215,8 +244,8 @@ impl OrbitCamera {
         if !(dt.is_finite() && dt > 0.0) {
             return;
         }
-        self.yaw += self.vel_yaw * dt;
-        self.pitch += self.vel_pitch * dt;
+        self.yaw += (self.vel_yaw + self.level_yaw * KEY_GAIN) * dt;
+        self.pitch += (self.vel_pitch + self.level_pitch * KEY_GAIN) * dt;
         if self.pitch > PITCH_LIMIT {
             self.pitch = PITCH_LIMIT;
             self.vel_pitch = self.vel_pitch.min(0.0);
@@ -354,7 +383,7 @@ pub fn scale_event(ev: &InputEvent, k: f64) -> InputEvent {
             dy: dy * k,
         },
         InputEvent::Scroll(a) => InputEvent::Scroll(a * k),
-        InputEvent::KeyPress(_) => *ev,
+        InputEvent::KeyPress(_) | InputEvent::KeyRelease(_) => *ev,
     }
 }
 
@@ -370,6 +399,10 @@ pub fn scale_key_impulse(camera: &mut OrbitCamera, ev: &InputEvent, k: f64) {
     camera.apply(ev);
     camera.vel_yaw = by + (camera.vel_yaw - by) * k;
     camera.vel_pitch = bp + (camera.vel_pitch - bp) * k;
+    // F6: rotation keys now latch a level instead of an impulse — scale
+    // the hold RATE (level) by the same multiplier.
+    camera.level_yaw *= k;
+    camera.level_pitch *= k;
     if camera.distance != bdist && camera.distance > 0.0 && bdist > 0.0 {
         let ratio = (camera.distance / bdist).clamp(1e-9, 1e9).powf(k);
         camera.set_distance(bdist * ratio);
@@ -431,6 +464,55 @@ pub fn deep_space(eph: &ephem::Ephemeris, mjd: &Mjd, pos: Vec3) -> bool {
             None => true,
         }
     })
+}
+
+/// F1 (renderer audit): orbit zoom is floored in metres (100 m) with no
+/// relation to the target body's size, so the eye could go UNDER a planet's
+/// spherical surface — with backfaces unculled that renders the lit interior
+/// as a scrambled bowl. Push the eye radially just above whichever body
+/// sphere contains it; a no-op whenever the eye is in free space.
+pub fn raise_out_of_bodies(eph: &ephem::Ephemeris, mjd: &Mjd, eye: Vec3) -> Vec3 {
+    let mut e = eye;
+    for b in &eph.system.bodies {
+        let Some(bp) = eph.heliocentric(b.name, mjd) else {
+            continue;
+        };
+        let d = e - bp;
+        let l = d.norm();
+        // Altitude floor, not a radius fraction: R*1.0002 was +1274 m on
+        // Earth and pinned the chase eye a km up, rendering grounded
+        // vessels sub-pixel ("ship not rendering"). 10 m clears the sphere
+        // without overriding CHASE_MIN.
+        let skin = b.radius + 10.0;
+        if l < skin {
+            e = bp
+                + if l > 1e-6 {
+                    d * (skin / l)
+                } else {
+                    Vec3::Z * skin
+                };
+        }
+    }
+    e
+}
+
+/// F2 (windowed audit): the draw path raised the eye AFTER the view's
+/// scale/near/far were computed from the pre-raise distance, leaving the
+/// projection basis stale by the teleport ratio (misprojected scene).
+/// Raise the eye and re-derive `scale = 1/|raised_eye - target|`. near/far
+/// need NO rescale: they are already eye-target-relative render units (the
+/// chase/orbit constants are designed around the target sitting at exactly
+/// 1 RU), so this is exactly what the view would have computed had the eye
+/// been raised BEFORE flight_view sized the basis — and rescaling them by
+/// the teleport ratio instead would push near past the target (clipping it
+/// behind the near plane) for any large push-out.
+pub fn raise_view(eph: &ephem::Ephemeris, mjd: &Mjd, view: &mut RenderView) {
+    let raised = raise_out_of_bodies(eph, mjd, view.eye);
+    if raised == view.eye {
+        return;
+    }
+    view.eye = raised;
+    view.scale = 1.0 / (raised - view.target).norm().max(1e-9);
 }
 
 /// Vessel-centred deep-space view aimed at the body with the LARGEST
@@ -577,6 +659,60 @@ mod tests {
             "Jupiter not framed: {}",
             fwd.dot(jdir)
         );
+    }
+
+    /// F2 regression: raising the eye out of a body must leave the view's
+    /// projection basis consistent with the FINAL eye — scale = 1/|eye-target|
+    /// and the target at 1 render unit inside the (eye-relative) near/far.
+    /// A view whose eye is in free space must be untouched, bit-for-bit.
+    #[test]
+    fn raise_view_refits_scale_near_far_to_final_eye() {
+        let eph = ephem::Ephemeris::new();
+        let mjd = obcore::Mjd::new(51545.0);
+        let earth = eph.heliocentric("Earth", &mjd).unwrap();
+        let r = eph.body("Earth").unwrap().radius;
+
+        // Eye buried 100 m from the geocentre, target at the geocentre:
+        // pre-raise basis built from d_old = 100 m (the flight_view rule).
+        let d_old = 100.0;
+        let eye_old = earth + Vec3::X * d_old;
+        let mut v = rv(eye_old, earth);
+        v.scale = 1.0 / d_old;
+        let (near0, far0) = (v.near, v.far);
+        raise_view(&eph, &mjd, &mut v);
+
+        let d_new = (v.eye - v.target).norm();
+        assert!(
+            (d_new - (r + 10.0)).abs() < 1e-6,
+            "eye not on the 10 m skin: {}",
+            d_new - r
+        );
+        assert!(
+            (v.scale - 1.0 / d_new).abs() <= v.scale * 1e-12,
+            "scale stale"
+        );
+        // scale matches the FINAL eye distance, and the target projects at
+        // exactly 1 render unit inside the untouched (eye-relative) near/far
+        // — the same basis flight_view would have produced for the raised
+        // eye. A proportional near/far rescale by this 6.5e4 teleport would
+        // instead clip the target behind near (323 RU > 1 RU).
+        let depth = d_new * v.scale;
+        assert!(
+            f64::from(v.near) < depth && depth < f64::from(v.far),
+            "target depth {depth} outside refit frustum"
+        );
+        assert_eq!((v.near, v.far), (near0, far0));
+
+        // Free-space eye: pure no-op, every field bit-identical.
+        let free = rv(earth + Vec3::X * (r + 1.0e7), earth);
+        let mut v2 = rv(free.eye, earth);
+        v2.scale = free.scale;
+        v2.near = free.near;
+        v2.far = free.far;
+        raise_view(&eph, &mjd, &mut v2);
+        assert_eq!(v2.eye, free.eye);
+        assert_eq!(v2.scale, free.scale);
+        assert_eq!((v2.near, v2.far), (free.near, free.far));
     }
 
     fn rv(eye: Vec3, target: Vec3) -> RenderView {

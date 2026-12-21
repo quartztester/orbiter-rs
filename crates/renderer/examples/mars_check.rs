@@ -32,6 +32,7 @@ fn main() {
             lit: true,
             light_override: false,
             transparent: false,
+            dome: false,
         }],
         [0.02, 0.02, 0.06, 1.0],
     );

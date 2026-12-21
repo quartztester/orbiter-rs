@@ -163,6 +163,13 @@ impl<D: Eq + Clone> PadRegistry<D> {
         }
     }
 
+    /// True when this device already registered as a pad. X11 winit mirrors
+    /// pad axes as MouseMotion too, so the MouseMotion router must not
+    /// double-feed the camera from a registered pad.
+    pub fn is_pad(&self, dev: &D) -> bool {
+        self.pads.iter().any(|p| &p.dev == dev)
+    }
+
     /// `DeviceEvent::Removed`: drops the device from every list; if the
     /// ACTIVE pad went away the next listed pad takes over. Returns true
     /// when a pad list changed (HUD tag refresh).

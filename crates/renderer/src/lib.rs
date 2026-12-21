@@ -88,6 +88,67 @@ const FAR: f32 = 5000.0;
 const DEFAULT_EYE_Z: f64 = 2.2;
 const COPY_ALIGN: usize = 256; // wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
 
+/// `MeshUniform` in shader.wgsl: model(64) + color(16) + light_dir(16) + lit(16).
+const MESH_UNIFORM_BYTES: u64 = 112;
+
+/// F2 audit counters (AUDIT_RENDERER_FIX.md): GPU objects ever created for
+/// mesh-group uniforms. Before the ring these grew by ~2 per group per frame.
+static MESH_UNIFORM_BUFFERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MESH_BIND_GROUPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Lifetime totals of mesh-uniform GPU object creations:
+/// `(uniform ring buffers, mesh bind groups)`. A steady frame should add 0/0.
+pub fn mesh_uniform_creations() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        MESH_UNIFORM_BUFFERS.load(Relaxed),
+        MESH_BIND_GROUPS.load(Relaxed),
+    )
+}
+
+/// F2: one persistent per-renderer uniform ring buffer + a bind-group cache
+/// keyed by `(day texture id, night texture id)`, replacing the per-group
+/// `create_buffer` + `create_bind_group` pair of the old encode path. Groups
+/// share one bind group per texture pair via dynamic offsets (slot-aligned).
+pub(crate) struct MeshRing {
+    buffer: wgpu::Buffer,
+    slot_bytes: u64,
+    slots: u32,
+    next: u32,
+    binds: std::collections::HashMap<(u64, u64), wgpu::BindGroup>,
+}
+
+impl MeshRing {
+    fn new(device: &wgpu::Device, slots: u32) -> MeshRing {
+        let align = device.limits().min_uniform_buffer_offset_alignment.max(16) as u64;
+        let slot_bytes = MESH_UNIFORM_BYTES.next_multiple_of(align);
+        MESH_UNIFORM_BUFFERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh-uniform-ring"),
+            size: slot_bytes * slots as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        MeshRing {
+            buffer,
+            slot_bytes,
+            slots,
+            next: 0,
+            binds: std::collections::HashMap::new(),
+        }
+    }
+    /// Next slot byte offset for this frame; grows the ring (doubling) when
+    /// full — the cached bind groups bind the OLD buffer, so they are dropped.
+    fn next_slot(&mut self, device: &wgpu::Device) -> u64 {
+        if self.next >= self.slots {
+            *self = MeshRing::new(device, self.slots * 2);
+        }
+        let off = self.next as u64 * self.slot_bytes;
+        self.next += 1;
+        off
+    }
+}
+
 #[derive(Debug)]
 pub enum RendererError {
     NoAdapter(String),
@@ -182,6 +243,11 @@ pub struct DrawItem<'a> {
     /// depth of `transform.translation`, with the blend pipeline variant
     /// (src-alpha / one-minus-src-alpha, depth-test on, depth-write off).
     pub transparent: bool,
+    /// true = BACKGROUND item (starfield dome): drawn with `dome_pipeline`
+    /// (no depth test, no depth write) so it can never occlude scene
+    /// bodies whose depth lands beyond its 0.8*far shell (zoom-dependent
+    /// planet disappearance). Callers must still push it first.
+    pub dome: bool,
 }
 
 /// Vertex layout shared with `shader.wgsl`: pos f32x3, norm f32x3, uv f32x2.
@@ -265,6 +331,13 @@ pub struct Renderer {
     /// T24: `transparent_pipeline` for the Rgba8Unorm offscreen target
     /// (T22 pattern); `Some` only for surface renderers.
     pub(crate) transparent_offscreen_pipeline: Option<wgpu::RenderPipeline>,
+    /// Background (starfield dome) pipeline: no depth test, no depth write.
+    pub(crate) dome_pipeline: wgpu::RenderPipeline,
+    pub(crate) dome_offscreen_pipeline: Option<wgpu::RenderPipeline>,
+    /// F2: per-frame mesh-uniform ring + bind-group cache (lazy, first draw).
+    pub(crate) mesh_ring: std::cell::RefCell<Option<MeshRing>>,
+    /// F1: persistent sky-dome texture (created once, rewritten per key change).
+    pub(crate) sky_gpu: std::cell::RefCell<Option<sky::SkyGpu>>,
 }
 
 impl Renderer {
@@ -323,6 +396,8 @@ impl Renderer {
             offscreen_pipeline: core.offscreen_pipeline,
             transparent_pipeline: core.transparent_pipeline,
             transparent_offscreen_pipeline: core.transparent_offscreen_pipeline,
+            dome_pipeline: core.dome_pipeline,
+            dome_offscreen_pipeline: core.dome_offscreen_pipeline,
             mesh_bgl: core.mesh_bgl,
             sampler: core.sampler,
             default_texture: core.default_texture,
@@ -339,6 +414,8 @@ impl Renderer {
             far: FAR,
             fov_y: FOV_Y,
             surface: None,
+            mesh_ring: std::cell::RefCell::new(None),
+            sky_gpu: std::cell::RefCell::new(None),
         })
     }
     /// Name/backend of the adapter actually chosen (report from tests).
@@ -464,6 +541,7 @@ impl Renderer {
                 lit: true,
                 light_override: false,
                 transparent: false,
+                dome: false,
             })
             .collect();
         self.render_items(&textured, clear_color)
@@ -510,12 +588,16 @@ impl Renderer {
             // The offscreen target is Rgba8Unorm on every renderer; on a
             // surface renderer `pipeline` targets the swapchain format, so
             // offscreen draws use the dedicated pipeline (same shader).
-            pass.set_pipeline(self.offscreen_pipeline.as_ref().unwrap_or(&self.pipeline));
+            let opaque = self.offscreen_pipeline.as_ref().unwrap_or(&self.pipeline);
             let blend = self
                 .transparent_offscreen_pipeline
                 .as_ref()
                 .unwrap_or(&self.transparent_pipeline);
-            self.encode_items(&mut pass, items, blend);
+            let dome = self
+                .dome_offscreen_pipeline
+                .as_ref()
+                .unwrap_or(&self.dome_pipeline);
+            self.encode_items(&mut pass, items, opaque, blend, dome);
         }
 
         let bpr = ((self.width as usize * 4) + COPY_ALIGN - 1) / COPY_ALIGN * COPY_ALIGN;
@@ -614,15 +696,33 @@ impl Renderer {
         &self,
         pass: &mut wgpu::RenderPass,
         items: &[DrawItem],
+        opaque_pipeline: &wgpu::RenderPipeline,
         blend_pipeline: &wgpu::RenderPipeline,
+        dome_pipeline: &wgpu::RenderPipeline,
     ) {
+        // F2: ring slots are a per-encode-pass arena (offsets restart at 0).
+        if let Some(ring) = self.mesh_ring.borrow_mut().as_mut() {
+            ring.next = 0;
+        }
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         // Issue #27: one f64 view basis per frame, folded into every item's
         // model matrix (see `encode_item`) so no absolute render coordinate
         // ever lands in an f32 matrix on its own.
         let (view_rot, view_t) = camera::look_at(self.eye, self.target, self.up);
+        // The dome is always items[0] (caller order), so the pipeline
+        // switch is a single transition in practice.
+        let mut cur_bg: Option<&wgpu::RenderPipeline> = None;
         for item in items {
             if !item.transparent {
+                let bg = if item.dome {
+                    dome_pipeline
+                } else {
+                    opaque_pipeline
+                };
+                if cur_bg != Some(bg) {
+                    pass.set_pipeline(bg);
+                    cur_bg = Some(bg);
+                }
                 self.encode_item(pass, item, view_rot, view_t);
             }
         }
@@ -743,32 +843,79 @@ impl Renderer {
                 0.0,
             ]);
             let bytes: Vec<u8> = mu.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let uniform = self.make_buffer("mesh uniform", &bytes, wgpu::BufferUsages::UNIFORM);
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("mesh"),
-                layout: &self.mesh_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&tex.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&night_tex.view),
-                    },
-                ],
-            });
-            pass.set_bind_group(1, &bind, &[]);
+            // F2: one persistent ring uniform buffer + bind groups cached per
+            // (day, night) texture pair, consumed with dynamic offsets — the
+            // old path created a buffer + bind group per group per frame.
+            let (buffer, off, bind) = self.group_uniform(&bytes, tex, night_tex);
+            self.queue.write_buffer(&buffer, off, &bytes);
+            pass.set_bind_group(1, &bind, &[off as wgpu::DynamicOffset]);
             pass.draw_indexed(start..start + len, 0, 0..1);
         }
+    }
+
+    /// Allocate the next ring slot for one group uniform and return the
+    /// (buffer, byte offset, bind group) triple. The bind group binds slot 0
+    /// of the ring only; the dynamic offset picks this group's slot, so one
+    /// bind group serves every group that shares a texture pair, forever
+    /// (keyed by `GpuTexture` id: a re-upload gets a fresh id, never a stale
+    /// bind group).
+    fn group_uniform(
+        &self,
+        bytes: &[u8],
+        tex: &GpuTexture,
+        night: &GpuTexture,
+    ) -> (wgpu::Buffer, u64, wgpu::BindGroup) {
+        debug_assert_eq!(bytes.len() as u64, MESH_UNIFORM_BYTES);
+        let key = (tex.id, night.id);
+        let (buffer, off, slot_bytes, cached) = {
+            let mut slot = self.mesh_ring.borrow_mut();
+            let ring = slot.get_or_insert_with(|| MeshRing::new(&self.device, 64));
+            let off = ring.next_slot(&self.device);
+            (
+                ring.buffer.clone(),
+                off,
+                ring.slot_bytes,
+                ring.binds.get(&key).cloned(),
+            )
+        };
+        if let Some(bind) = cached {
+            return (buffer, off, bind);
+        }
+        MESH_BIND_GROUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mesh"),
+            layout: &self.mesh_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(
+                        buffer
+                            .slice(0..slot_bytes)
+                            .try_into()
+                            .expect("sized ring slice"),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&tex.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&night.view),
+                },
+            ],
+        });
+        self.mesh_ring
+            .borrow_mut()
+            .as_mut()
+            .expect("ring live")
+            .binds
+            .insert(key, bind.clone());
+        (buffer, off, bind)
     }
 
     fn read_back(&self, staging: &wgpu::Buffer) -> Result<Vec<u8>, RendererError> {
@@ -843,6 +990,9 @@ pub(crate) struct Core {
     /// T24: alpha-blend variants (see [`Renderer::transparent_pipeline`]).
     pub(crate) transparent_pipeline: wgpu::RenderPipeline,
     pub(crate) transparent_offscreen_pipeline: Option<wgpu::RenderPipeline>,
+    /// Background (starfield dome) pipeline: no depth test, no depth write.
+    pub(crate) dome_pipeline: wgpu::RenderPipeline,
+    pub(crate) dome_offscreen_pipeline: Option<wgpu::RenderPipeline>,
     pub(crate) mesh_bgl: wgpu::BindGroupLayout,
     pub(crate) sampler: wgpu::Sampler,
     pub(crate) default_texture: GpuTexture,
@@ -869,7 +1019,17 @@ pub(crate) fn make_core(
     let mesh_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("mesh"),
         entries: &[
-            uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT),
+            // F2: dynamic-offset uniform (per-group slot in the ring buffer).
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -906,6 +1066,9 @@ pub(crate) fn make_core(
         address_mode_w: wgpu::AddressMode::ClampToEdge,
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
+        // Mip-trilinear: textures carry a full CPU mip chain (AUDIT_MIPLOD §1);
+        // on 1-level textures (1x1 fallbacks) LOD clamps to 0, pixels unchanged.
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
         ..Default::default()
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -919,81 +1082,111 @@ pub(crate) fn make_core(
     // every renderer needs an alpha-blend variant for the transparent block
     // (same shader, vertex layout and bind group layouts; only the fragment
     // blend state and depth-write differ).
-    let build_pipeline =
-        |fmt: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, depth_write: bool| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("orbiter"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: VERTEX_STRIDE,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &[
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x3,
-                                offset: 0,
-                                shader_location: 0,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x3,
-                                offset: 12,
-                                shader_location: 1,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x2,
-                                offset: 24,
-                                shader_location: 2,
-                            },
-                        ],
-                    })],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None, // msh winding is not guaranteed
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: Default::default(),
+    let build_pipeline = |fmt: wgpu::TextureFormat,
+                          blend: Option<wgpu::BlendState>,
+                          depth_write: bool,
+                          depth_test: bool| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("orbiter"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: VERTEX_STRIDE,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 12,
+                            shader_location: 1,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 24,
+                            shader_location: 2,
+                        },
+                    ],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None, // msh winding is not guaranteed
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(depth_write),
+                depth_compare: Some(if depth_test {
+                    wgpu::CompareFunction::Less
+                } else {
+                    // Background layer (starfield dome): always passes,
+                    // never occludes and is never occluded — see
+                    // `dome_pipeline`.
+                    wgpu::CompareFunction::Always
                 }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: fmt,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-    let pipeline = build_pipeline(color_format, None, true);
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: fmt,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let pipeline = build_pipeline(color_format, None, true, true);
     // T24: alpha blending (src-alpha, one-minus-src-alpha) with depth TEST on
     // (occlusion by opaque geometry stays exact) and depth WRITE off (no
     // hard-occlusion of later transparent draws; order comes from the
     // back-to-front sort in `encode_items`).
-    let transparent_pipeline =
-        build_pipeline(color_format, Some(wgpu::BlendState::ALPHA_BLENDING), false);
-    let (offscreen_pipeline, transparent_offscreen_pipeline) =
+    let transparent_pipeline = build_pipeline(
+        color_format,
+        Some(wgpu::BlendState::ALPHA_BLENDING),
+        false,
+        true,
+    );
+    // Starfield dome: a BACKGROUND layer, not scene geometry. As a depth-
+    // writing opaque surface at 0.8*far it occluded every body whose view
+    // depth landed in (0.8*far, far) — planets vanished/popped mid-zoom.
+    // No test + no write, drawn first (caller order), makes it pure sky.
+    let dome_pipeline = build_pipeline(color_format, None, false, false);
+    let (offscreen_pipeline, transparent_offscreen_pipeline, dome_offscreen_pipeline) =
         if color_format == wgpu::TextureFormat::Rgba8Unorm {
-            (None, None)
+            (None, None, None)
         } else {
             (
-                Some(build_pipeline(wgpu::TextureFormat::Rgba8Unorm, None, true)),
+                Some(build_pipeline(
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    None,
+                    true,
+                    true,
+                )),
                 Some(build_pipeline(
                     wgpu::TextureFormat::Rgba8Unorm,
                     Some(wgpu::BlendState::ALPHA_BLENDING),
+                    false,
+                    true,
+                )),
+                Some(build_pipeline(
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    None,
+                    false,
                     false,
                 )),
             )
@@ -1041,8 +1234,7 @@ pub(crate) fn make_core(
                 depth_or_array_layers: 1,
             },
         );
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        GpuTexture { texture: tex, view }
+        GpuTexture::new(tex)
     };
     let default_texture = solid("white", [255, 255, 255, 255]);
     // T49: black night fallback — invisible even if a flag mistake let a
@@ -1055,6 +1247,8 @@ pub(crate) fn make_core(
         offscreen_pipeline,
         transparent_pipeline,
         transparent_offscreen_pipeline,
+        dome_pipeline,
+        dome_offscreen_pipeline,
         mesh_bgl,
         sampler,
         default_texture,

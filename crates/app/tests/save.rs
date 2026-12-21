@@ -84,6 +84,7 @@ fn save_roundtrip_preserves_burned_orbit_state() {
         mjd,
         Some(name.as_str()),
         Some(&dir),
+        &[],
     )
     .expect("save ok");
     assert_eq!(saved.parent().unwrap(), dir, "--save-dir honoured");
@@ -161,8 +162,16 @@ fn save_collision_gets_suffix() {
     }
     assert!(blocked >= 1, "placeholder write");
 
-    let saved = save_scenario(&scenario, &path, &sims, mjd, focus.as_deref(), Some(&dir))
-        .expect("save ok despite collision");
+    let saved = save_scenario(
+        &scenario,
+        &path,
+        &sims,
+        mjd,
+        focus.as_deref(),
+        Some(&dir),
+        &[],
+    )
+    .expect("save ok despite collision");
     let fname = saved.file_name().unwrap().to_string_lossy().into_owned();
     eprintln!("collision save -> {fname}");
     // No clobber, checked DETERMINISTICALLY: every placeholder we planted
@@ -201,7 +210,7 @@ fn save_default_dir_is_scenario_dir() {
     let (scenario, _, mjd, sims) = build_iss_sims();
     let dir = temp_scratch("def");
     let fake_path = dir.join("myworld.scn"); // file need not exist for the dir logic
-    let saved = save_scenario(&scenario, &fake_path, &sims, mjd, None, None).expect("save ok");
+    let saved = save_scenario(&scenario, &fake_path, &sims, mjd, None, None, &[]).expect("save ok");
     assert_eq!(saved.parent().unwrap(), dir);
     assert!(saved.to_string_lossy().contains("myworld_saved_"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -221,7 +230,8 @@ fn wire_docks_survives_into_f9_save() {
         "fixture pair must dock after wiring"
     );
     let dir = temp_scratch("dock");
-    let saved = save_scenario(&scenario, &path, &sims, mjd, None, Some(&dir)).expect("save ok");
+    let saved =
+        save_scenario(&scenario, &path, &sims, mjd, None, Some(&dir), &[]).expect("save ok");
     let text = std::fs::read_to_string(&saved).expect("read saved");
     assert!(text.contains("DOCKINFO"), "F9 save must persist the dock");
     let reload = dir.join("reload.scn");

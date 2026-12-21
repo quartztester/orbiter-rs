@@ -564,6 +564,9 @@ pub struct VesselSim {
     /// derived from the partner every step and its own thrust/attitude
     /// controls are ignored (v0 limit, logged not panicked).
     pub dock: Option<DockLink>,
+    /// One-shot latch for the docked-controls-ignored stderr notice
+    /// (re-armed by `dock`); step() runs many substeps per frame.
+    pub warned_docked: bool,
     /// T44 (issue #5): this vessel's docking ports (body frame). Default:
     /// one origin port on nose +Z; classes with a documented upstream port
     /// (DG) get it from [`crate::dockcap::hardpoints_for_class`].
@@ -624,6 +627,7 @@ impl VesselSim {
             rcs_empty: false,
             atm: None,
             dock: None,
+            warned_docked: false,
             hardpoints: crate::dockcap::hardpoints_for_class(""),
             undock_t: f64::MIN,
             ap: crate::autopilot::Autopilot::default(),
@@ -687,6 +691,7 @@ impl VesselSim {
         let (rp, rs) = (partner.state, self.state);
         let d_off = partner.att().to_mat3().tmul(rs.pos - rp.pos);
         let q_off = quat_mul(quat_conj(partner.att()), self.att()).normalized();
+        self.warned_docked = false;
         self.dock = Some(DockLink {
             partner: partner_name.to_string(),
             own_port: own_port.to_string(),
@@ -1078,9 +1083,15 @@ impl VesselSim {
                         || self.attitude.is_some()
                         || self.ap.kind().is_some()
                     {
-                        eprintln!(
-                            "debug: docked vessel controls ignored (T30 v0: state is partner-derived)"
-                        );
+                        // F4 (arch audit): step() runs up to dt_sim/10
+                        // substeps per frame, so an ungated eprintln
+                        // flooded hundreds of stderr lines per frame.
+                        if !self.warned_docked {
+                            eprintln!(
+                                "debug: docked vessel controls ignored (T30 v0: state is partner-derived)"
+                            );
+                            self.warned_docked = true;
+                        }
                     }
                     self.t += dt;
                     return;

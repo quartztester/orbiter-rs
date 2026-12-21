@@ -844,6 +844,31 @@ impl VesselModels {
             .map(|(_, _, p, r)| (&p[..], *r))
     }
 
+    /// Metres from a vessel's origin to the lowest point of its visible mesh
+    /// (0 when the origin is already the lowest point). Upstream meshes are
+    /// authored origin-at-centre (DeltaGlider: y -2.57..2.37), and a landed
+    /// state puts the ORIGIN at surface altitude, so drawing the origin there
+    /// buries the belly under the pad deck — the windowed dg_launch startup
+    /// void. `scenario_items_live` raises a landed hull by this clearance so
+    /// its lowest point rests ON the surface (Orbiter's ground-contact
+    /// convention); sim state and camera stay on the physical origin.
+    pub fn ground_clearance(&self, class: &str) -> f64 {
+        self.models
+            .iter()
+            .find(|(c, _, _, _)| c.eq_ignore_ascii_case(class))
+            .map(|(_, m, _, _)| {
+                let min_y = m
+                    .groups
+                    .iter()
+                    .filter(|g| g.visible)
+                    .flat_map(|g| g.vertices.iter())
+                    .map(|v| v.pos.y)
+                    .fold(0.0f64, f64::min);
+                (-min_y).max(0.0)
+            })
+            .unwrap_or(0.0)
+    }
+
     /// T46 / issue #6 seam (driven by future gear/bay animation, issue #13):
     /// set group `group` (index into the class mesh's parsed `groups`)
     /// visible/hidden and re-upload that class's parts. Hidden groups are
@@ -943,9 +968,20 @@ pub fn vessel_attitude(v: &scn::Vessel) -> Mat3 {
             .filter_map(|s| s.parse().ok())
             .collect();
         if w.len() >= 3 {
-            return Mat3::rotation_z(w[2].to_radians())
-                * Mat3::rotation_y(w[1].to_radians())
-                * Mat3::rotation_x(w[0].to_radians());
+            // Upstream AROT triple is NOT the positive-angle Rz·Ry·Rx
+            // product: the upstream AROT->rotation matrix is
+            // Rx(-x)·Ry(-y)·Rz(-z) (== transpose(RzRyRx), obcore
+            // Quat::from_euler_arot, verified vs Util.h EulerAngles). The
+            // old positive-angle product was its transpose -> every scn
+            // vessel with an `AROT x y z` line sat in the INVERSE attitude.
+            // Route through obcore so scn and persist/state-files share one
+            // AROT convention.
+            return obcore::Quat::from_euler_arot(obcore::Vec3::new(
+                w[0].to_radians(),
+                w[1].to_radians(),
+                w[2].to_radians(),
+            ))
+            .to_mat3();
         }
     }
     Mat3::IDENTITY
@@ -1154,6 +1190,15 @@ pub fn scenario_items_live<'a>(
                 None if is_landed(v) => landed_attitude(eph, mjd, v, base),
                 None => vessel_attitude(v),
             };
+        // Ground contact: a LANDED hull draws with its lowest mesh point ON
+        // the surface, not its origin 2-3 m sunk below the pad deck/tarmac
+        // (the dg_launch startup void: deck + tarmac occluded 64% of hull px
+        // from the pad chase camera). Physics/camera keep the origin state.
+        let pos = if is_landed(v) {
+            pos + rot * Vec3::Y * models.ground_clearance(class)
+        } else {
+            pos
+        };
         let ldir = (Vec3::ZERO - pos).normalized(); // REAL sun (heliocentric render frame)
         let light = [ldir.x as f32, ldir.y as f32, ldir.z as f32];
         let (parts, radius): (Vec<(&GpuMesh, [f32; 4], Option<&TextureSet>)>, f64) =
@@ -1220,6 +1265,7 @@ pub fn scenario_items_live<'a>(
                 lit: !dbg_lit_off,
                 light_override: true,
                 transparent: false,
+                dome: false,
             });
         }
     }

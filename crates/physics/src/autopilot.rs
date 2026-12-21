@@ -168,7 +168,11 @@ fn enu(sim: &VesselSim) -> (Vec3, Vec3, Vec3) {
         n = Vec3::X - up * up.x;
     }
     let north = n.normalized();
-    let east = up.cross(north);
+    // ENU must be right-handed: east = north x up. `up x north` is WEST —
+    // the mirrored east made heading_of/Heading-hold a mirrored compass
+    // (target east nosed the vessel west); every in-repo test measured
+    // heading through the same flipped basis, so none caught it.
+    let east = north.cross(up);
     (east, north, up)
 }
 

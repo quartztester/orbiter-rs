@@ -152,6 +152,7 @@ fn t66_addon_vessels_render() {
                 lit: true,
                 light_override: true,
                 transparent: false,
+                dome: false,
             })
             .collect();
         r.set_camera_full(

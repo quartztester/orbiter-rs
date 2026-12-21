@@ -51,6 +51,8 @@ struct Probe {
     warp: f64,
     yaw: f64,
     pitch: f64,
+    dist: f64,
+    chase: f64,
     fi: i64,
     panel: u8,
 }
@@ -87,10 +89,21 @@ fn run_windowed_env(
     }
     let out = cmd.output().expect("spawn xvfb-run + orbiter-app");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if out.status.code() == Some(2) && stdout.is_empty() {
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    // Exit 2 with empty stdout is ALSO the app's arg/script-parse error code
+    // (main.rs) — skipping on it alone let binding-table regressions print
+    // SKIP and pass. Only skip when the harness itself says there is no X.
+    if out.status.code() == Some(2)
+        && stdout.is_empty()
+        && (stderr.contains("xvfb-run") || stderr.contains("Xvfb"))
+    {
         eprintln!("SKIP: no display available for xvfb smoke");
         return None;
     }
+    assert!(
+        out.status.code() != Some(2) || stderr.is_empty() || !stdout.is_empty(),
+        "app exited 2 (arg/script parse failure):\n{stderr}"
+    );
     Some(Run {
         stdout,
         code: out.status.code().unwrap_or(-1),
@@ -149,6 +162,8 @@ fn parse_probes(stdout: &str) -> Vec<Probe> {
             warp: f64::NAN,
             yaw: f64::NAN,
             pitch: f64::NAN,
+            dist: f64::NAN,
+            chase: f64::NAN,
             fi: i64::MIN,
             panel: 0,
         };
@@ -183,6 +198,8 @@ fn parse_probes(stdout: &str) -> Vec<Probe> {
                 "warp" => p.warp = val.parse().unwrap_or(f64::NAN),
                 "yaw" => p.yaw = val.parse().unwrap_or(f64::NAN),
                 "pit" => p.pitch = val.parse().unwrap_or(f64::NAN),
+                "dist" => p.dist = val.parse().unwrap_or(f64::NAN),
+                "chase" => p.chase = val.parse().unwrap_or(f64::NAN),
                 "fi" => p.fi = val.parse().unwrap_or(i64::MIN),
                 "panel" => p.panel = val.parse().unwrap_or(0),
                 _ => (),
@@ -231,7 +248,12 @@ fn throttle_t_actually_accelerates_the_dg() {
     let ps = parse_probes(&r.stdout);
     let before = at(&ps, 10, "dg_launch");
     let after = at(&ps, 60, "dg_launch");
-    assert!(after.thr >= 0.0 && before.thr > 0.0, "T raised throttle");
+    assert!(
+        after.thr < before.thr,
+        "X at frame 60 must cut the throttle below the T-ramped level (before={}, after={})",
+        before.thr,
+        after.thr
+    );
     // `thrN` is the sim's effective thrust as of the PREVIOUS frame's
     // sync_flight (the probe prints after routing, sync runs in draw):
     // frame 30 must already show the 2 x step burn armed.
@@ -528,4 +550,58 @@ fn focus_cycles_time_panel_opens_esc_menu_state() {
     assert_ne!(f1.fi, f2.fi, "F must cycle the focus vessel");
     assert_eq!(f1.panel, 0);
     assert_eq!(o.panel, 1, "O must open the time panel");
+}
+
+/// I-3 (test audit): Pilot-mode zoom (Q/E drive `chase_dist`, app
+/// `run_command` Pilot branch) was invisible to probes — the only zoom
+/// path in the default flight mode had zero coverage. Pins direction,
+/// monotonicity and the CHASE_MIN..CHASE_MAX clamps.
+#[test]
+fn pilot_q_e_zoom_changes_chase_distance() {
+    let scn = repo_root().join("scenarios/dg_launch.scn");
+    let Some(r) = run_windowed(&[
+        scn.to_str().unwrap(),
+        "--frames",
+        "90",
+        "--width",
+        "320",
+        "--height",
+        "200",
+        "--input-script",
+        // One press = one discrete zoom step (no hold-repeat by design), so
+        // the E leg presses twice like the Q leg: frame-60 must read a step
+        // strictly beyond frame-40.
+        "10:Q+12:Q+30:^Q+40:E+42:E+60:^E",
+    ]) else {
+        return;
+    };
+    assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
+    let ps = parse_probes(&r.stdout);
+    let q1 = at(&ps, 10, "dg_launch");
+    let q2 = at(&ps, 12, "dg_launch");
+    let held = at(&ps, 30, "dg_launch");
+    let e1 = at(&ps, 40, "dg_launch");
+    let e2 = at(&ps, 60, "dg_launch");
+    assert_eq!(q1.mode, "PILOT", "dg_launch spawns in Pilot");
+    assert!(
+        q2.chase <= q1.chase && held.chase <= q1.chase,
+        "Q must pull the chase cam in: {} -> {} -> {}",
+        q1.chase,
+        q2.chase,
+        held.chase
+    );
+    assert!(
+        e2.chase > e1.chase && e1.chase > held.chase,
+        "E must push the chase cam back out: {} -> {} -> {}",
+        held.chase,
+        e1.chase,
+        e2.chase
+    );
+    for p in &ps {
+        assert!(
+            p.chase >= 20.0 - 1e-6 && p.chase <= 5000.0 + 1e-6,
+            "chase={} outside CHASE_MIN..CHASE_MAX",
+            p.chase
+        );
+    }
 }

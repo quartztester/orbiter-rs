@@ -104,7 +104,7 @@ fn save_without_focus_writes_no_focus_block() {
 
     // stale dangling focus (e.g. focus name carried over from a deleted
     // vessel) must be filtered out by save_scenario itself
-    let saved = save_scenario(&sc, &fake_path, &sims, mjd, Some("Ghost"), Some(&dir))
+    let saved = save_scenario(&sc, &fake_path, &sims, mjd, Some("Ghost"), Some(&dir), &[])
         .expect("save ok without focus");
     let text = std::fs::read_to_string(&saved).expect("readable");
     assert!(
@@ -158,7 +158,7 @@ fn zero_vessel_scenario_boot_step_save() {
     let dir = temp_scratch("zero");
     let fake_path = dir.join("empty.scn");
     let saved =
-        save_scenario(&sc, &fake_path, &sims, mjd, None, Some(&dir)).expect("empty save ok");
+        save_scenario(&sc, &fake_path, &sims, mjd, None, Some(&dir), &[]).expect("empty save ok");
     let saved_text = std::fs::read_to_string(&saved).expect("readable");
     let back = scn::parse_str(&saved_text).expect("empty save reloads");
     assert!(back.vessels.is_empty());

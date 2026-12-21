@@ -303,6 +303,7 @@ fn t81_spawned_addon_vessel_draws_real_hull() {
             lit: it.lit,
             light_override: it.light_override,
             transparent: it.transparent,
+            dome: it.dome,
         })
         .collect();
     let studio = renderer::RenderView {

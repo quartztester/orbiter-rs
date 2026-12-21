@@ -1,0 +1,32 @@
+# SKIP-guard whitelist (.github/workflows/ci.yml "Fail on unapproved SKIPs").
+# One fixed-string SUBSTRING per line (grep -F -f); any printed "SKIP:" line
+# containing one of these is expected-environment, everything else is red.
+# To un-cap a suite for CI: give it its missing input (submodule, env var,
+# fixtures, binary) and delete the matching line — then a future skip of
+# that suite fails the leg instead of masquerading as a pass.
+# NEVER add here: "no GPU adapter", "no headless renderer", "xvfb", "display".
+#
+# --- SSV submodule not checked out in CI (shallow submodule, huge tree) ---
+SKIP: SSV
+for the SSV addon build
+SKIP: STS-61G scenario not present
+SKIP: Addon/ext/SSV_Atlantis.so not built
+# --- upstream reference tree absent (ORBITER_REF is a local dev tree) ---
+SKIP: reference tree not present
+needs ORBITER_REF
+# --- third-party addon candidate sources absent (ADDON_SRC defaults to a
+#     local dev path; the builds need sources CI does not vendor) ---
+SKIP: addon sources (ADDON_SRC)
+SKIP: prepared ext addon .so absent
+SKIP: no C++ toolchain / addon .so
+capability gate
+SKIP: build gate
+# --- wine-only shim probes: opt-in (ORBITER_LEGACY_PROBE=1) + a docker
+#     wine32mgw:probe image + binary fixtures CI does not carry ---
+SKIP: wine probe
+set ORBITER_LEGACY_PROBE=1
+SKIP: no docker CLI or wine32mgw
+SKIP: Pylon binary fixtures absent
+# --- external binaries CI does not ship / transient host state ---
+SKIP: RAGC_BIN not set
+SKIP: 127.0.0.1:19697 busy

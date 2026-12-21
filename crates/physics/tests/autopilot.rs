@@ -380,3 +380,23 @@ fn toggle_latches_and_cycle_covers_all_modes() {
         .to_degrees();
     assert!(err < 1.0, "ATT HOLD drifted {err} deg in 60 s");
 }
+
+/// ENU handedness regression: standing at lon 0 on the equator (up = +X,
+/// spin pole +Z), a nose along +Y points TRUE east and must read a
+/// compass heading of +90 deg, not -90. Every other heading test measures
+/// the error through `heading_of` itself and is therefore blind to a
+/// mirrored basis; this one pins the physical direction.
+#[test]
+fn heading_compass_is_right_handed() {
+    let mut sim = VesselSim::orbital(
+        VesselConfig::default(),
+        earth0(),
+        BodyState::new(Vec3::new(R + 2.0e5, 0.0, 0.0), Vec3::ZERO),
+    );
+    sim.state.quat = Some(quat_from_rot(look_rot(Vec3::Y, Vec3::X)));
+    let h = autopilot::heading_of(&sim);
+    assert!(
+        (h - std::f64::consts::FRAC_PI_2).abs() < 1e-9,
+        "nose +Y at lon 0 is east: heading {h} rad"
+    );
+}

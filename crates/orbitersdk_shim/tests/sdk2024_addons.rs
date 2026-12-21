@@ -135,7 +135,7 @@ fn sdk2024_vessel4_fixture_spawns_and_steps() {
     assert_eq!(max_thrust, 1.0e5, "2024 CreateThruster maxth0 readback");
     assert_eq!(dir3, [0.0, 0.0, 1.0], "thruster dir readback");
     for i in 0..10 {
-        reg.pre_step(&vessel, 0.1 * (i as f64 + 1.0), 0.1, 0);
+        reg.pre_step(&vessel, 0.1 * (i as f64 + 1.0), 0.1, 0, 59000.0);
     }
     drop(vessel); // AddonVessel::destroy -> clean
     assert!(

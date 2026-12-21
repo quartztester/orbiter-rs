@@ -35,6 +35,7 @@ pub(crate) struct SurfaceState {
     pub(crate) format: wgpu::TextureFormat,
     /// `make_core` pipeline built for `format` — same shader, same layouts.
     pub(crate) pipeline: wgpu::RenderPipeline,
+    pub(crate) dome_pipeline: wgpu::RenderPipeline,
     pub(crate) depth_view: wgpu::TextureView,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -46,6 +47,15 @@ pub struct SurfaceFrame {
     surface_texture: wgpu::SurfaceTexture,
     view: wgpu::TextureView,
     encoder: Option<wgpu::CommandEncoder>,
+}
+
+/// True only when `next` is a non-zero extent that differs from the
+/// currently-configured one `cur`. Some WMs / hiDPI jitter fire duplicate
+/// `Resized` events at the current size; reconfiguring the swapchain for
+/// those frees its buffers-for-recreate every event and can starve present.
+/// `Renderer::resize_surface` short-circuits on this (t91 pins the table).
+pub fn needs_reconfigure(cur: (u32, u32), next: (u32, u32)) -> bool {
+    next.0 != 0 && next.1 != 0 && next != cur
 }
 
 impl Renderer {
@@ -190,6 +200,14 @@ impl Renderer {
             offscreen_pipeline: core.offscreen_pipeline,
             transparent_pipeline: core.transparent_pipeline,
             transparent_offscreen_pipeline: core.transparent_offscreen_pipeline,
+            // On a surface renderer the headless-format pipeline IS the
+            // offscreen (capture) pipeline; swapchain draws use
+            // SurfaceState.pipeline.
+            dome_pipeline: core
+                .dome_offscreen_pipeline
+                .clone()
+                .unwrap_or(core.dome_pipeline.clone()),
+            dome_offscreen_pipeline: core.dome_offscreen_pipeline,
             mesh_bgl: core.mesh_bgl,
             sampler: core.sampler,
             default_texture: core.default_texture,
@@ -211,10 +229,13 @@ impl Renderer {
                 config: config.clone(),
                 format,
                 pipeline: core.pipeline,
+                dome_pipeline: core.dome_pipeline,
                 depth_view,
                 width: config.width,
                 height: config.height,
             }),
+            mesh_ring: std::cell::RefCell::new(None),
+            sky_gpu: std::cell::RefCell::new(None),
         })
     }
 
@@ -242,7 +263,7 @@ impl Renderer {
         let Some(s) = surface.as_mut() else {
             return;
         };
-        if width == 0 || height == 0 || (width == s.width && height == s.height) {
+        if !needs_reconfigure((s.width, s.height), (width, height)) {
             return;
         }
         // The surface must not be reconfigured while a surface texture is
@@ -262,6 +283,14 @@ impl Renderer {
         .create_view(&wgpu::TextureViewDescriptor::default());
         s.width = width;
         s.height = height;
+        // Issue: `write_frame_uniform` builds the projection from the
+        // Renderer-level extent (and bodies.rs tessellation / UI scaling
+        // read `extent()`), but this function used to update only the
+        // SurfaceState copy — after any window resize or Settings
+        // resolution change the aspect ratio stayed stale and planets
+        // stretched. Keep both copies in lockstep.
+        self.width = width;
+        self.height = height;
     }
 
     /// Acquire the next swapchain image. `Ok(None)` = skip this frame
@@ -341,8 +370,13 @@ impl Renderer {
             }),
             ..Default::default()
         });
-        pass.set_pipeline(&s.pipeline);
-        self.encode_items(&mut pass, items, &self.transparent_pipeline);
+        self.encode_items(
+            &mut pass,
+            items,
+            &s.pipeline,
+            &self.transparent_pipeline,
+            &s.dome_pipeline,
+        );
         drop(pass);
     }
 
@@ -429,12 +463,16 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(self.offscreen_pipeline.as_ref().unwrap_or(&self.pipeline));
+            let opaque = self.offscreen_pipeline.as_ref().unwrap_or(&self.pipeline);
             let blend = self
                 .transparent_offscreen_pipeline
                 .as_ref()
                 .unwrap_or(&self.transparent_pipeline);
-            self.encode_items(&mut pass, items, blend);
+            let dome = self
+                .dome_offscreen_pipeline
+                .as_ref()
+                .unwrap_or(&self.dome_pipeline);
+            self.encode_items(&mut pass, items, opaque, blend, dome);
         }
         {
             // Same Load-op overlay contract as surface_overlay_pass, just

@@ -132,10 +132,10 @@ fn navmode_to_throttle_path_and_dockstate_msg() {
     reg.take_log();
 
     // PROGRADE (2) -> full throttle through clbkPreStep -> host outbox.
-    let lvl = reg.pre_step(&v, 10.0, 0.1, 2);
+    let lvl = reg.pre_step(&v, 10.0, 0.1, 2, 59000.0);
     assert_eq!(lvl, 1.0, "prograde must open the throttle");
     // KILLROT (0) -> cutoff.
-    let lvl = reg.pre_step(&v, 10.1, 0.1, 0);
+    let lvl = reg.pre_step(&v, 10.1, 0.1, 0, 59000.0);
     assert_eq!(lvl, 0.0);
     // navmode readback via the shim driving entry.
     assert_eq!(reg.navmode(&v, -1), 0);

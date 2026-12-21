@@ -158,6 +158,7 @@ fn t25_procedural_dg_headlines() {
             lit: true,
             light_override: true,
             transparent: false,
+            dome: false,
         })
         .collect();
     let empty: [f32; 4] = [0.0, 0.0, 0.0, 1.0];

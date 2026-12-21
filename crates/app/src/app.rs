@@ -622,6 +622,10 @@ struct EguiPainter {
     textures: std::collections::HashMap<egui::TextureId, EguiTexture>,
     uniform: wgpu::Buffer,
     uniform_bind: wgpu::BindGroup,
+    /// AUDIT_PERF F3: grow-only per-frame mesh buffers, reused across
+    /// frames (recreated only when the frame needs more bytes than ever).
+    vbuf: Option<wgpu::Buffer>,
+    ibuf: Option<wgpu::Buffer>,
 }
 
 const COPY_ALIGN: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -768,7 +772,33 @@ impl EguiPainter {
             textures: Default::default(),
             uniform,
             uniform_bind,
+            vbuf: None,
+            ibuf: None,
         }
+    }
+
+    /// AUDIT_PERF F3: keep one VERTEX/INDEX buffer per painter, grow-only;
+    /// the frame's payload is written in place otherwise. (write_buffer
+    /// lands at submit time, so primitives pack into disjoint offsets
+    /// within the frame instead of sharing offset 0.)
+    fn reuse_buf(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        slot: &mut Option<wgpu::Buffer>,
+        data: &[u8],
+        usage: wgpu::BufferUsages,
+        label: &str,
+    ) {
+        let need = data.len().max(4) as u64;
+        if slot.as_ref().map_or(0, |b| b.size()) < need {
+            *slot = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: need,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        queue.write_buffer(slot.as_ref().unwrap(), 0, data);
     }
 
     fn make_bind(
@@ -959,6 +989,10 @@ impl EguiPainter {
         queue.write_buffer(&self.uniform, 0, &bytes);
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.uniform_bind, &[]);
+        // AUDIT_PERF F3: collect the visible meshes, pack every primitive
+        // into ONE vertex + ONE index buffer write, draw with
+        // mesh-relative slices. Buffers are retained across frames.
+        let mut vis: Vec<(&egui::epaint::Mesh, u32, u32, u32, u32)> = Vec::new();
         for cp in primitives {
             let egui::epaint::Primitive::Mesh(mesh) = &cp.primitive else {
                 continue; // Clear/Callback: unused by the panel HUD
@@ -983,39 +1017,53 @@ impl EguiPainter {
             if x1 <= x0 || y1 <= y0 {
                 continue;
             }
-            pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-            let vbytes: Vec<u8> = mesh
-                .vertices
-                .iter()
-                .flat_map(|v| {
-                    [v.pos.x, v.pos.y, v.uv.x, v.uv.y]
-                        .into_iter()
-                        .flat_map(|f| f.to_le_bytes())
-                        .chain(v.color.to_array())
-                })
-                .collect();
-            let ibytes: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-            let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("egui-vertices"),
-                size: vbytes.len().max(4) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            queue.write_buffer(&vbuf, 0, &vbytes);
-            let ibuf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("egui-indices"),
-                size: ibytes.len().max(4) as u64,
-                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            queue.write_buffer(&ibuf, 0, &ibytes);
+            vis.push((mesh, x0, y0, x1 - x0, y1 - y0));
+        }
+        let mut vdata: Vec<u8> = Vec::new();
+        let mut idata: Vec<u8> = Vec::new();
+        // (v_off, i_off, n_idx) per visible primitive.
+        let mut spans: Vec<(u64, u64, u32)> = Vec::with_capacity(vis.len());
+        for (mesh, ..) in &vis {
+            let v_off = vdata.len() as u64;
+            let i_off = idata.len() as u64;
+            vdata.extend(mesh.vertices.iter().flat_map(|v| {
+                [v.pos.x, v.pos.y, v.uv.x, v.uv.y]
+                    .into_iter()
+                    .flat_map(|f| f.to_le_bytes())
+                    .chain(v.color.to_array())
+            }));
+            idata.extend(mesh.indices.iter().flat_map(|i| i.to_le_bytes()));
+            spans.push((v_off, i_off, mesh.indices.len() as u32));
+        }
+        Self::reuse_buf(
+            device,
+            queue,
+            &mut self.vbuf,
+            &vdata,
+            wgpu::BufferUsages::VERTEX,
+            "egui-vertices",
+        );
+        Self::reuse_buf(
+            device,
+            queue,
+            &mut self.ibuf,
+            &idata,
+            wgpu::BufferUsages::INDEX,
+            "egui-indices",
+        );
+        let (vb, ib) = (self.vbuf.as_ref().unwrap(), self.ibuf.as_ref().unwrap());
+        for ((mesh, x0, y0, sw, sh), (v_off, i_off, n_idx)) in vis.into_iter().zip(spans) {
+            pass.set_scissor_rect(x0, y0, sw, sh);
             let tex = self.textures.get(&mesh.texture_id).unwrap_or(&self.white);
             pass.set_bind_group(1, &tex.bind, &[]);
-            pass.set_vertex_buffer(0, vbuf.slice(..));
-            pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
+            pass.set_vertex_buffer(0, vb.slice(v_off..v_off + mesh.vertices.len() as u64 * 20));
+            pass.set_index_buffer(
+                ib.slice(i_off..i_off + n_idx as u64 * 4),
+                wgpu::IndexFormat::Uint32,
+            );
+            pass.draw_indexed(0..n_idx, 0, 0..1);
             stats.0 += 1;
-            stats.1 += mesh.indices.len() / 3;
+            stats.1 += n_idx as usize / 3;
         }
         stats
     }
@@ -1077,6 +1125,9 @@ pub struct Scene {
     /// render frame. None = snap on the next frame (scenario load, mode
     /// toggle, focus change).
     chase: Option<(String, obcore::Vec3, obcore::Vec3)>,
+    /// Last resolved camera target (F6 fallback when one frame's live
+    /// lookup fails; see `draw_frame`).
+    last_target_pos: Option<obcore::Vec3>,
     /// Chase distance (m); Pilot-mode wheel / Q-E drive it.
     chase_dist: f64,
     /// Issue #38: O-toggle — Orbiter-style time modulation panel open.
@@ -1138,15 +1189,22 @@ fn probe_line(scene: &Scene, frame: u64, tag: &str) {
     // camera state, focus index, time-panel flag. All `key=value` prefixed so
     // the playtest.rs parser (which consumes the three bare quat numbers)
     // ignores them.
+    // dock=1 while the focus vessel is docked (T: docking assertion for the
+    // windowed tests, replacing log heuristics on the DOCK notice).
+    let docked = focus_sim_index(scene)
+        .and_then(|i| scene.sims.get(i))
+        .is_some_and(|(_, s)| s.is_docked());
     let extra = format!(
-        " mjd={:.9} warp={:.1} yaw={:.6} pit={:.6} dist={:.1} fi={} panel={}",
+        " mjd={:.9} warp={:.1} yaw={:.6} pit={:.6} dist={:.1} chase={:.1} fi={} panel={} dock={}",
         scene.mjd.0,
         scene.controls.warp,
         scene.camera.yaw,
         scene.camera.pitch,
         scene.camera.distance,
+        scene.chase_dist,
         scene.focus_idx.map_or(-1, |i| i as i64),
         scene.time_panel_open as u8,
+        docked as u8,
     );
     match focus_sim_index(scene).and_then(|i| scene.sims.get(i)) {
         Some((_, s)) => {
@@ -1186,6 +1244,15 @@ fn startup_camera(
                 camera = OrbitCamera::from_view(target.clone(), &ev);
                 camera.min_distance = 100.0;
                 camera.max_distance = 3.0e11;
+                // earth_view's planes are sized for ONE launch-frame
+                // distance; from_view would freeze them into the orbit
+                // camera forever (far_m = 9*distance -> Moon/Sun
+                // far-clipped at every LEO zoom; near_m = 0.05*distance ->
+                // near-clip hole in the planet front cap when dollying in).
+                // The orbit camera spans 100 m .. 3e11 m, so use the same
+                // generous defaults OrbitCamera::new ships with.
+                camera.near = 0.001;
+                camera.far = 500.0;
             }
         }
     }
@@ -1261,6 +1328,7 @@ pub fn save_scenario(
     mjd: obcore::Mjd,
     focus: Option<&str>,
     save_dir: Option<&std::path::Path>,
+    addon_state: &[(&str, &str)],
 ) -> Result<std::path::PathBuf, String> {
     let dir = match save_dir {
         Some(d) => d.to_path_buf(),
@@ -1287,11 +1355,28 @@ pub fn save_scenario(
             (name.as_str(), body, sim)
         })
         .collect();
+    // CLASSNAME records ride along so a reload keeps class-owned behavior
+    // (addon class lookup, engine-spec table); vessels without a declared
+    // class save none, exactly like the original block.
+    let classes: Vec<(&str, &str)> = sims
+        .iter()
+        .filter_map(|(name, _)| {
+            scenario
+                .vessels
+                .iter()
+                .find(|v| v.name == *name)
+                .and_then(|v| v.class_name.as_deref())
+                .map(|c| (name.as_str(), c))
+        })
+        .collect();
     // Issue #4: a focus that no longer names a live vessel is dropped by
     // physics::persist::to_scn_text (null-focus save guard lives there).
-    let text = physics::persist::to_scn_text(&list, mjd, focus);
+    let text = physics::persist::to_scn_text_addon(&list, mjd, focus, addon_state, &classes);
     let ts = unix_seconds();
-    for n in 0u32.. {
+    // F5 (arch audit): an unbounded probe loop + unreachable!() meant an
+    // unwritable save dir (Settings typo, read-only FS) hung the whole
+    // game at 100% CPU on F9 instead of reporting the failure.
+    for n in 0u32..64 {
         let fname = if n == 0 {
             format!("{stem}_saved_{ts}.scn")
         } else {
@@ -1311,7 +1396,7 @@ pub fn save_scenario(
             return Ok(path);
         }
     }
-    unreachable!()
+    Err(format!("{}: cannot create save file", dir.display()))
 }
 
 /// T80 (issue #24): bridge-seed one flight sim per simulatable vessel —
@@ -1431,6 +1516,22 @@ pub fn apply_engine_specs(
                     ));
                 }
             }
+        }
+    }
+    // A2 (AUDIT_TODOS): an F9 save carries each vessel's CURRENT propellant
+    // mass as a `FUEL` record (physics::persist::to_scn_text). The spec fill
+    // above is the fresh-scenario full tank; on a reload the saved value
+    // wins, so a partially-burned vessel does not come back with full
+    // tanks. Runs after the fill (it must) and also for addon-backed
+    // vessels, whose sim.fuel is never adopted from DLL caps.
+    for (name, sim) in sims.iter_mut() {
+        if let Some(f) = scenario
+            .vessels
+            .iter()
+            .find(|x| &x.name == name)
+            .and_then(physics::persist::saved_fuel_kg)
+        {
+            sim.fuel = f;
         }
     }
 }
@@ -1567,7 +1668,25 @@ pub fn spawn_addon_vessels(
         .into_iter()
         .find(|p| p.is_file());
         let _seam = EnvSeam::set("ORBITER_VESSEL_CFG", cfg.as_deref());
-        let spawned = match vessel_block(scn_text, &v.name) {
+        // A1 (AUDIT_TODOS): a save written by this app stores the vessel's
+        // clbkSaveState capture as an `ADDON_STATE` record — feed that
+        // decoded block into clbkLoadStateEx so the DLL restores its own
+        // state (classic reload). A classic BEGIN_SHIPS block, when both
+        // exist, is fed first and the saved state overrides it line-wise.
+        let mut block = vessel_block(scn_text, &v.name);
+        if let Some((_, payload)) = v
+            .unknown
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("ADDON_STATE"))
+        {
+            if let Some(saved) = physics::persist::decode_addon_block(payload) {
+                block = Some(match block {
+                    Some(b) => b + &saved,
+                    None => saved,
+                });
+            }
+        }
+        let spawned = match block {
             Some(block) => addons.spawn_from_block(class, mjd.0, &block),
             None => addons.spawn(class, mjd.0),
         };
@@ -1641,13 +1760,20 @@ pub fn step_addon_sims(
     focus_name: Option<&str>,
     throttle: f64,
     dt_sim: f64,
+    mjd: f64,
 ) {
     // Issue #38 measurement: the old `(dt_sim / 10.0).ceil().max(1.0)`
     // degenerated for NEGATIVE dt_sim (reverse time): ceil of a negative
     // ratio is <= 0, max pinned it at 1, so a reverse warp 1000x frame
     // integrated one single -250 s RK4 step. abs() restores the 10 s
     // substep cap for reverse flow; positive frames are byte-identical.
-    let n_sub = (dt_sim.abs() / 10.0).ceil().max(1.0) as usize;
+    let mut n_sub = (dt_sim.abs() / 10.0).ceil().max(1.0) as usize;
+    // Paused frame (dt_sim == 0): do NOT pump clbkPreStep/step at all —
+    // mods that tick internal state per call (not per dt) drifted while
+    // paused, and the RK4 gravity evals were wasted CPU.
+    if dt_sim == 0.0 {
+        n_sub = 0;
+    }
     let dt = dt_sim / n_sub as f64;
     if let Some(i) = focus_name.and_then(|n| sims.iter().position(|(s, _)| s == n)) {
         let nominal = addon_nominal
@@ -1664,7 +1790,22 @@ pub fn step_addon_sims(
             .map(|(_, v)| &*v);
         for _ in 0..n_sub {
             if let Some(v) = av {
-                addons.pre_step(v, sim.t, dt, 0);
+                let cmd = addons.pre_step(v, sim.t, dt, 0, mjd);
+                // F2 (arch audit): the shim's documented contract is that
+                // pre_step RETURNS the addon-commanded throttle; it was
+                // discarded, so oapiSetThrottle from any DLL had zero
+                // effect. 0 = no command (DLL never called SetThrottle, or
+                // cleared) and must not clobber keyboard throttle — only a
+                // positive command takes over, applied AFTER the pre-loop
+                // keyboard sync so the addon's autopilot wins per contract.
+                if cmd > 0.0 {
+                    let nominal = addon_nominal
+                        .iter()
+                        .find(|(an, _)| an == name)
+                        .map(|(_, t)| *t)
+                        .unwrap_or_else(|| physics::VesselConfig::default().thrust_n);
+                    sync_flight(sim, cmd.clamp(0.0, 1.0), nominal);
+                }
             }
             sim.step(dt);
             if let Some(v) = av {
@@ -1847,6 +1988,7 @@ pub fn build_scene(
         addon_vessels,
         addon_nominal,
         chase: None,
+        last_target_pos: None,
         chase_dist: camera::CHASE_DIST0,
         time_panel_open: false,
         start_mjd: mjd,
@@ -2253,6 +2395,13 @@ impl App {
     /// Apply a UiState transition, dropping the scene + rescanning menu
     /// entries when leaving any sim state for the plain menu.
     fn apply_ui(&mut self, next: UiState) {
+        // F3 (input audit): pad axis events are dropped while ui != Sim, so
+        // a stick/trigger released under the Esc/settings overlay left its
+        // latch running the sim (throttle ramped to full behind the menu).
+        // Clear the latches on EVERY state transition; held keys re-latch
+        // with their next event.
+        self.pad_rcs = [0.0; 3];
+        self.pad_throttle = 0.0;
         if !next.in_sim() && self.scene.is_some() {
             self.scene = None;
         }
@@ -2433,12 +2582,19 @@ impl App {
         use winit::event::DeviceEvent as DE;
         match event {
             DE::MouseMotion { delta } => {
+                // F2 (input audit): on X11 winit forwards EVERY XInput2
+                // analog valuator as MouseMotion ("we assume every device
+                // with analog axes is a pointing device" — winit
+                // event_processor.rs:1448), so a gamepad's first left-stick
+                // move used to permanently block its own DeviceId via
+                // note_non_pad. Registration stays gated on axis >= 2 (a
+                // mouse never emits Motion there), and a device that is
+                // already a registered pad must not also drive the camera
+                // through this pointer path (X11 double-feed).
                 // T36: camera input only reaches the camera in the plain
                 // sim state (menu/overlays own the mouse — egui already
-                // received the event). A device producing pointer motion is
-                // never a pad (T45 classification).
-                self.pads.note_non_pad(&device_id);
-                if self.ui != UiState::Sim {
+                // received the event).
+                if self.pads.is_pad(&device_id) || self.ui != UiState::Sim {
                     return;
                 }
                 let dir = self.effective_save_dir();
@@ -2717,17 +2873,25 @@ impl App {
                     }
                     return;
                 }
-                UiState::Sim => {
-                    if code == KeyCode::KeyQ && self.egui_ctx.memory(|m| m.focused().is_some()) {
-                        return;
-                    }
-                }
+                // F7 (input audit): this guard blocked Q/E camera zoom
+                // whenever a time-panel button kept egui focus (one click
+                // = the key "randomly stopped working"). No text field
+                // exists in UiState::Sim, so there is nothing to protect.
+                UiState::Sim => {}
             }
         }
         match event {
             // Ctrl+wheel is the UI zoom gesture (draw_frame ->
-            // apply_zoom_delta); keep it out of the camera.
-            WindowEvent::MouseWheel { delta, .. } if !self.mods.state().control_key() => {
+            // apply_zoom_delta); keep it out of the camera. F5 (input
+            // audit): wheel also reached the hidden camera whenever egui
+            // owned the pointer (time-panel/Esc-overlay scrolling zoomed
+            // the scene at the same time) — gate to plain Sim + no egui
+            // pointer grab.
+            WindowEvent::MouseWheel { delta, .. }
+                if !self.mods.state().control_key()
+                    && self.ui == UiState::Sim
+                    && !self.egui_ctx.egui_wants_pointer_input() =>
+            {
                 let d = match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y as f64,
                     MouseScrollDelta::PixelDelta(p) => p.y / 50.0,
@@ -2739,6 +2903,7 @@ impl App {
                     winit::event::KeyEvent {
                         physical_key,
                         state,
+                        repeat,
                         ..
                     },
                 ..
@@ -2747,6 +2912,16 @@ impl App {
                 // attitude latch (see `controls::classify`).
                 if let Some(action) = key_action(physical_key) {
                     let pressed = matches!(state, ElementState::Pressed);
+                    // F4 (input audit): OS auto-repeat (~30 Hz) used to
+                    // reach every action in Sim — held C/O/F/X toggles
+                    // thrashed modes/panels/focus and re-snapped the chase
+                    // cam every 33 ms. Repeats only help actions that
+                    // accumulate per event (throttle ramp); Look rotation
+                    // is level-latched (F6) and needs none.
+                    if *repeat && !matches!(action, KeyAction::ThrottleUp | KeyAction::ThrottleDown)
+                    {
+                        return;
+                    }
                     self.route_key(action, pressed);
                 }
             }
@@ -2829,8 +3004,8 @@ impl App {
                     // offset, no re-settle logic).
                     let steps = match &ev {
                         camera::InputEvent::Scroll(a) => Some(*a * camera_speed),
-                        camera::InputEvent::KeyPress(camera::Key::ZoomIn) => Some(1.0),
-                        camera::InputEvent::KeyPress(camera::Key::ZoomOut) => Some(-1.0),
+                        camera::InputEvent::KeyPress(camera::Key::ZoomIn) => Some(camera_speed),
+                        camera::InputEvent::KeyPress(camera::Key::ZoomOut) => Some(-camera_speed),
                         _ => None,
                     };
                     if let Some(a) = steps {
@@ -2904,6 +3079,22 @@ impl App {
             }
             controls::Command::Save => {
                 let focus = scene.hud.focused.clone();
+                // A1 (AUDIT_TODOS): capture each addon vessel's DLL state
+                // (clbkSaveState through the shim capture stream) and write
+                // it into the save as a versioned one-line ADDON_STATE
+                // record; spawn_addon_vessels feeds it back on reload.
+                let addon_blobs: Vec<(String, String)> = scene
+                    .addon_vessels
+                    .iter()
+                    .filter_map(|(n, v)| {
+                        v.save_state()
+                            .map(|b| (n.clone(), physics::persist::encode_addon_block(&b)))
+                    })
+                    .collect();
+                let addon_state: Vec<(&str, &str)> = addon_blobs
+                    .iter()
+                    .map(|(n, p)| (n.as_str(), p.as_str()))
+                    .collect();
                 match save_scenario(
                     &scene.scenario,
                     &scene.scenario_path,
@@ -2911,6 +3102,7 @@ impl App {
                     scene.mjd,
                     focus.as_deref(),
                     save_dir,
+                    &addon_state,
                 ) {
                     Ok(p) => println!("saved scenario: {}", p.display()),
                     Err(e) => eprintln!("error: save: {e}"),
@@ -2941,7 +3133,14 @@ impl App {
                     }
                 }
             }
-            controls::Command::ModeChanged(_) => scene.chase = None,
+            controls::Command::ModeChanged(_) => {
+                scene.chase = None;
+                // F6: the release of a held Look key routes through Pilot
+                // classify (Pilot attitude) and never reaches the camera —
+                // drop the levels on mode switch so they can't stick.
+                scene.camera.level_yaw = 0.0;
+                scene.camera.level_pitch = 0.0;
+            }
             controls::Command::Quit | controls::Command::None => (),
             // T45: pad axis levels and the Start-menu transition are owned
             // by `App::apply_pad_command` / `on_device_event` — they never
@@ -3035,9 +3234,13 @@ impl App {
             // thruster for any nonzero level; the deadzone already zeroed
             // the near-centre band).
             if *pad_throttle != 0.0 {
-                scene.controls.throttle = (*pad_throttle * controls::PAD_THROTTLE_RATE * dt
-                    + scene.controls.throttle)
-                    .clamp(0.0, 1.0);
+                // dt.min(0.25) like every other per-frame consumer: after a
+                // hitch/OS-sleep a full-deflection axis used to slam the
+                // throttle to 1.0 in one frame.
+                scene.controls.throttle =
+                    (*pad_throttle * controls::PAD_THROTTLE_RATE * dt.min(0.25)
+                        + scene.controls.throttle)
+                        .clamp(0.0, 1.0);
             }
             // Latch -> RCS bits every frame (pad sticks AND Pilot keyboard,
             // both via `pad_rcs`). Unconditional: releasing a key/stick must
@@ -3067,6 +3270,7 @@ impl App {
                 focus_name.as_deref(),
                 throttle,
                 dt_sim,
+                scene.mjd.0,
             );
             // T57 (issue #13): animated groups tick off sim time ONLY —
             // stepped right where docked children were just re-derived, so
@@ -3177,7 +3381,11 @@ impl App {
                     _ => None,
                 },
             )
-            .unwrap_or(obcore::Vec3::ZERO);
+            // F6 (renderer audit): a failed target lookup parked the camera
+            // at the SUN's centre for that frame (planet "exploded" to full
+            // screen). Keep the previous frame's target instead.
+            .unwrap_or(scene.last_target_pos.unwrap_or(obcore::Vec3::ZERO));
+            scene.last_target_pos = Some(target_pos);
             lines = scene.hud.lines();
             mfd = scene.hud.mfd_lines();
             tp = menu::time_panel_snap(
@@ -3186,13 +3394,17 @@ impl App {
                 scene.mjd.0,
                 scene.controls.warp,
             );
-            let view = if scene.controls.mode == controls::Mode::Pilot {
+            let mut view = if scene.controls.mode == controls::Mode::Pilot {
                 pilot_view(scene, dt.min(0.25), target_pos, focus_live)
                     .unwrap_or_else(|| scene.camera.render_view(target_pos))
             } else {
                 scene.chase = None;
                 scene.camera.render_view(target_pos)
             };
+            // F1 (renderer audit): never let the eye sit inside a body.
+            // F2 (windowed audit): refit scale/near/far to the raised eye —
+            // flight_view/pilot_view sized them from the pre-raise distance.
+            camera::raise_view(&scene.eph, &scene.mjd, &mut view);
             if std::env::var("ORBITER_DEBUG_DRAW").is_ok() {
                 eprintln!(
                     "[cam] view eye={:?} target={:?} up={:?} scale={:?} dt={:.2}",
@@ -4002,6 +4214,9 @@ impl App {
 
         // T22: count frames + wall ms/frame; on frame N, write the HUD'd
         // capture, report, exit 0 (`--frames`/`--capture`, Xvfb smoke).
+        if frame_ms.len() > 600 {
+            frame_ms.drain(..frame_ms.len() - 600);
+        }
         frame_ms.push(dt * 1.0e3);
         *frame_no += 1;
         if args.frames.is_some_and(|n| *frame_no >= n as u64) {
@@ -4187,6 +4402,19 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            // F1 (input audit): X11/Wayland do NOT deliver key-releases for
+            // keys held when the window loses focus, and winit synthesizes
+            // none — a held W + Alt-Tab left the RCS latch driving the
+            // vessel forever. Zero the pad latches on blur.
+            WindowEvent::Focused(false) => {
+                self.pad_rcs = [0.0; 3];
+                self.pad_throttle = 0.0;
+                if let Some(scene) = self.scene.as_mut() {
+                    scene.camera.level_yaw = 0.0;
+                    scene.camera.level_pitch = 0.0;
+                }
+                self.on_window_event(&event);
+            }
             WindowEvent::Resized(size) => {
                 // draw_frame resizes the surface itself each frame.
                 let _ = size;
@@ -4265,13 +4493,19 @@ fn pilot_view(
     let k = camera::settle_k(dt, camera::CHASE_TAU);
     let (eye, target) = camera::chase_settle(&mut scene.chase, &name, &want, k);
     let d = (eye - target).norm().max(1.0);
+    // want.near/far are RENDER UNITS of want's own distance (1 unit =
+    // |want.eye - want.target| m). While the settle moves the eye to a
+    // different distance d, the planes must rescale by that same ratio or
+    // the planet transiently clips / hides behind the 0.8*far dome for a
+    // second after every zoom or chase<->deep-space switch.
+    let pk = d / (want.eye - want.target).norm().max(1e-9);
     Some(renderer::RenderView {
         eye,
         target,
         up: want.up,
         scale: 1.0 / d,
-        near: want.near,
-        far: want.far,
+        near: want.near * pk as f32,
+        far: want.far * pk as f32,
         fov_y: want.fov_y,
         sky: want.sky,
         min_dot_px: want.min_dot_px,

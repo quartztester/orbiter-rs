@@ -185,6 +185,7 @@ fn issue27_iss_hull_true_scale_at_90m_chase_cam() {
             lit: it.lit,
             light_override: it.light_override,
             transparent: it.transparent,
+            dome: it.dome,
         })
         .collect();
     let studio = RenderView {

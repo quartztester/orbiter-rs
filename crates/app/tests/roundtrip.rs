@@ -12,7 +12,12 @@ fn dg() -> std::path::PathBuf {
 
 #[test]
 fn scene_build_drop_round_trip_no_panic() {
-    let renderer = renderer::Renderer::headless(64, 64).expect("headless renderer");
+    // GPU test like every other build_scene harness: SKIP (not fail) when
+    // no adapter exists, so adapter-less hosts report an honest skip.
+    let Ok(renderer) = renderer::Renderer::headless(64, 64) else {
+        eprintln!("SKIP: no GPU adapter");
+        return;
+    };
     for i in 0..3 {
         let scene = build_scene(
             &renderer,

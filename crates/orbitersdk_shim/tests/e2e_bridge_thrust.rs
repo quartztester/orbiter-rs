@@ -67,7 +67,7 @@ fn run(thrust_on: bool, secs: f64) -> (BodyState, Vec<String>) {
     let navmode = if thrust_on { 2 } else { 0 };
     for i in 0..steps {
         let t = sim.t;
-        let level = reg.pre_step(&v, t, dt, navmode);
+        let level = reg.pre_step(&v, t, dt, navmode, 59000.0);
         sim.throttle = level; // addon command -> physics multiplier
         sim.step(dt);
         assert!(!sim.state.pos.x.is_nan(), "state exploded at step {i}");

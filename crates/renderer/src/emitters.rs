@@ -174,6 +174,7 @@ fn glow_item<'a>(
         lit: false,
         light_override: false,
         transparent: true,
+        dome: false,
     }
 }
 
