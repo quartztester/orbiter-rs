@@ -844,6 +844,31 @@ impl VesselModels {
             .map(|(_, _, p, r)| (&p[..], *r))
     }
 
+    /// Metres from a vessel's origin to the lowest point of its visible mesh
+    /// (0 when the origin is already the lowest point). Upstream meshes are
+    /// authored origin-at-centre (DeltaGlider: y -2.57..2.37), and a landed
+    /// state puts the ORIGIN at surface altitude, so drawing the origin there
+    /// buries the belly under the pad deck — the windowed dg_launch startup
+    /// void. `scenario_items_live` raises a landed hull by this clearance so
+    /// its lowest point rests ON the surface (Orbiter's ground-contact
+    /// convention); sim state and camera stay on the physical origin.
+    pub fn ground_clearance(&self, class: &str) -> f64 {
+        self.models
+            .iter()
+            .find(|(c, _, _, _)| c.eq_ignore_ascii_case(class))
+            .map(|(_, m, _, _)| {
+                let min_y = m
+                    .groups
+                    .iter()
+                    .filter(|g| g.visible)
+                    .flat_map(|g| g.vertices.iter())
+                    .map(|v| v.pos.y)
+                    .fold(0.0f64, f64::min);
+                (-min_y).max(0.0)
+            })
+            .unwrap_or(0.0)
+    }
+
     /// T46 / issue #6 seam (driven by future gear/bay animation, issue #13):
     /// set group `group` (index into the class mesh's parsed `groups`)
     /// visible/hidden and re-upload that class's parts. Hidden groups are
@@ -1165,6 +1190,15 @@ pub fn scenario_items_live<'a>(
                 None if is_landed(v) => landed_attitude(eph, mjd, v, base),
                 None => vessel_attitude(v),
             };
+        // Ground contact: a LANDED hull draws with its lowest mesh point ON
+        // the surface, not its origin 2-3 m sunk below the pad deck/tarmac
+        // (the dg_launch startup void: deck + tarmac occluded 64% of hull px
+        // from the pad chase camera). Physics/camera keep the origin state.
+        let pos = if is_landed(v) {
+            pos + rot * Vec3::Y * models.ground_clearance(class)
+        } else {
+            pos
+        };
         let ldir = (Vec3::ZERO - pos).normalized(); // REAL sun (heliocentric render frame)
         let light = [ldir.x as f32, ldir.y as f32, ldir.z as f32];
         let (parts, radius): (Vec<(&GpuMesh, [f32; 4], Option<&TextureSet>)>, f64) =
