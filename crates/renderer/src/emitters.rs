@@ -178,6 +178,21 @@ fn glow_item<'a>(
     }
 }
 
+/// Rotation taking the unit cone's local +z (apex→base axis) onto a world
+/// direction (unit-cone contract from `dockdebug::cone_mesh`). Shared by
+/// beam emitters and engine plumes.
+fn align_z_to(dir_world: Vec3) -> Mat3 {
+    let f = dir_world.normalized();
+    let seed = if f.dot(Vec3::Z).abs() < 0.9 {
+        Vec3::Z
+    } else {
+        Vec3::X
+    };
+    let x = seed.cross(f).normalized();
+    let y = f.cross(x);
+    Mat3::new([x.x, y.x, f.x], [x.y, y.y, f.y], [x.z, y.z, f.z])
+}
+
 /// Draw items for placed scene emitters: one item per emitter, ALWAYS —
 /// no distance/size culling (module docs). Beam direction for v0 scene
 /// emitters is straight down at the pad (dir_world supplied by caller in
@@ -203,15 +218,7 @@ pub fn emitter_items<'a>(
                 // Cone apex at the emitter, base along dir_world, length
                 // = radius (unit-cone contract from dockdebug::cone_mesh:
                 // apex at origin, base disc at local z = 1).
-                let f = dir_world.normalized();
-                let seed = if f.dot(Vec3::Z).abs() < 0.9 {
-                    Vec3::Z
-                } else {
-                    Vec3::X
-                };
-                let x = seed.cross(f).normalized();
-                let y = f.cross(x);
-                let rot = Mat3::new([x.x, y.x, f.x], [x.y, y.y, f.y], [x.z, y.z, f.z]);
+                let rot = align_z_to(dir_world);
                 items.push(glow_item(
                     meshes.cone,
                     rot,
@@ -330,4 +337,162 @@ pub fn vessel_light_items<'a>(
             glow_item(sphere, Mat3::IDENTITY, pos, m.radius, m.color, 0.85, view)
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Engine exhaust plumes (issue: rockets fire with no visual effect).
+//
+// The sim models ONE main engine per vessel (`physics::VesselSim::throttle`
+// 0..1 x `config.thrust_n`, exhaust along `config.engine_dir` in the body
+// frame; `crates/physics/src/vessel.rs:59,591,799`) — upstream has no
+// plume geometry to copy either (orbitersdk_shim: particles/exhaust are
+// warn-stubs, shim.cpp:1319). So mounts are AUTHORED placements, same
+// provenance discipline as the exterior lights above, and plume length is
+// the one sim-driven parameter: `length = length_m * throttle`, so
+// throttle 0 = zero items = a frame byte-identical to the pre-plume one
+// (the golden-safety rule from the T48 test). The plume cone rides the
+// SAME pinned blend pipeline as every other emitter (`transparent: true`,
+// depth-test on / depth-write off, back-to-front sorted): a hot core over
+// the black sky is visually additive.
+// shortcut: alpha-blend ≈ additive over the dark sky; if day-sky plumes
+// ever need true additive, that is a third pipeline variant in lib.rs.
+// ---------------------------------------------------------------------------
+
+/// One main-engine nozzle mount on a vessel class, body frame.
+pub struct VesselEngineMount {
+    /// Vessel class (case-insensitive, matches `mounts_for_class`).
+    pub class: &'static str,
+    /// Nozzle position [m], mesh frame (+x right, +y up, +z forward).
+    pub offset: Vec3,
+    /// Exhaust direction, body frame (physics default is aft `-Z`,
+    /// `vessel.rs:116`); overridden by the sim's live `engine_dir` when
+    /// `plume_items` gets `Some`.
+    pub dir_body: Vec3,
+    /// Plume length [m] at full throttle; scales linearly with throttle.
+    pub length_m: f64,
+    /// Provenance: `upstream` = cited from ref tree, `authored` = ours.
+    pub provenance: &'static str,
+}
+
+/// Hot-core tint, shared by all plumes (authored: blue-white core fading
+/// via throttle alpha, no upstream plume texture exists in this tree).
+pub const PLUME_COLOR: [f32; 3] = [1.0, 0.78, 0.45];
+
+/// v0 engine-mount registry. Upstream vessel cfgs declare no plume mounts
+/// (see module note above), so every entry is authored BY US. Vessels
+/// whose class has no entry fall back to [`DEFAULT_ENGINE_MOUNT`].
+pub const VESSEL_ENGINE_MOUNTS: &[VesselEngineMount] = &[
+    // DG-S: single aft engine under the tail cone (beacon mount is
+    // (0,0,-10), VESSEL_LIGHT_MOUNTS; nozzle just forward of it).
+    VesselEngineMount {
+        class: "DG-S",
+        offset: Vec3::new(0.0, -0.6, -9.0),
+        dir_body: Vec3::new(0.0, 0.0, -1.0),
+        length_m: 18.0,
+        provenance: "authored: DG single aft main engine (no upstream plume rig)",
+    },
+    // ShuttleA: orbiter OMS/SSME cluster stand-in at the tail (tail light
+    // mount is (0,1,-18); nozzles just below/forward of it).
+    VesselEngineMount {
+        class: "ShuttleA",
+        offset: Vec3::new(-1.8, 0.4, -17.5),
+        dir_body: Vec3::new(0.0, 0.0, -1.0),
+        length_m: 30.0,
+        provenance: "authored: ShuttleA tail engine port",
+    },
+    VesselEngineMount {
+        class: "ShuttleA",
+        offset: Vec3::new(0.0, 1.2, -17.5),
+        dir_body: Vec3::new(0.0, 0.0, -1.0),
+        length_m: 30.0,
+        provenance: "authored: ShuttleA tail engine centre",
+    },
+    VesselEngineMount {
+        class: "ShuttleA",
+        offset: Vec3::new(1.8, 0.4, -17.5),
+        dir_body: Vec3::new(0.0, 0.0, -1.0),
+        length_m: 30.0,
+        provenance: "authored: ShuttleA tail engine starboard",
+    },
+];
+
+/// Fallback for classes with no registry entry: one generic aft engine.
+/// `shortcut: one engine for every unknown class; upgrade when a vessel
+/// cfg declares real engine groups.`
+pub const DEFAULT_ENGINE_MOUNT: VesselEngineMount = VesselEngineMount {
+    class: "*",
+    offset: Vec3::new(0.0, 0.0, -7.0),
+    dir_body: Vec3::new(0.0, 0.0, -1.0),
+    length_m: 15.0,
+    provenance: "authored: standard single aft engine (class default)",
+};
+
+/// Engine mounts for a vessel class; unknown classes get
+/// [`DEFAULT_ENGINE_MOUNT`] (every vessel can fire, honest v0).
+pub fn engine_mounts_for_class(class: &str) -> Vec<&'static VesselEngineMount> {
+    let hits: Vec<&'static VesselEngineMount> = VESSEL_ENGINE_MOUNTS
+        .iter()
+        .filter(|m| m.class.eq_ignore_ascii_case(class))
+        .collect();
+    if hits.is_empty() {
+        vec![&DEFAULT_ENGINE_MOUNT]
+    } else {
+        hits
+    }
+}
+
+/// A plume draw item (alias keeps the builder's name self-documenting at
+/// the call site; it is a plain `DrawItem` on the emitter blend pipeline).
+pub type PlumeItem<'a> = DrawItem<'a>;
+
+/// Per-frame engine plumes for one vessel: one cone per main engine, apex
+/// at the nozzle (`vessel_pos + body_rot·offset`), axis along the exhaust
+/// direction, length `length_m * throttle`. Zero items while throttle is
+/// under `PLUME_EPS` — the burn-off frame draws nothing (golden-safe).
+/// `engine_dir_body`: the sim's live `config.engine_dir` when available
+/// (`None` = the mount's authored `dir_body`).
+pub fn plume_items<'a>(
+    cone: &'a GpuMesh,
+    class: &str,
+    throttle: f64,
+    engine_dir_body: Option<Vec3>,
+    body_rot: Mat3,
+    vessel_pos: Vec3,
+    view: &RenderView,
+) -> Vec<PlumeItem<'a>> {
+    /// Below this the cone is sub-pixel at any sane zoom; keep the
+    /// burn-off frame empty (mirrors the throttle<=0 cutoff in `sync_flight`).
+    const PLUME_EPS: f64 = 0.01;
+    if !throttle.is_finite() || throttle <= PLUME_EPS {
+        return Vec::new();
+    }
+    let t = throttle.clamp(0.0, 1.0);
+    engine_mounts_for_class(class)
+        .into_iter()
+        .map(|m| {
+            let dir = engine_dir_body.unwrap_or(m.dir_body);
+            let rot = align_z_to(body_rot * dir);
+            let pos = vessel_pos + body_rot * m.offset;
+            // Length ∝ throttle (unit-cone mesh scaled along its axis);
+            // radius follows the mesh half-angle (`PLUME_HALF_ANGLE`).
+            glow_item(
+                cone,
+                rot,
+                pos,
+                m.length_m * t,
+                PLUME_COLOR,
+                (0.35 + 0.5 * t) as f32,
+                view,
+            )
+        })
+        .collect()
+}
+
+/// Plume cone half-angle [rad]: narrow hot jet, matches the mesh the app
+/// should upload once via `plume_mesh()`.
+pub const PLUME_HALF_ANGLE: f64 = 9f64.to_radians();
+
+/// The cone mesh `plume_items` expects (upload once per renderer).
+pub fn plume_mesh() -> msh::Mesh {
+    crate::dockdebug::cone_mesh(PLUME_HALF_ANGLE, 10)
 }
