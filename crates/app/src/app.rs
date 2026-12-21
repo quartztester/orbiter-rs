@@ -4299,13 +4299,19 @@ fn pilot_view(
     let k = camera::settle_k(dt, camera::CHASE_TAU);
     let (eye, target) = camera::chase_settle(&mut scene.chase, &name, &want, k);
     let d = (eye - target).norm().max(1.0);
+    // want.near/far are RENDER UNITS of want's own distance (1 unit =
+    // |want.eye - want.target| m). While the settle moves the eye to a
+    // different distance d, the planes must rescale by that same ratio or
+    // the planet transiently clips / hides behind the 0.8*far dome for a
+    // second after every zoom or chase<->deep-space switch.
+    let pk = d / (want.eye - want.target).norm().max(1e-9);
     Some(renderer::RenderView {
         eye,
         target,
         up: want.up,
         scale: 1.0 / d,
-        near: want.near,
-        far: want.far,
+        near: want.near * pk as f32,
+        far: want.far * pk as f32,
         fov_y: want.fov_y,
         sky: want.sky,
         min_dot_px: want.min_dot_px,

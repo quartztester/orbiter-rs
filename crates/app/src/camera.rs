@@ -114,7 +114,12 @@ impl OrbitCamera {
             vel_pitch: 0.0,
             zoom: 1.0,
             up: Vec3::Z,
-            near: 0.02,
+            // 0.001 (was 0.02): near is in render units (1 unit = orbit
+            // distance), so 0.02 punched a growing near-clip hole in the
+            // target planet's front cap while dollying in (Earth clipped
+            // within ~130 km altitude). Depth32Float keeps precision at
+            // the near end, the ratio to far=500 is harmless.
+            near: 0.001,
             far: 500.0,
             sky: true,
             min_dot_px: None,
@@ -160,7 +165,11 @@ impl OrbitCamera {
             pitch,
             vel_yaw: 0.0,
             vel_pitch: 0.0,
-            zoom: (BASE_FOV / f64::from(view.fov_y)).clamp(0.375, 7.2),
+            // fov_y() clamps to MIN_FOV..MAX_FOV — zoom must clamp to the
+            // SAME window (BASE_FOV/fov bounds) or the from_view/render_view
+            // round trip silently snaps the FOV for any view seeded outside
+            // it (old 7.2 allowed 6.25°, below MIN_FOV's 10°).
+            zoom: (BASE_FOV / f64::from(view.fov_y)).clamp(BASE_FOV / MAX_FOV, BASE_FOV / MIN_FOV),
             up,
             near: view.near,
             far: view.far,
