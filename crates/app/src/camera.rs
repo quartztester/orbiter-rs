@@ -479,7 +479,11 @@ pub fn raise_out_of_bodies(eph: &ephem::Ephemeris, mjd: &Mjd, eye: Vec3) -> Vec3
         };
         let d = e - bp;
         let l = d.norm();
-        let skin = b.radius * 1.0002;
+        // Altitude floor, not a radius fraction: R*1.0002 was +1274 m on
+        // Earth and pinned the chase eye a km up, rendering grounded
+        // vessels sub-pixel ("ship not rendering"). 10 m clears the sphere
+        // without overriding CHASE_MIN.
+        let skin = b.radius + 10.0;
         if l < skin {
             e = bp
                 + if l > 1e-6 {
