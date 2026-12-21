@@ -1716,7 +1716,31 @@ pub fn spawn_addon_vessels(
             }
         }
         let spawned = match block {
-            Some(block) => addons.spawn_from_block(class, mjd.0, &block),
+            Some(block) => {
+                // R2-A1c: SSV creates its subsystems only in
+                // clbkLoadStateEx on the `MISSION` line (Atlantis.cpp:1048;
+                // registry T77 note) — feeding a block without one SIGBUSes
+                // inside PayloadBay::CreateAttachments (measured:
+                // iss_rendezvous.scn `STS-101:Atlantis`). Keep the native
+                // sim for those vessels (pre-T80 behaviour).
+                // shortcut: MISSION-less SSV spawns via the no-block path
+                // would crash too; upgrade if such a scenario ships.
+                let ssv_without_mission = addons
+                    .class(class)
+                    .is_some_and(|f| f.to_ascii_lowercase().contains("ssv"))
+                    && !block
+                        .lines()
+                        .any(|l| l.trim_start().split_whitespace().next() == Some("MISSION"));
+                if ssv_without_mission {
+                    eprintln!(
+                        "warning: addon class {class} vessel {vname} has no MISSION line — SSV spawn skipped, native sim kept",
+                        vname = v.name
+                    );
+                    None
+                } else {
+                    addons.spawn_from_block(class, mjd.0, &block)
+                }
+            }
             None => addons.spawn(class, mjd.0),
         };
         drop(_seam);

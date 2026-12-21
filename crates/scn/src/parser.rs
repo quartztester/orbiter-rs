@@ -510,10 +510,12 @@ fn set_val(v: &mut Vessel, key: &str, rest: &str) {
                 st.text = Some(rest.to_string());
             }
         }
-        "dockinfo" => {
+        "dockinfo" | "attached" => {
             // First record of upstream grammar `own:partner,name ...`
-            // (Vesselstatus.cpp:295-310); malformed input leaves the key in
-            // `unknown` only. The raw line stays in `unknown` either way.
+            // (Vesselstatus.cpp:295-310); `ATTACHED` is the legacy alias
+            // SSV saves use for the same attachment (upstream reads it with
+            // the identical token grammar). Malformed input leaves the key
+            // in `unknown` only. The raw line stays in `unknown` either way.
             if v.dock_info.is_none() {
                 if let Some(tok) = rest.split_whitespace().next() {
                     if let Some((own, rem)) = tok.split_once(':') {

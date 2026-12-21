@@ -172,7 +172,19 @@ pub fn vessel_config(caps: &AddonCaps) -> Option<VesselConfig> {
         cfg.mass = caps.empty_mass_kg + ADDON_FUEL_KG;
         cfg.fuel_mass = ADDON_FUEL_KG;
         cfg.thrust_n = max_thrust;
-        cfg.engine_dir = Vec3::new(dir[0], dir[1], dir[2]);
+        // R2-A1b: SSV defines group-0 (SSME) at z=-12.5 aft with dir
+        // (0,0,+1) — the Orbiter DefThruster grammar, where `dir` is the
+        // APPLIED-THRUST vector (upstream DeltaGlider ships the same).
+        // VesselConfig::engine_dir is the EXHAUST direction (force =
+        // -dir), so an SSV caps-verbatim adoption runs every main burn
+        // retrograde. Negate on adoption for SSV-family classes only —
+        // non-SSV addons (testaddon fixtures) already speak exhaust.
+        let flip = spec.is_some() || generic_ssv;
+        cfg.engine_dir = if flip {
+            Vec3::new(-dir[0], -dir[1], -dir[2])
+        } else {
+            Vec3::new(dir[0], dir[1], dir[2])
+        };
         cfg.main_lever_arm = Vec3::new(pos[0], pos[1], pos[2]);
     }
     if let Some(spec) = spec {

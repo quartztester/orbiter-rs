@@ -183,3 +183,48 @@ permanent placement over the scene centre is chrome soup.
 | LIVEQA-7 | COSMETIC | "Press Esc for the Menu" hint never dismisses | all 12+ captures |
 
 Counts: 1 CRITICAL, 2 MAJOR, 2 MINOR, 2 COSMETIC (7 filed). All cited PNGs retained under /tmp/qa/.
+
+## R2-A1 — MAJOR: addon-class landed vessels ignore scenario POS — spawn on equator
+**Repro (HEAD d87b3fb, rebuilt 23:10):** 'SSV/.../LC39 Test scenario.scn' & '.../STS-8 Launch.scn'
+--frames 150: focused orbiter probe `posz=0.0 v=464.581` (= ωR at LAT 0) while its own
+scenario block says `POS -80.6493245 28.5852249` (KSC) — should be `posz≈3.03e6 v≈407.9`.
+Same files' `MLP-3:SSV_MLP` (no POS, ATTACHED) DOES sit at KSC (`posz=3050162 v=407.878`).
+Captures /tmp/qa2/ssvc39.png /tmp/qa2/ssvst8.png; logs /tmp/qa2/ssvc39.log ssvst8.log.
+Native (DeltaGlider) landed path honors POS (dg_launch correct), so the seam is in the
+addon spawn placement (spawn_addon_vessels / spawn_from_block landed handling).
+
+### R2-A1 RESOLVED (host-side, this commit)
+Root cause: NOT a dropped POS — the attached orbiter/MLP blocks carry NO POS at all
+(`Discovery ATTACHED 0:0,MLP-3 -> LC-39B` is the position chain; the quoted
+`POS -80.6493 28.5852` belongs to the LCC block, which was always correct). Legacy
+`ATTACHED` was never modelled by the scn parser (only `DOCKINFO` was), so the hull got
+no dock edge, and `bridge::landed_pos` fell back to the documented (0,0) default.
+Fix (3 parts + test):
+1. scn parser: `attached` joins `dockinfo` (identical upstream `own:partner,name` grammar).
+2. physics bridge: landed arm seeds via `landed_pos_in(scenario, v)` — an anchored-less
+   landed hull inherits its ATTACHED partner's anchor transitively (depth-capped), else
+   `dock_to` would capture the (0,0)->pad chord (~4000 km) as the rigid offset.
+3. gate `crates/app/tests/ssv_landed_pos.rs` (fails pre-fix lat=0.0000, passes after).
+Falsification note: the filed "MLP lands correctly at KSC pre-fix" claim did NOT
+reproduce — `--vessel MLP-3` pre-fix probes `posz=0.0 v=464.581` too; only the POS-bearing
+SSV_LC39/SSV_LCC blocks were ever right.
+Before/after (LC39 Test, frame 150, focused Discovery):
+`posz=0.0 v=464.581 dock=0` -> `posz=3052407 v=407.789 dock=1` (lat 28.6272 = LC-39B pad;
+STS-8 Challenger `posz=3050569 v=407.862`; MLP-3 identical to pad; capture r2a1_after
+shows tower/pad ground under the craft, not ocean).
+
+## R2-A1-adjacent — 5 playability failures at HEAD d87b3fb with the local .so (also fixed here)
+Not caused by R2-A1 (stashed clean-HEAD binary reproduces all 5). Three independent
+pre-existing breaks, fixed host-side:
+a) ssv_rig (playability.rs) staged LITERAL-backslash data files, but d87b3fb's patched
+   .so opens the SLASH form `Config/...` -> 134 abort in clbkPostCreation. Rig now
+   stages both forms.
+b) Atlantis dv went NEGATIVE (-35.7 m/s): SSV caps report the Orbiter DefThruster
+   `dir` = APPLIED-thrust vector ((0,0,1) on the aft SSME group), while
+   VesselConfig::engine_dir is EXHAUST (force=-dir) -> caps adoption ran every SSV main
+   burn retrograde. physics_bridge now negates dir for SSV-family classes on adoption
+   (burn dv now +35.6, thrN 542683@0.25 unchanged).
+c) iss_rendezvous `STS-101:Atlantis` SIGBUS in PayloadBay::CreateAttachments: the block
+   has no MISSION line and SSV creates subsystems only on it (Atlantis.cpp:1048).
+   spawn_addon_vessels now skips SSV-library spawns whose block lacks MISSION and keeps
+   the native sim (warning printed). Playability 10/10 green with the local .so.

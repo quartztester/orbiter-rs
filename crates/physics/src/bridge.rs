@@ -89,7 +89,7 @@ pub fn initial_states_with(
     scenario
         .vessels
         .iter()
-        .filter_map(|v| vessel_state(v, eph, mjd))
+        .filter_map(|v| vessel_state(scenario, v, eph, mjd))
         .collect()
 }
 
@@ -220,6 +220,40 @@ fn landed_pos(v: &Vessel) -> (f64, f64) {
     base_pad_anchor(v)
         .or_else(|| pos_latlon(v))
         .unwrap_or((0.0, 0.0))
+}
+
+/// [`landed_pos`] with scenario context: an attached landed hull that
+/// records no own anchor (`ATTACHED 0:0,MLP-3`, SSV style — upstream
+/// attaches it to the partner OBJECT, not a coordinate) inherits its
+/// partner's anchor transitively. Without this the hull seeds at the
+/// documented (0, 0) default and `dock_to` captures the (0,0)→pad
+/// chord as its rigid offset — thousands of km of garbage (R2-A1).
+/// Depth-capped: cyclic ATTACHED chains fall back to (0, 0).
+fn landed_pos_in(scenario: &Scenario, v: &Vessel) -> (f64, f64) {
+    let mut cur = v;
+    for _ in 0..8 {
+        if let Some(a) = base_pad_anchor(cur).or_else(|| pos_latlon(cur)) {
+            return a;
+        }
+        let Some(d) = &cur.dock_info else {
+            break;
+        };
+        let Some(p) = scenario
+            .vessels
+            .iter()
+            .find(|p| p.name == d.partner_name)
+            .or_else(|| {
+                scenario
+                    .vessels
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(&d.partner_name))
+            })
+        else {
+            break;
+        };
+        cur = p;
+    }
+    (0.0, 0.0)
 }
 
 /// Landed pad heading [deg] from the upstream `HEADING` token
@@ -425,7 +459,12 @@ fn vec3_unknown(v: &Vessel, key: &str) -> Option<Vec3> {
     ))
 }
 
-fn vessel_state(v: &Vessel, eph: &Ephemeris, mjd: &Mjd) -> Option<(String, BodyState)> {
+fn vessel_state(
+    scenario: &Scenario,
+    v: &Vessel,
+    eph: &Ephemeris,
+    mjd: &Mjd,
+) -> Option<(String, BodyState)> {
     let status = v.status.as_ref()?;
     if let Some(bs) = status.base_state {
         if let (Some(pos), Some(vel)) = (bs.pos, bs.vel) {
@@ -455,7 +494,7 @@ fn vessel_state(v: &Vessel, eph: &Ephemeris, mjd: &Mjd) -> Option<(String, BodyS
             // a named `BASE <name>:<pad>` takes precedence (T56, upstream
             // `Pad_EquPos` overrides `surf_lng/lat`, Vesselstatus.cpp:180-184).
             let alt = extra_f64(v, "alt").unwrap_or(0.0);
-            let (lat, lon) = landed_pos(v);
+            let (lat, lon) = landed_pos_in(scenario, v);
             let s = landed_surface_state(eph, body.name, lat, lon, alt, mjd)?;
             Some((v.name.clone(), s))
         }

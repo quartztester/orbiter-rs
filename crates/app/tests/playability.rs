@@ -408,6 +408,14 @@ fn ssv_rig(tag: &str) -> Option<(PathBuf, Vec<(String, String)>)> {
             return None;
         }
         std::fs::copy(&from, dir.join(lit)).ok()?;
+        // d87b3fb's patched .so opens the SLASH form (Config/... with an
+        // SSV/Config/... repo fallback) — the rig cwd has neither, so also
+        // stage the real subdirs; the literal names stay for old .so.
+        let slash = dir.join(src);
+        if let Some(p) = slash.parent() {
+            std::fs::create_dir_all(p).ok()?;
+        }
+        std::fs::copy(&from, slash).ok()?;
     }
     let envs = vec![(
         "ORBITER_ADDON_DIR".to_string(),
