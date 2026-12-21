@@ -4,15 +4,16 @@ Copies the 4 SSV files to orig/, applies minimal byte edits (CRLF preserved),
 diffs into the committed patch."""
 import os, shutil, subprocess, sys
 
-SSV = "/root/workspace/SSV/Orbitersdk/Space Shuttle Vessel"
+SSV = os.environ.get("SSV_ROOT", "/root/workspace/SSV/Orbitersdk/Space Shuttle Vessel")
 STAGE = "/tmp/t74_patchgen"
-OUT = "/root/workspace/orbiter-rs/patches/ssv-msvc-isms.patch"
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "patches", "ssv-msvc-isms.patch")
 
 FILES = [
     "SSVlib/include/Subsystem.h",
     "OV/dps/Software/SimpleGPCSoftware.h",
     "OV/dps/SimpleGPCSystem.h",
     "OV/dps/SimpleGPCSystem.cpp",
+    "OV/dps/Software/GNC/LandingSite.cpp",
 ]
 
 EDITS = {
@@ -38,6 +39,14 @@ EDITS = {
         (b"void SimpleGPCSystem::WriteCOMPOOL_VS( unsigned int addr, VECTOR3& val )",
          b"void SimpleGPCSystem::WriteCOMPOOL_VS( unsigned int addr, const VECTOR3& val )"),
     ],
+    # SSV-crash-fix: "Config\\SSV_RunwayDB.csv" is a Linux no-op (backslash is
+    # not a separator), open fails, LoadLandingSiteList throws, clbkPostCreation
+    # catches and abort()s. Slash form works on both OSes; the SSV/ fallback
+    # covers a CWD that is the repo root rather than an Orbiter install root.
+    "OV/dps/Software/GNC/LandingSite.cpp": [
+        (b'\t\tfs.open( "Config\\\\SSV_RunwayDB.csv" );',
+         b'\t\tfs.open( "Config/SSV_RunwayDB.csv" );\r\n\t\tif (!fs.is_open()) fs.open( "SSV/Config/SSV_RunwayDB.csv" );'),
+    ],
 }
 
 shutil.rmtree(STAGE, ignore_errors=True)
@@ -55,7 +64,7 @@ for f in FILES:
         data = data.replace(old, new)
     open(os.path.join(edit, f), "wb").write(data)
 
-hdr = """# T74 (issue #24): two MSVC-ism walls that no host compiler option clears.
+hdr = """# T74 (issue #24): platform walls that no host compiler option clears.
 # Applied ONLY to the staged copy (scripts/ssv_stage.sh -> build/ssv_staged/);
 # the raw SSV checkout stays byte-untouched. Regenerate with
 # scripts/gen_ssv_patch.py after copying it; do not hand-edit line numbers.
@@ -78,6 +87,12 @@ hdr = """# T74 (issue #24): two MSVC-ism walls that no host compiler option clea
 #   both definitions only read val (memcpy from &val.x/.y/.z); grep shows no
 #   other definition/override (not virtual) and const& binds strictly more
 #   call sites.
+# Hunk 6 (LandingSite.cpp:113, Linux spawn abort): LoadLandingSiteList opens
+#   "Config\\\\SSV_RunwayDB.csv" — a literal-backslash name that cannot exist on
+#   POSIX — and throws std::exception on miss; clbkPostCreation's catch turns
+#   that into abort() (both SSV scenarios, every spawn). The edit keeps the
+#   classic CWD-relative lookup, slash-form (valid on both OSes) with an
+#   "SSV/Config/" fallback for a repo-root CWD.
 """
 
 parts = [hdr]

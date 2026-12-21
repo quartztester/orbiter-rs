@@ -143,21 +143,24 @@ fn ssv_atlantis_loads_resolves_spawns_and_steps() {
     std::fs::copy(&so, dir.join("SSV_Atlantis.so")).unwrap();
 
     // T78: the classic host's CWD is the Orbiter root, and SSV opens a few
-    // data files by classic RELATIVE path with literal backslashes
-    // (LandingSite.cpp:113 `Config\\SSV_RunwayDB.csv` — a throw, and thus
-    // abort(), when missing; MissionFileManagement opens
-    // `Missions\\SSV\\<name>.json` for the scenario's MISSION line). Stage
-    // SSV's own shipped files under those literal names and run from the
-    // scan dir, so CWD-relative opens resolve like the real install.
+    // data files by classic RELATIVE path (LandingSite.cpp now opens
+    // "Config/SSV_RunwayDB.csv" — the Linux abort fix, see
+    // patches/ssv-msvc-isms.patch hunk 6; MissionFileManagement still opens
+    // `Missions\\SSV\\<name>.json` with literal backslashes). Stage SSV's
+    // own shipped files under those names and run from the scan dir, so
+    // CWD-relative opens resolve like the real install.
     let ssv_root = repo_root().join("SSV");
     for (src, lit) in [
-        ("Config/SSV_RunwayDB.csv", "Config\\SSV_RunwayDB.csv"),
+        ("Config/SSV_RunwayDB.csv", "Config/SSV_RunwayDB.csv"),
         ("Missions/SSV/STS-61G.json", "Missions\\SSV\\STS-61G.json"),
     ] {
         let from = ssv_root.join(src);
         if !from.exists() {
             eprintln!("SKIP: SSV data file missing ({from:?}) — fixture stale");
             return;
+        }
+        if let Some(p) = dir.join(lit).parent() {
+            std::fs::create_dir_all(p).ok();
         }
         std::fs::copy(&from, dir.join(lit)).expect("stage classic-relative data");
     }

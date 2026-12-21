@@ -1,4 +1,4 @@
-# T74 (issue #24): two MSVC-ism walls that no host compiler option clears.
+# T74 (issue #24): platform walls that no host compiler option clears.
 # Applied ONLY to the staged copy (scripts/ssv_stage.sh -> build/ssv_staged/);
 # the raw SSV checkout stays byte-untouched. Regenerate with
 # scripts/gen_ssv_patch.py after copying it; do not hand-edit line numbers.
@@ -21,6 +21,12 @@
 #   both definitions only read val (memcpy from &val.x/.y/.z); grep shows no
 #   other definition/override (not virtual) and const& binds strictly more
 #   call sites.
+# Hunk 6 (LandingSite.cpp:113, Linux spawn abort): LoadLandingSiteList opens
+#   "Config\\SSV_RunwayDB.csv" — a literal-backslash name that cannot exist on
+#   POSIX — and throws std::exception on miss; clbkPostCreation's catch turns
+#   that into abort() (both SSV scenarios, every spawn). The edit keeps the
+#   classic CWD-relative lookup, slash-form (valid on both OSes) with an
+#   "SSV/Config/" fallback for a repo-root CWD.
 --- a/SSVlib/include/Subsystem.h
 +++ b/SSVlib/include/Subsystem.h
 @@ -439,7 +439,7 @@
@@ -83,3 +89,15 @@
  {
  	if (addr < (SIMPLECOMPOOL_SIZE - 11))
  	{
+--- a/OV/dps/Software/GNC/LandingSite.cpp
++++ b/OV/dps/Software/GNC/LandingSite.cpp
+@@ -110,7 +110,8 @@
+ 		RunwayData rw2;
+ 
+ 		ifstream fs;
+-		fs.open( "Config\\SSV_RunwayDB.csv" );
++		fs.open( "Config/SSV_RunwayDB.csv" );
++		if (!fs.is_open()) fs.open( "SSV/Config/SSV_RunwayDB.csv" );
+ 		if (fs.is_open())
+ 		{
+ 			while (std::getline( fs, line ))
