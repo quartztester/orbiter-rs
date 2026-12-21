@@ -182,6 +182,11 @@ pub struct DrawItem<'a> {
     /// depth of `transform.translation`, with the blend pipeline variant
     /// (src-alpha / one-minus-src-alpha, depth-test on, depth-write off).
     pub transparent: bool,
+    /// true = BACKGROUND item (starfield dome): drawn with `dome_pipeline`
+    /// (no depth test, no depth write) so it can never occlude scene
+    /// bodies whose depth lands beyond its 0.8*far shell (zoom-dependent
+    /// planet disappearance). Callers must still push it first.
+    pub dome: bool,
 }
 
 /// Vertex layout shared with `shader.wgsl`: pos f32x3, norm f32x3, uv f32x2.
@@ -265,6 +270,9 @@ pub struct Renderer {
     /// T24: `transparent_pipeline` for the Rgba8Unorm offscreen target
     /// (T22 pattern); `Some` only for surface renderers.
     pub(crate) transparent_offscreen_pipeline: Option<wgpu::RenderPipeline>,
+    /// Background (starfield dome) pipeline: no depth test, no depth write.
+    pub(crate) dome_pipeline: wgpu::RenderPipeline,
+    pub(crate) dome_offscreen_pipeline: Option<wgpu::RenderPipeline>,
 }
 
 impl Renderer {
@@ -323,6 +331,8 @@ impl Renderer {
             offscreen_pipeline: core.offscreen_pipeline,
             transparent_pipeline: core.transparent_pipeline,
             transparent_offscreen_pipeline: core.transparent_offscreen_pipeline,
+            dome_pipeline: core.dome_pipeline,
+            dome_offscreen_pipeline: core.dome_offscreen_pipeline,
             mesh_bgl: core.mesh_bgl,
             sampler: core.sampler,
             default_texture: core.default_texture,
@@ -464,6 +474,7 @@ impl Renderer {
                 lit: true,
                 light_override: false,
                 transparent: false,
+                dome: false,
             })
             .collect();
         self.render_items(&textured, clear_color)
@@ -510,12 +521,16 @@ impl Renderer {
             // The offscreen target is Rgba8Unorm on every renderer; on a
             // surface renderer `pipeline` targets the swapchain format, so
             // offscreen draws use the dedicated pipeline (same shader).
-            pass.set_pipeline(self.offscreen_pipeline.as_ref().unwrap_or(&self.pipeline));
+            let opaque = self.offscreen_pipeline.as_ref().unwrap_or(&self.pipeline);
             let blend = self
                 .transparent_offscreen_pipeline
                 .as_ref()
                 .unwrap_or(&self.transparent_pipeline);
-            self.encode_items(&mut pass, items, blend);
+            let dome = self
+                .dome_offscreen_pipeline
+                .as_ref()
+                .unwrap_or(&self.dome_pipeline);
+            self.encode_items(&mut pass, items, opaque, blend, dome);
         }
 
         let bpr = ((self.width as usize * 4) + COPY_ALIGN - 1) / COPY_ALIGN * COPY_ALIGN;
@@ -614,15 +629,29 @@ impl Renderer {
         &self,
         pass: &mut wgpu::RenderPass,
         items: &[DrawItem],
+        opaque_pipeline: &wgpu::RenderPipeline,
         blend_pipeline: &wgpu::RenderPipeline,
+        dome_pipeline: &wgpu::RenderPipeline,
     ) {
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         // Issue #27: one f64 view basis per frame, folded into every item's
         // model matrix (see `encode_item`) so no absolute render coordinate
         // ever lands in an f32 matrix on its own.
         let (view_rot, view_t) = camera::look_at(self.eye, self.target, self.up);
+        // The dome is always items[0] (caller order), so the pipeline
+        // switch is a single transition in practice.
+        let mut cur_bg: Option<&wgpu::RenderPipeline> = None;
         for item in items {
             if !item.transparent {
+                let bg = if item.dome {
+                    dome_pipeline
+                } else {
+                    opaque_pipeline
+                };
+                if cur_bg != Some(bg) {
+                    pass.set_pipeline(bg);
+                    cur_bg = Some(bg);
+                }
                 self.encode_item(pass, item, view_rot, view_t);
             }
         }
@@ -843,6 +872,9 @@ pub(crate) struct Core {
     /// T24: alpha-blend variants (see [`Renderer::transparent_pipeline`]).
     pub(crate) transparent_pipeline: wgpu::RenderPipeline,
     pub(crate) transparent_offscreen_pipeline: Option<wgpu::RenderPipeline>,
+    /// Background (starfield dome) pipeline: no depth test, no depth write.
+    pub(crate) dome_pipeline: wgpu::RenderPipeline,
+    pub(crate) dome_offscreen_pipeline: Option<wgpu::RenderPipeline>,
     pub(crate) mesh_bgl: wgpu::BindGroupLayout,
     pub(crate) sampler: wgpu::Sampler,
     pub(crate) default_texture: GpuTexture,
@@ -919,81 +951,111 @@ pub(crate) fn make_core(
     // every renderer needs an alpha-blend variant for the transparent block
     // (same shader, vertex layout and bind group layouts; only the fragment
     // blend state and depth-write differ).
-    let build_pipeline =
-        |fmt: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, depth_write: bool| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("orbiter"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: VERTEX_STRIDE,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &[
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x3,
-                                offset: 0,
-                                shader_location: 0,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x3,
-                                offset: 12,
-                                shader_location: 1,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x2,
-                                offset: 24,
-                                shader_location: 2,
-                            },
-                        ],
-                    })],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None, // msh winding is not guaranteed
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: Default::default(),
+    let build_pipeline = |fmt: wgpu::TextureFormat,
+                          blend: Option<wgpu::BlendState>,
+                          depth_write: bool,
+                          depth_test: bool| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("orbiter"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: VERTEX_STRIDE,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 12,
+                            shader_location: 1,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 24,
+                            shader_location: 2,
+                        },
+                    ],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None, // msh winding is not guaranteed
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(depth_write),
+                depth_compare: Some(if depth_test {
+                    wgpu::CompareFunction::Less
+                } else {
+                    // Background layer (starfield dome): always passes,
+                    // never occludes and is never occluded — see
+                    // `dome_pipeline`.
+                    wgpu::CompareFunction::Always
                 }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: fmt,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-    let pipeline = build_pipeline(color_format, None, true);
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: fmt,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let pipeline = build_pipeline(color_format, None, true, true);
     // T24: alpha blending (src-alpha, one-minus-src-alpha) with depth TEST on
     // (occlusion by opaque geometry stays exact) and depth WRITE off (no
     // hard-occlusion of later transparent draws; order comes from the
     // back-to-front sort in `encode_items`).
-    let transparent_pipeline =
-        build_pipeline(color_format, Some(wgpu::BlendState::ALPHA_BLENDING), false);
-    let (offscreen_pipeline, transparent_offscreen_pipeline) =
+    let transparent_pipeline = build_pipeline(
+        color_format,
+        Some(wgpu::BlendState::ALPHA_BLENDING),
+        false,
+        true,
+    );
+    // Starfield dome: a BACKGROUND layer, not scene geometry. As a depth-
+    // writing opaque surface at 0.8*far it occluded every body whose view
+    // depth landed in (0.8*far, far) — planets vanished/popped mid-zoom.
+    // No test + no write, drawn first (caller order), makes it pure sky.
+    let dome_pipeline = build_pipeline(color_format, None, false, false);
+    let (offscreen_pipeline, transparent_offscreen_pipeline, dome_offscreen_pipeline) =
         if color_format == wgpu::TextureFormat::Rgba8Unorm {
-            (None, None)
+            (None, None, None)
         } else {
             (
-                Some(build_pipeline(wgpu::TextureFormat::Rgba8Unorm, None, true)),
+                Some(build_pipeline(
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    None,
+                    true,
+                    true,
+                )),
                 Some(build_pipeline(
                     wgpu::TextureFormat::Rgba8Unorm,
                     Some(wgpu::BlendState::ALPHA_BLENDING),
+                    false,
+                    true,
+                )),
+                Some(build_pipeline(
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    None,
+                    false,
                     false,
                 )),
             )
@@ -1055,6 +1117,8 @@ pub(crate) fn make_core(
         offscreen_pipeline,
         transparent_pipeline,
         transparent_offscreen_pipeline,
+        dome_pipeline,
+        dome_offscreen_pipeline,
         mesh_bgl,
         sampler,
         default_texture,

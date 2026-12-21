@@ -255,6 +255,7 @@ impl Atmosphere {
             lit: false,
             light_override: false,
             transparent: true,
+            dome: false,
         }]
     }
 }

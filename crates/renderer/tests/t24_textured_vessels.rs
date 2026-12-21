@@ -183,6 +183,7 @@ fn t24_textured_vessel_headlines() {
         lit: true,
         light_override: true,
         transparent: false,
+        dome: false,
     };
     let img_old = r.render_items(&[old_item], [0.0, 0.0, 0.0, 1.0]);
     save_png(&artifact("t24_iss_flat_baseline.png"), W, H, &img_old).expect("save baseline");
@@ -244,6 +245,7 @@ fn t24_textured_vessel_headlines() {
             lit: true,
             light_override: true,
             transparent: false,
+            dome: false,
         })
         .collect();
     r.set_camera_full(

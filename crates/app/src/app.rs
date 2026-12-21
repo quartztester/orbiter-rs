@@ -1077,6 +1077,9 @@ pub struct Scene {
     /// render frame. None = snap on the next frame (scenario load, mode
     /// toggle, focus change).
     chase: Option<(String, obcore::Vec3, obcore::Vec3)>,
+    /// Last resolved camera target (F6 fallback when one frame's live
+    /// lookup fails; see `draw_frame`).
+    last_target_pos: Option<obcore::Vec3>,
     /// Chase distance (m); Pilot-mode wheel / Q-E drive it.
     chase_dist: f64,
     /// Issue #38: O-toggle — Orbiter-style time modulation panel open.
@@ -1187,6 +1190,15 @@ fn startup_camera(
                 camera = OrbitCamera::from_view(target.clone(), &ev);
                 camera.min_distance = 100.0;
                 camera.max_distance = 3.0e11;
+                // earth_view's planes are sized for ONE launch-frame
+                // distance; from_view would freeze them into the orbit
+                // camera forever (far_m = 9*distance -> Moon/Sun
+                // far-clipped at every LEO zoom; near_m = 0.05*distance ->
+                // near-clip hole in the planet front cap when dollying in).
+                // The orbit camera spans 100 m .. 3e11 m, so use the same
+                // generous defaults OrbitCamera::new ships with.
+                camera.near = 0.001;
+                camera.far = 500.0;
             }
         }
     }
@@ -1873,6 +1885,7 @@ pub fn build_scene(
         addon_vessels,
         addon_nominal,
         chase: None,
+        last_target_pos: None,
         chase_dist: camera::CHASE_DIST0,
         time_panel_open: false,
         start_mjd: mjd,
@@ -3248,7 +3261,11 @@ impl App {
                     _ => None,
                 },
             )
-            .unwrap_or(obcore::Vec3::ZERO);
+            // F6 (renderer audit): a failed target lookup parked the camera
+            // at the SUN's centre for that frame (planet "exploded" to full
+            // screen). Keep the previous frame's target instead.
+            .unwrap_or(scene.last_target_pos.unwrap_or(obcore::Vec3::ZERO));
+            scene.last_target_pos = Some(target_pos);
             lines = scene.hud.lines();
             mfd = scene.hud.mfd_lines();
             tp = menu::time_panel_snap(
@@ -3257,13 +3274,15 @@ impl App {
                 scene.mjd.0,
                 scene.controls.warp,
             );
-            let view = if scene.controls.mode == controls::Mode::Pilot {
+            let mut view = if scene.controls.mode == controls::Mode::Pilot {
                 pilot_view(scene, dt.min(0.25), target_pos, focus_live)
                     .unwrap_or_else(|| scene.camera.render_view(target_pos))
             } else {
                 scene.chase = None;
                 scene.camera.render_view(target_pos)
             };
+            // F1 (renderer audit): never let the eye sit inside a body.
+            view.eye = camera::raise_out_of_bodies(&scene.eph, &scene.mjd, view.eye);
             if std::env::var("ORBITER_DEBUG_DRAW").is_ok() {
                 eprintln!(
                     "[cam] view eye={:?} target={:?} up={:?} scale={:?} dt={:.2}",

@@ -1231,6 +1231,7 @@ pub fn scenario_items_live<'a>(
                 lit: !dbg_lit_off,
                 light_override: true,
                 transparent: false,
+                dome: false,
             });
         }
     }

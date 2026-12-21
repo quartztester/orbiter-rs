@@ -178,6 +178,7 @@ pub fn dock_debug_items<'a>(
             lit: false,
             light_override: true,
             transparent: part == DockDebugPart::Cone,
+            dome: false,
         })
         .collect()
 }

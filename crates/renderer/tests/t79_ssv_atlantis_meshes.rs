@@ -218,6 +218,7 @@ fn t79_ssv_atlantis_draws_real_meshes() {
             lit: true,
             light_override: true,
             transparent: false,
+            dome: false,
         })
         .collect();
     r.set_camera_full(

@@ -126,6 +126,7 @@ fn disc_limb(
         lit: false, // emissive: texture rgb out — geometry only, no shading
         light_override: false,
         transparent: false,
+        dome: false,
     }];
     apply_view(r, &view);
     let rgba = r.render_items(&items, [0.0, 0.0, 0.0, 1.0]);

@@ -360,6 +360,7 @@ impl SolarSystemScene {
                 lit: false, // emissive: the star texture IS the light
                 light_override: false,
                 transparent: false,
+                dome: true,
             });
         }
 
@@ -432,6 +433,7 @@ impl SolarSystemScene {
                 lit: !is_sun, // sun disk = emissive
                 light_override: !is_sun,
                 transparent: false,
+                dome: false,
             });
             // T24 Earth cloud shell: sphere at 1.012 x TRUE radius (never
             // the locator dot floor), same spin, alpha from the baked
@@ -447,6 +449,7 @@ impl SolarSystemScene {
                         lit: true,
                         light_override: true,
                         transparent: true,
+                        dome: false,
                     });
                 }
             }
@@ -464,6 +467,7 @@ impl SolarSystemScene {
                     lit: false,
                     light_override: false,
                     transparent: true,
+                    dome: false,
                 });
             }
         }

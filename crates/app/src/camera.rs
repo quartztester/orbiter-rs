@@ -466,6 +466,32 @@ pub fn deep_space(eph: &ephem::Ephemeris, mjd: &Mjd, pos: Vec3) -> bool {
     })
 }
 
+/// F1 (renderer audit): orbit zoom is floored in metres (100 m) with no
+/// relation to the target body's size, so the eye could go UNDER a planet's
+/// spherical surface — with backfaces unculled that renders the lit interior
+/// as a scrambled bowl. Push the eye radially just above whichever body
+/// sphere contains it; a no-op whenever the eye is in free space.
+pub fn raise_out_of_bodies(eph: &ephem::Ephemeris, mjd: &Mjd, eye: Vec3) -> Vec3 {
+    let mut e = eye;
+    for b in &eph.system.bodies {
+        let Some(bp) = eph.heliocentric(b.name, mjd) else {
+            continue;
+        };
+        let d = e - bp;
+        let l = d.norm();
+        let skin = b.radius * 1.0002;
+        if l < skin {
+            e = bp
+                + if l > 1e-6 {
+                    d * (skin / l)
+                } else {
+                    Vec3::Z * skin
+                };
+        }
+    }
+    e
+}
+
 /// Vessel-centred deep-space view aimed at the body with the LARGEST
 /// apparent disc from the vessel (planet > moon > sun falls out of angular
 /// size; the Sun only wins when nothing else is near — the fallback). Eye

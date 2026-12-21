@@ -35,6 +35,7 @@ pub(crate) struct SurfaceState {
     pub(crate) format: wgpu::TextureFormat,
     /// `make_core` pipeline built for `format` — same shader, same layouts.
     pub(crate) pipeline: wgpu::RenderPipeline,
+    pub(crate) dome_pipeline: wgpu::RenderPipeline,
     pub(crate) depth_view: wgpu::TextureView,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -190,6 +191,14 @@ impl Renderer {
             offscreen_pipeline: core.offscreen_pipeline,
             transparent_pipeline: core.transparent_pipeline,
             transparent_offscreen_pipeline: core.transparent_offscreen_pipeline,
+            // On a surface renderer the headless-format pipeline IS the
+            // offscreen (capture) pipeline; swapchain draws use
+            // SurfaceState.pipeline.
+            dome_pipeline: core
+                .dome_offscreen_pipeline
+                .clone()
+                .unwrap_or(core.dome_pipeline.clone()),
+            dome_offscreen_pipeline: core.dome_offscreen_pipeline,
             mesh_bgl: core.mesh_bgl,
             sampler: core.sampler,
             default_texture: core.default_texture,
@@ -211,6 +220,7 @@ impl Renderer {
                 config: config.clone(),
                 format,
                 pipeline: core.pipeline,
+                dome_pipeline: core.dome_pipeline,
                 depth_view,
                 width: config.width,
                 height: config.height,
@@ -349,8 +359,13 @@ impl Renderer {
             }),
             ..Default::default()
         });
-        pass.set_pipeline(&s.pipeline);
-        self.encode_items(&mut pass, items, &self.transparent_pipeline);
+        self.encode_items(
+            &mut pass,
+            items,
+            &s.pipeline,
+            &self.transparent_pipeline,
+            &s.dome_pipeline,
+        );
         drop(pass);
     }
 
@@ -437,12 +452,16 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(self.offscreen_pipeline.as_ref().unwrap_or(&self.pipeline));
+            let opaque = self.offscreen_pipeline.as_ref().unwrap_or(&self.pipeline);
             let blend = self
                 .transparent_offscreen_pipeline
                 .as_ref()
                 .unwrap_or(&self.transparent_pipeline);
-            self.encode_items(&mut pass, items, blend);
+            let dome = self
+                .dome_offscreen_pipeline
+                .as_ref()
+                .unwrap_or(&self.dome_pipeline);
+            self.encode_items(&mut pass, items, opaque, blend, dome);
         }
         {
             // Same Load-op overlay contract as surface_overlay_pass, just

@@ -703,6 +703,7 @@ pub fn scenery_items<'a>(
                 lit: true,
                 light_override: true,
                 transparent: false,
+                dome: false,
             });
         }
     }

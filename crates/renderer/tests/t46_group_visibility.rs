@@ -103,6 +103,7 @@ fn hidden_groups_leave_the_draw_list() {
                 lit: true,
                 light_override: false,
                 transparent: false,
+                dome: false,
             })
             .collect()
     }
