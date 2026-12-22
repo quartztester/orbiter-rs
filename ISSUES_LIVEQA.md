@@ -264,3 +264,13 @@ diff in vessel.rs; physics suite green; landed_pad_ride pose windows green). Gat
 playability 10/10 incl. warp_faster_advances_the_epoch_faster (whose old "ratio ~5" was
 measuring the bug — now ~2 = the honest warp factor). New keep: crates/app/tests/
 warp_perf_keep.rs (warp-2 landed 60 frames < 90 s wall, xvfb-skipped, 19 s locally).
+
+## R3-A1 — MAJOR: addon landed hulls spawn with IDENTITY attitude (AROT/HEADING dropped on ATTACHED-inherit path)
+**Repro (b36d1b4):** LC39 Test scenario frame-150 probe `q=0.9999993 -0.00016 -0.00019 -0.00116`
+(≈identity ⇒ orbiter lying in the ecliptic) while its block declares AROT/HEADING 270 and the
+physical pad stack must stand vertical (local zenith). MFD agrees: `hdg 000.0` vs declared 270.
+Consequence chain: camera up = rot·Y points into space ⇒ black void + stars over the pad and a
+tilted 'slab' of the stack at ANY chase distance (/tmp/qa2/r3_lc39_375m.png, r3_lc39_stack.png).
+Native landed path applies AROT correctly (dg_launch quat (-0.23,0.47,0.52,0.68), sky up ✓).
+Fix seam: R2-A1 landed_pos_in / bridge landed arm — attitude side of anchor inheritance.
+Extend ssv_landed_pos.rs with attitude assert (zenith dot(bodyY, local_up) > 0.99 at pad).

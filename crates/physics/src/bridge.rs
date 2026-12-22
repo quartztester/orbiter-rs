@@ -222,20 +222,15 @@ fn landed_pos(v: &Vessel) -> (f64, f64) {
         .unwrap_or((0.0, 0.0))
 }
 
-/// [`landed_pos`] with scenario context: an attached landed hull that
-/// records no own anchor (`ATTACHED 0:0,MLP-3`, SSV style — upstream
-/// attaches it to the partner OBJECT, not a coordinate) inherits its
-/// partner's anchor transitively. Without this the hull seeds at the
-/// documented (0, 0) default and `dock_to` captures the (0,0)→pad
-/// chord as its rigid offset — thousands of km of garbage (R2-A1).
-/// Depth-capped: cyclic ATTACHED chains fall back to (0, 0).
-fn landed_pos_in(scenario: &Scenario, v: &Vessel) -> (f64, f64) {
-    let mut cur = v;
-    for _ in 0..8 {
-        if let Some(a) = base_pad_anchor(cur).or_else(|| pos_latlon(cur)) {
-            return a;
-        }
-        let Some(d) = &cur.dock_info else {
+/// The vessel and its `ATTACHED`/`DOCKINFO` partners, self first,
+/// depth-capped at 8 with cycle stop (R2-A1). Shared by [`landed_pos_in`]
+/// and [`landed_heading_in`]: an anchored landed hull inherits its
+/// anchor's position AND heading through the same chain (upstream attaches
+/// it to the partner OBJECT, not a coordinate).
+fn attached_chain<'a>(scenario: &'a Scenario, v: &'a Vessel) -> Vec<&'a Vessel> {
+    let mut out: Vec<&'a Vessel> = vec![v];
+    while out.len() < 8 {
+        let Some(d) = &out[out.len() - 1].dock_info else {
             break;
         };
         let Some(p) = scenario
@@ -251,9 +246,25 @@ fn landed_pos_in(scenario: &Scenario, v: &Vessel) -> (f64, f64) {
         else {
             break;
         };
-        cur = p;
+        if out.iter().any(|q| q.name == p.name) {
+            break;
+        }
+        out.push(p);
     }
-    (0.0, 0.0)
+    out
+}
+
+/// [`landed_pos`] with scenario context: an attached landed hull that
+/// records no own anchor (`ATTACHED 0:0,MLP-3`, SSV style) inherits its
+/// partner's anchor transitively. Without this the hull seeds at the
+/// documented (0, 0) default and `dock_to` captures the (0,0)→pad
+/// chord as its rigid offset — thousands of km of garbage (R2-A1).
+/// Cyclic ATTACHED chains fall back to (0, 0).
+pub fn landed_pos_in(scenario: &Scenario, v: &Vessel) -> (f64, f64) {
+    attached_chain(scenario, v)
+        .into_iter()
+        .find_map(|c| base_pad_anchor(c).or_else(|| pos_latlon(c)))
+        .unwrap_or((0.0, 0.0))
 }
 
 /// Landed pad heading [deg] from the upstream `HEADING` token
@@ -264,6 +275,15 @@ pub fn landed_heading_deg(v: &Vessel) -> Option<f64> {
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("heading"))
         .and_then(|(_, val)| val.trim().parse().ok())
+}
+
+/// [`landed_heading_deg`] resolved through the ATTACHED chain (R3-A1):
+/// an anchored landed hull (Discovery→MLP-3→LC-39B) rides its anchor
+/// pad's compass heading — first HEADING on the chain wins.
+pub fn landed_heading_in(scenario: &Scenario, v: &Vessel) -> Option<f64> {
+    attached_chain(scenario, v)
+        .into_iter()
+        .find_map(|c| landed_heading_deg(c))
 }
 
 /// Body→ECI attitude of a landed vessel: columns `(right, up, nose)` with

@@ -60,8 +60,11 @@ pub fn vessel_is_landed(v: &Vessel) -> bool {
 }
 
 /// Landed vessel body→inertial attitude (T56 rules, Vesselstatus.cpp:180-190):
-/// a pad `HEADING` (`surf_hdg`) selects local-vertical + compass heading;
-/// else the vessel's `AROT` euler triple; else identity (genuinely absent).
+/// a pad `HEADING` (`surf_hdg`) selects local-vertical + compass heading —
+/// resolved through the ATTACHED chain (R3-A1: an anchored hull like
+/// Discovery→MLP-3→LC-39B carries neither POS nor HEADING of its own and
+/// used to seed at identity, lying the stack in the ecliptic); else the
+/// vessel's `AROT` euler triple; else identity (genuinely absent).
 /// LIVEQA-3: upstream's `arot.x <= 4.0` "extended info" gate
 /// (`Vesselstatus.cpp:587-590`, parked default `arot.x = 10`) is NOT applied
 /// — our own landed saves write the true attitude as AROT (a pad at heading
@@ -69,9 +72,15 @@ pub fn vessel_is_landed(v: &Vessel) -> bool {
 /// F9-landed reload at identity. Shared by scn restore below and
 /// `app::seed_sims` so a seeded hull sits on the pad in the pose the
 /// restore path would give it.
-pub fn landed_quat(eph: &ephem::Ephemeris, body: &str, v: &Vessel, mjd: &Mjd) -> Quat {
-    let (lat, lon, _) = bridge::landed_surface_params(v);
-    match bridge::landed_heading_deg(v)
+pub fn landed_quat(
+    eph: &ephem::Ephemeris,
+    body: &str,
+    scenario: &Scenario,
+    v: &Vessel,
+    mjd: &Mjd,
+) -> Quat {
+    let (lat, lon) = bridge::landed_pos_in(scenario, v);
+    match bridge::landed_heading_in(scenario, v)
         .and_then(|hd| bridge::landed_surface_rot(eph, body, lat, lon, hd, mjd))
     {
         Some(rot) => crate::vessel::quat_from_rot(rot),
@@ -377,7 +386,7 @@ pub fn from_scn_text(
                     // compass heading (see `landed_quat`); our own saves
                     // write no HEADING (to_scn_text), so the AROT branch
                     // there keeps save→load→save a fixed point.
-                    quat: Some(landed_quat(&eph, &body_name, v, &mjd)),
+                    quat: Some(landed_quat(&eph, &body_name, &sc, v, &mjd)),
                 };
                 // T43: our landed PARKING_BRAKE record (see to_scn_text);
                 // absent = landed default (ON, Orbiter #508 semantics —

@@ -97,4 +97,64 @@ fn ssv_landed_attached_vessel_spawns_at_pad() {
         (v - 407.86).abs() < 1.0,
         "pad vessel must co-rotate at ~407.86 m/s, got v={v:.3}"
     );
+    // R3-A1 gate: same probe line carries the focus hull's attitude. The
+    // ATTACHED path used to seed IDENTITY (no own AROT/HEADING): the stack
+    // lay in the ecliptic and the camera faced space. With anchor
+    // inheritance the hull must stand zenith-up at the pad HEADING 270.
+    let toks: Vec<&str> = last.split_whitespace().collect();
+    let qi = toks
+        .iter()
+        .position(|t| t.starts_with("q="))
+        .expect("q= on probe line");
+    let q: [f64; 4] = [
+        toks[qi][2..].parse().unwrap(),
+        toks[qi + 1].parse().unwrap(),
+        toks[qi + 2].parse().unwrap(),
+        toks[qi + 3].parse().unwrap(),
+    ];
+    // v' = v + 2w(qv × v) + 2 qv × (qv × v)
+    let rot = |v: [f64; 3]| {
+        let qv = [q[1], q[2], q[3]];
+        let c = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let t = c(qv, v).map(|x| 2.0 * x);
+        let tt = c(qv, t);
+        [
+            v[0] + q[0] * t[0] + tt[0],
+            v[1] + q[0] * t[1] + tt[1],
+            v[2] + q[0] * t[2] + tt[2],
+        ]
+    };
+    let r = (posx * posx + posy * posy + posz * posz).sqrt();
+    let up = [posx / r, posy / r, posz / r];
+    let body_y = rot([0.0, 1.0, 0.0]);
+    let body_z = rot([0.0, 0.0, 1.0]);
+    let zenith = body_y[0] * up[0] + body_y[1] * up[1] + body_y[2] * up[2];
+    // Same ENU frame as bridge::landed_surface_rot: east = ẑ × up = (-y, x, 0)/|..|.
+    let n = (up[0] * up[0] + up[1] * up[1]).sqrt();
+    let en = [-up[1] / n, up[0] / n, 0.0];
+    let north = [
+        up[1] * en[2] - up[2] * en[1],
+        up[2] * en[0] - up[0] * en[2],
+        up[0] * en[1] - up[1] * en[0],
+    ];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let heading = (dot(body_z, en).atan2(dot(body_z, north)))
+        .to_degrees()
+        .rem_euclid(360.0);
+    eprintln!("R3-A1 gate: zenith={zenith:.4} heading={heading:.2}");
+    assert!(
+        zenith > 0.99,
+        "ATTACHED hull must stand zenith-up on the pad (identity quat gives ~0.67), got dot(bodyY, up)={zenith:.4}"
+    );
+    let dh = (heading - 270.0 + 180.0).rem_euclid(360.0) - 180.0;
+    assert!(
+        dh.abs() < 5.0,
+        "nose must ride the anchor pad's HEADING 270, got {heading:.2} (Δ{dh:.2})"
+    );
 }

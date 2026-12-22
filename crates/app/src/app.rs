@@ -1461,7 +1461,9 @@ pub fn seed_sims(
             // direction burn from the pad thrusts along inertial +Z and the
             // live-driven hull pitches oddly off local vertical.
             if physics::persist::vessel_is_landed(v) {
-                sim.state.quat = Some(physics::persist::landed_quat(eph, &body.name, v, mjd));
+                sim.state.quat = Some(physics::persist::landed_quat(
+                    eph, &body.name, scenario, v, mjd,
+                ));
             }
             Some((vname, sim))
         })
