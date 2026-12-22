@@ -228,3 +228,21 @@ c) iss_rendezvous `STS-101:Atlantis` SIGBUS in PayloadBay::CreateAttachments: th
    has no MISSION line and SSV creates subsystems only on it (Atlantis.cpp:1048).
    spawn_addon_vessels now skips SSV-library spawns whose block lacks MISSION and keeps
    the native sim (warning printed). Playability 10/10 green with the local .so.
+
+## R2-B1 — MAJOR: warp-up while LANDED collapses frame rate (~2 s/frame at 320x200)
+**Repro (7d127f6):** dg_launch.scn --input-script '5:]' --frames 120 --width 320 --height 200:
+74 frames in 140 s wall (exit 124 timeout). Same scene same rig WITHOUT ']' = ~150 frames
+in ~70 s (0.5 s/frame) → warp=2 on ground costs ~8x per frame. Probe state healthy
+(v=407.863 const, quat finite, alt 0) — pure perf seam, likely physics substep/contact
+re-solve or scenery spin rebuild scaling with warp. Log /tmp/qa2/warpground.log.
+
+## Round-2 verdict (parent-run, HEAD 7d127f6, 2026-12-21 ~00:20)
+Regressions: LIVEQA-4 recomputed from raw .scn vectors (i=51.600/51.600, peri/apo 358/370)
+PASS; LIVEQA-5 seen live in /tmp/r2a1_final.png HUD `vel 0.000 km/s (ins 0.408)` PASS;
+ssv_* playability x4 execute (NOT skip) with local .so + pass 10/10 PASS.
+Roster all exit 0 w/ sane states, 0 hudbar-overflow: earth_flyover (7729.9 m/s), Mir
+(7733.8), Docked-at-ISS (7729.9), Saturn scene, Today scene, SSV x6 (61G 7763.9 orbit,
+EDW 7836.3 entry, STS-8 N descent 1058.7). New: R2-A1 (fixed+landed 7d127f6), R2-B1
+(warp-on-ground perf, fixer in flight). DEFERRED-KNOWN seen: grazing terrain flatten.
+Counts R2: 1 MAJ fixed, 1 MAJ open, plus 3 latent SSV crashes fixed en route (rig CSV
+form, thruster sign, MISSION guard).
