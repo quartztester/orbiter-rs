@@ -1060,11 +1060,15 @@ impl VesselSim {
 
     /// Advance one step of `dt` seconds.
     pub fn step(&mut self, dt: f64) {
+        let _ps = crate::prof::begin(4);
         match self.nav {
             NavMode::Surface => {
                 let t0 = self.t;
                 self.t += dt;
-                self.advect_surface();
+                {
+                    let _pa = crate::prof::begin(5);
+                    self.advect_surface();
+                }
                 // Liftoff release (T15): if the main engine would drive the
                 // quasi-static contact normal force N = m*(g − a_r) to ≤ 0,
                 // the ground clamp releases and the vessel continues free
@@ -1120,6 +1124,7 @@ impl VesselSim {
                 let gear_torque = if self.touchdown_points.is_empty() {
                     None
                 } else {
+                    let _pg = crate::prof::begin(7);
                     let wp = if self.primary.rot_period != 0.0 {
                         TAU / self.primary.rot_period
                     } else {
@@ -1139,6 +1144,7 @@ impl VesselSim {
                     )
                 };
                 // fixed-step RK4 over pos/vel with time-dependent accel
+                let _pk = crate::prof::begin(8);
                 let h = dt * 0.5;
                 let s = self.state;
                 let k1p = s.vel;
@@ -1170,6 +1176,7 @@ impl VesselSim {
                     vel: s.vel + (k1v + (k2v + k3v) * 2.0 + k4v) * s6,
                     quat: s.quat,
                 };
+                drop(_pk);
                 // propellant bookkeeping: mdot = F / (Isp g0) over the part
                 // of the step inside the burn window (Tsiolkovsky constant
                 // exhaust velocity)
@@ -1197,6 +1204,7 @@ impl VesselSim {
                     let i = self.config.inertia_diag;
                     self.omega = self.omega + Vec3::new(tb.x / i.x, tb.y / i.y, tb.z / i.z) * dt;
                 } else if !self.thrust_exceeds_weight(self.t) {
+                    let _pc = crate::prof::begin(9);
                     self.state = ground_contact(
                         self.state,
                         self.primary.radius,
@@ -1220,6 +1228,7 @@ impl VesselSim {
                 // tree `Src/ Config/ Scenarios/` for PARKING/BRAKE hits
                 // only the DG *airbrake*, AerodynSubsys.cpp:332); this is
                 // our corrected, stateful equivalent.
+                let _pb = crate::prof::begin(10);
                 let brake_hold = self.parking_brake && {
                     let r = self.state.pos.norm();
                     let contact = r <= self.primary.radius * (1.0 + 1e-9)
@@ -1264,10 +1273,14 @@ impl VesselSim {
                         self.omega = spin;
                     }
                 }
+                drop(_pb);
                 // rotational dynamics (T14), torques evaluated at step-start t.
                 // Runs under brake_hold too — the omega re-baseline above is
                 // what pins attitude, not skipping the step.
-                self.step_rotation(dt);
+                {
+                    let _pr = crate::prof::begin(6);
+                    self.step_rotation(dt);
+                }
                 self.t += dt;
             }
         }

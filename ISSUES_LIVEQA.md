@@ -246,3 +246,21 @@ EDW 7836.3 entry, STS-8 N descent 1058.7). New: R2-A1 (fixed+landed 7d127f6), R2
 (warp-on-ground perf, fixer in flight). DEFERRED-KNOWN seen: grazing terrain flatten.
 Counts R2: 1 MAJ fixed, 1 MAJ open, plus 3 latent SSV crashes fixed en route (rig CSV
 form, thruster sign, MISSION guard).
+
+## R2-B1 — FIXED: warp-landed collapse was the beacon blink whole-class re-upload (not physics)
+Profiled with ORBITER_PROF=1 gated accumulators (crates/physics/src/prof.rs, observation-only;
+the RK4-substep suspicion is FALSIFIED: `n_sub = ceil(dt_sim/10)` is 1 for both warps at the
+0.25 s dt cap, `phys.step_total` = 0.5 ms/60 frames at warp 1 AND warp 2). Culprit:
+`AnimHost::apply` -> `VesselModels::set_group_visible` re-ran `split_parts` (mesh clone +
+texture resolve + full class GPU re-upload) on EVERY blink flip, and the 1 s sim-time blink
+flips per wall-second scale with warp (warp 2 dt_sim=0.5 -> both DG-S lenses flip every frame).
+Before (60 frames, 320x200, debug, llvmpipe): warp1 347 ms/frame (app.anim 18.3 s), warp2
+1845 ms/frame (app.anim 99.6 s) -> 5.3x. Fix (behavior-safe): memoize part sets per
+(class, hidden-group set) so flips are buffer swaps (`parts_cache`), batch a frame's flips
+per class through `set_groups_visible` (no intermediate GPU states), and `AnimHost::warm`
+pre-builds both blink states at scene boot. After: warp1 54.2 ms/frame, warp2 54.0
+(1.00x, bound <=2.5x); warp-1 itself got 6.4x faster. Physics byte-unchanged (measurement-only
+diff in vessel.rs; physics suite green; landed_pad_ride pose windows green). Gate:
+playability 10/10 incl. warp_faster_advances_the_epoch_faster (whose old "ratio ~5" was
+measuring the bug — now ~2 = the honest warp factor). New keep: crates/app/tests/
+warp_perf_keep.rs (warp-2 landed 60 frames < 90 s wall, xvfb-skipped, 19 s locally).

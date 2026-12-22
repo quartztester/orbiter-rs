@@ -34,7 +34,7 @@ use crate::camera::look_at;
 use crate::texture::{load_rgba, texture_name_for, RgbaImage, TextureSet};
 use crate::{DrawItem, GpuMesh, ModelTransform, Renderer};
 use obcore::{BodyState, Mat3, Mjd, Vec3};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Default fallback radius [m] for classes with no resolvable mesh (a visible
@@ -671,6 +671,12 @@ pub struct VesselModels {
     /// Kept so [`Self::set_group_visible`] can re-bucket and re-upload parts
     /// (texture resolution needs the scanned roots).
     assets: ClassAssets,
+    /// R2-B1: memoized part sets keyed by (lowercase class, hidden-group
+    /// indices). Without this, EVERY animation visibility flip re-uploaded
+    /// the whole class (mesh clone + textures + buffers); the 1 s sim-time
+    /// beacon blink then costs a full re-upload per warp-scaled flip, and a
+    /// warp-2 landed run ran ~5x slower per frame than warp 1.
+    parts_cache: HashMap<(String, Vec<usize>), Vec<VesselPart>>,
 }
 
 impl VesselModels {
@@ -749,7 +755,19 @@ impl VesselModels {
             fallback,
             unresolved,
             assets,
+            parts_cache: HashMap::new(),
         }
+    }
+
+    /// Groups excluded from bucketing by [`msh::Mesh::set_group_visible`] —
+    /// the state identity [`Self::parts_cache`] is keyed on.
+    fn hidden_groups(mesh: &msh::Mesh) -> Vec<usize> {
+        mesh.groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| !g.visible)
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// One part per distinct (resolved-texture, material-diffuse) group
@@ -893,9 +911,63 @@ impl VesselModels {
         if group >= self.models[i].1.groups.len() {
             return false;
         }
-        self.models[i].1.set_group_visible(group, visible);
-        let parts = Self::split_parts(renderer, &self.assets, &self.models[i].1);
-        self.models[i].2 = parts;
+        self.set_groups_visible(renderer, class, &[(group, visible)])
+    }
+
+    /// R2-B1: batched T46 seam — apply ALL toggles, then re-bucket/upload
+    /// exactly once (same parts memoization as [`Self::set_group_visible`],
+    /// see there). The animation host flips every beacon of a class in the
+    /// same frame; going through the single-group seam built a GPU state per
+    /// intermediate flip, doubling the (already warp-scaled) re-upload cost.
+    pub fn set_groups_visible(
+        &mut self,
+        renderer: &Renderer,
+        class: &str,
+        toggles: &[(usize, bool)],
+    ) -> bool {
+        let i = match self
+            .models
+            .iter()
+            .position(|(c, _, _, _)| c.eq_ignore_ascii_case(class))
+        {
+            Some(i) => i,
+            None => return false,
+        };
+        if toggles
+            .iter()
+            .any(|(g, _)| *g >= self.models[i].1.groups.len())
+        {
+            return false;
+        }
+        // Evicted-state key: the pre-flip hidden set that the live parts
+        // still correspond to.
+        let old_key = (
+            self.models[i].0.to_lowercase(),
+            Self::hidden_groups(&self.models[i].1),
+        );
+        for &(g, v) in toggles {
+            self.models[i].1.set_group_visible(g, v);
+        }
+        let key = (
+            self.models[i].0.to_lowercase(),
+            Self::hidden_groups(&self.models[i].1),
+        );
+        if key == old_key {
+            return true; // no-op toggles: live parts are already exact
+        }
+        let mut parts = match self.parts_cache.remove(&key) {
+            Some(cached) => cached,
+            None => Self::split_parts(renderer, &self.assets, &self.models[i].1),
+        };
+        std::mem::swap(&mut self.models[i].2, &mut parts);
+        // Keep the evicted set under its own key so the next flip back is a
+        // buffer swap, not a re-upload. shortcut: blink state machines are
+        // tiny (<=2 states per class batched); a pathological toggle storm
+        // just recycles the cache (correct, slower).
+        if self.parts_cache.len() >= 8 {
+            self.parts_cache.clear();
+        }
+        self.parts_cache.insert(old_key, parts);
         true
     }
 
@@ -933,6 +1005,9 @@ impl VesselModels {
     /// issue #24 scope note).
     pub fn register_class_mesh(&mut self, renderer: &Renderer, class: &str, mesh: msh::Mesh) {
         self.unresolved.retain(|c| !c.eq_ignore_ascii_case(class));
+        // Cached part sets belong to the replaced mesh — drop them.
+        let lc = class.to_lowercase();
+        self.parts_cache.retain(|(c, _), _| *c != lc);
         let radius = mesh_radius(&mesh);
         let parts = Self::split_parts(renderer, &self.assets, &mesh);
         match self

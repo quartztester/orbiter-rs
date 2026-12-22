@@ -2037,6 +2037,10 @@ pub fn build_scene(
         .focused
         .as_ref()
         .and_then(|f| hud.summary.vessels.iter().position(|v| v == f));
+    // R2-B1: pre-build the animated blink part-sets (see AnimHost::warm)
+    // so warp-driven beacon flips are cache-hit buffer swaps, never a
+    // mid-session whole-class re-upload.
+    renderer::animation::AnimHost::new().warm(renderer, &mut models);
     Ok(Scene {
         eph,
         mjd,
@@ -3281,6 +3285,7 @@ impl App {
             .map(|t| now.duration_since(t).as_secs_f64())
             .unwrap_or(1.0 / 60.0);
         *last = Some(now);
+        let _pf = physics::prof::begin(0);
         let size = window.inner_size();
         let (w, h) = (size.width, size.height);
         if w == 0 || h == 0 {
@@ -3302,6 +3307,7 @@ impl App {
         // Issue #38: time panel snapshot (painted by the egui pass below).
         let mut tp = menu::TimePanelSnap::default();
         if let Some(scene) = scene.as_mut().filter(|_| ui.in_sim()) {
+            let _psb = physics::prof::begin(2);
             scene.camera.update(dt.min(0.25));
             scene.hud.frame(dt);
             // Time-warp: step every vessel sim dt*warp (10 s RK4 substeps)
@@ -3353,23 +3359,29 @@ impl App {
                 .and_then(|i| scene.sims.get(i))
                 .map(|(n, _)| n.clone());
             let throttle = scene.controls.throttle;
-            step_addon_sims(
-                &mut scene.sims,
-                &mut scene.addon_vessels,
-                &mut scene.addon_nominal,
-                addons,
-                focus_name.as_deref(),
-                throttle,
-                dt_sim,
-                scene.mjd.0,
-            );
+            {
+                let _psa = physics::prof::begin(1);
+                step_addon_sims(
+                    &mut scene.sims,
+                    &mut scene.addon_vessels,
+                    &mut scene.addon_nominal,
+                    addons,
+                    focus_name.as_deref(),
+                    throttle,
+                    dt_sim,
+                    scene.mjd.0,
+                );
+            }
             // T57 (issue #13): animated groups tick off sim time ONLY —
             // stepped right where docked children were just re-derived, so
             // a docked vessel's blink advances on exactly the same clock as
             // an undocked one (`AnimHost::step` has no dock-state input;
             // upstream 227 froze clbkAnimate for attached vessels).
-            scene.anim.step(dt_sim);
-            scene.anim.apply(renderer, &mut scene.models);
+            {
+                let _panim = physics::prof::begin(11);
+                scene.anim.step(dt_sim);
+                scene.anim.apply(renderer, &mut scene.models);
+            }
             // T44 (issue #5): collider-free capture scan, focus-anchored
             // (upstream scans one vessel per frame, Vessel.cpp:7171-7210).
             // On Capture the focus vessel enters the SAME T30 dock_to
@@ -3696,6 +3708,7 @@ impl App {
         }
 
         renderer.resize_surface(w, h);
+        let _pp = physics::prof::begin(3);
         // T22 fix: the solar-system items live in scaled space (1/distance);
         // the camera must go through apply_view (same as `shot`/headless),
         // not raw-metre set_camera_full — the latter framed empty space and
@@ -4378,6 +4391,7 @@ impl App {
             eprintln!("error: {e}");
             *exit = true;
         }
+        drop(_pp);
 
         // T22: count frames + wall ms/frame; on frame N, write the HUD'd
         // capture, report, exit 0 (`--frames`/`--capture`, Xvfb smoke).
@@ -4387,6 +4401,7 @@ impl App {
         frame_ms.push(dt * 1.0e3);
         *frame_no += 1;
         if args.frames.is_some_and(|n| *frame_no >= n as u64) {
+            physics::prof::dump("exit");
             if let (Some(path), Some(cp)) = (args.capture.clone(), capture_painter.as_mut()) {
                 if let Some((prims, ppd)) = hud_frame.as_ref() {
                     let (cw, ch) = renderer.extent();

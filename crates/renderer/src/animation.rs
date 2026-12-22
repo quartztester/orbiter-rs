@@ -159,19 +159,61 @@ impl AnimHost {
     }
 
     /// Push the current cadence through the T46 visibility seam. Only
-    /// descriptors whose state FLIPPED since the last call touch the GPU
-    /// (`set_group_visible` re-buckets and re-uploads the class parts).
+    /// descriptors whose state FLIPPED since the last call touch the GPU,
+    /// and a frame's flips of one class go through ONE batched
+    /// `set_groups_visible` (R2-B1: per-group calls built an intermediate
+    /// GPU state per beacon, doubling the warp-scaled re-upload cost the
+    /// parts cache now elides anyway).
     /// Unknown classes simply stay unanimated (the seam returns false; we
     /// still record intent so the flip detection stays coherent).
     pub fn apply(&mut self, renderer: &Renderer, models: &mut VesselModels) {
+        let mut dirty: Vec<(&'static str, Vec<(usize, bool)>)> = Vec::new();
         for i in 0..self.descs.len() {
             let on = self.desired(i);
             if self.applied[i] == Some(on) {
                 continue;
             }
-            let d = &self.descs[i];
-            models.set_group_visible(renderer, d.class, d.group, on);
             self.applied[i] = Some(on);
+            let d = &self.descs[i];
+            match dirty
+                .iter_mut()
+                .find(|(c, _)| c.eq_ignore_ascii_case(d.class))
+            {
+                Some((_, tg)) => tg.push((d.group, on)),
+                None => dirty.push((d.class, vec![(d.group, on)])),
+            }
         }
+        for (class, tg) in dirty {
+            models.set_groups_visible(renderer, class, &tg);
+        }
+    }
+
+    /// R2-B1: build the two blink part-sets at boot (all animated groups
+    /// off, then on) so the first mid-session flip — and every flip after —
+    /// is a cache-hit buffer swap. Without this the first upload lands
+    /// wherever the first half-period falls in wall time (~1 s hitch).
+    pub fn warm(&mut self, renderer: &Renderer, models: &mut VesselModels) {
+        let mut classes: Vec<&'static str> = Vec::new();
+        for d in self.descs {
+            if !classes.iter().any(|c| c.eq_ignore_ascii_case(d.class)) {
+                classes.push(d.class);
+            }
+        }
+        for on in [false, true] {
+            for &class in &classes {
+                let tg: Vec<(usize, bool)> = self
+                    .descs
+                    .iter()
+                    .filter(|d| d.class.eq_ignore_ascii_case(class))
+                    .map(|d| (d.group, on))
+                    .collect();
+                models.set_groups_visible(renderer, class, &tg);
+            }
+        }
+        // Leave the mesh on the real cadence state (the passes above end
+        // all-visible; shipped descs are visible at t=0, but honor any
+        // non-zero phase by re-running the normal flip path).
+        self.applied.iter_mut().for_each(|a| *a = None);
+        self.apply(renderer, models);
     }
 }
