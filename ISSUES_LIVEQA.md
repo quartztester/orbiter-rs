@@ -274,3 +274,12 @@ tilted 'slab' of the stack at ANY chase distance (/tmp/qa2/r3_lc39_375m.png, r3_
 Native landed path applies AROT correctly (dg_launch quat (-0.23,0.47,0.52,0.68), sky up ✓).
 Fix seam: R2-A1 landed_pos_in / bridge landed arm — attitude side of anchor inheritance.
 Extend ssv_landed_pos.rs with attitude assert (zenith dot(bodyY, local_up) > 0.99 at pad).
+
+## R3-B1 — MAJOR: vessel/stack textures never resolve — everything draws flat white/grey
+**Evidence (b36d1b4/0993946):** /tmp/r3a1_after.png (noon LC39): ET not orange, orbiter/SRBs/tower
+all flat untextured polys; R3-A1 fixer counted 11 unresolved .tex names on SSV OV.msh.
+Renderer HAS a texture pipeline (texture.rs load_rgba/texture_name_for) but resolution
+apparently probes too few roots (repo assets only). Native DG likewise flat. Picky-player
+verdict: game looks like placeholder clay. Scope: resolve TEX names against mesh-relative
+dirs, repo Meshes dirs, SSV/Meshes + addon Meshes; decode tga/bmp/dds (image crate ok);
+material diffuse fallback stays for genuinely-textureless groups.
