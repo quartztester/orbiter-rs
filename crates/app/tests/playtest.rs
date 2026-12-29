@@ -371,7 +371,14 @@ fn playtest_warp_brackets_speed_clock() {
 
 /// (h) Fuel: a >= 60 s sustained full-throttle burn must still be thrusting
 /// at the end — the 1000 kg default tank burns out in ~10 s at 300 kN, the
-/// 21 t DG loadout in ~206 s.
+/// 21 t DG loadout in ~206 s. The burn is measured in SIM time from the
+/// probes, never in frames: probe frame cost swings 40x with renderer load
+/// (R2-B1 alone took landed frames 2 s -> 54 ms), so any fixed frame window
+/// maps to an unstable sim span. Seven `]` presses lift warp to 128x so
+/// even a very fast renderer covers >= 60 s sim in the 200-frame run; a
+/// slow one is bounded by the 0.25 s/frame wall-clock clamp in app.rs,
+/// where the burn simply runs out (~206 s) and the measured span still
+/// proves fuel persistence.
 #[test]
 fn playtest_fuel_survives_long_burn() {
     let scn = repo_root().join("scenarios/dg_launch.scn");
@@ -384,24 +391,38 @@ fn playtest_fuel_survives_long_burn() {
         "--height",
         "360",
         "--input-script",
-        "5:T+5:T+5:T+5:T+30:]",
+        "5:T+5:T+5:T+5:T+10:]+10:]+10:]+10:]+10:]+10:]+10:]",
     ]) else {
         return;
     };
     assert_eq!(r.code, 0, "binary must exit 0\n{}", r.stdout);
     let p = rows(&r.stdout);
-    let burn_s = dt_s(&at(&p, 30), &at(&p, 195));
+    let start = p
+        .iter()
+        .find(|rw| rw.frame >= 11 && rw.thrn > 0.0)
+        .expect("throttle must produce thrust");
+    let last = p
+        .iter()
+        .rev()
+        .find(|rw| rw.frame > start.frame)
+        .expect("probes after burn start");
+    // +2 frames: the tick right at the throttle key event can still read 0.
+    let dead = p
+        .iter()
+        .find(|rw| rw.frame > start.frame + 2 && rw.thrn <= 0.0);
+    let burn_s = dt_s(start, dead.unwrap_or(last));
+    println!(
+        "burn span {burn_s:.0} s sim, thrust {} by frame {} (run span {:.0} s at warp {}x)",
+        if dead.is_some() { "dead" } else { "alive" },
+        (dead.unwrap_or(last)).frame,
+        dt_s(start, last),
+        start.warp,
+    );
     assert!(
         burn_s >= 60.0,
-        "burn window must span >= 60 s sim (got {burn_s:.1})"
-    );
-    let (a, b) = (at(&p, 100), at(&p, 150));
-    let dv = b.v - a.v;
-    let dv_min = 0.4 * (a.thrn / DG_MASS0) * dt_s(&a, &b);
-    println!("late-burn dv={dv:.1} m/s (floor {dv_min:.1}) after {burn_s:.0} s");
-    assert!(
-        dv >= dv_min,
-        "thrust must persist to >= 60 s (late dv {dv:.1} < floor {dv_min:.1}: fuel exhausted?)"
+        "thrust must persist >= 60 s sim (only {burn_s:.1} s; run span {:.1} s — \
+         fuel exhausted early, or frames too fast to cover 60 s: raise warp)",
+        dt_s(start, last),
     );
 }
 
